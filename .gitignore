@@ -1,0 +1,40 @@
+# 运行数据与日志
+monitor.db
+*.db
+*.sqlite
+logs/
+term_logs/
+*.log
+
+# 安装脚本在安装目录生成的代码备份与证书验证目录
+backups/
+.acme-webroot/
+
+# Python
+__pycache__/
+*.pyc
+
+# 本地备份与临时文件
+_backup*/
+*.bak
+*.bak_*
+*.tmp_*
+
+# 本地凭据（凭据只放环境变量或本地文件，不进仓库）
+.env
+*.env
+*.local.*
+id_*
+*.pem
+
+# 会话签名密钥
+secret.key
+*.db-wal
+*.db-shm
+
+# v2.15 安全扫描工具（Lynis、Trivy 程序与漏洞库、KEV 清单）由部署方放置，不进仓库
+sectools/
+
+# 厂商许可证私钥与签发出的许可证文件（只在厂商离线保存，绝不进仓库）
+*vendor-key*.json
+*.lic

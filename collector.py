@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Server health collector for the monitor service.
+Runs on the monitoring server. Every cycle it reads the enabled servers from the database
+(managed in the web console), SSHes into each with the dedicated monitor key (in parallel),
+collects metrics / logged-in users / running apps, and writes snapshots to SQLite.
+
+Remote side uses only POSIX shell commands so CentOS 7 and Ubuntu both work.
+Host keys are verified (StrictHostKeyChecking=yes); new hosts are trusted when they are added in the console.
+"""
+import base64
+import json
+import shlex
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import alerts
+import baseline
+import secscan
+import storage
+import snmp_probe
+import reports
+import sites
+import licensing
+import monitor_db as mdb
+
+INTERVAL = 300      # seconds between scheduled cycles
+POLL = 5            # how often to check for a "collect now" request
+MAX_WORKERS = 8
+VIRTUAL_IF = ("docker", "veth", "ifb", "br-", "virbr", "cni", "flannel", "tailscale", "tun", "wg", "vnet", "kube")
+
+# Pure-shell collector. Emits key=value lines with section markers.
+REMOTE_SCRIPT = r'''
+echo "@@BEGIN@@"
+echo "KV|hostname|$(hostname 2>/dev/null)"
+echo "KV|os|$( (. /etc/os-release 2>/dev/null && echo $PRETTY_NAME) || uname -s )"
+echo "KV|uptime|$(uptime -p 2>/dev/null || uptime)"
+echo "KV|load|$(cat /proc/loadavg 2>/dev/null | awk '{print $1","$2","$3}')"
+echo "KV|cpus|$(nproc 2>/dev/null || echo 1)"
+echo "KV|mem|$(free -m 2>/dev/null | awk '/^Mem:/{print $2","$3","$4","$6}')"
+echo "KV|disk|$(df -h / 2>/dev/null | awk 'NR==2{print $2","$3","$5}')"
+echo "KV|procs|$(ps -e --no-headers 2>/dev/null | wc -l)"
+echo "KV|ip|$(hostname -I 2>/dev/null | awk '{print $1}')"
+echo "KV|ssh|$(systemctl is-active sshd 2>/dev/null || systemctl is-active ssh 2>/dev/null || service sshd status 2>/dev/null | head -1 || echo unknown)"
+echo "KV|auth|$(sshd -T 2>/dev/null | grep -Ei '^(passwordauthentication|pubkeyauthentication)' | tr '\n' ';' || echo unknown)"
+c1=$(head -1 /proc/stat 2>/dev/null); sleep 1; c2=$(head -1 /proc/stat 2>/dev/null)
+echo "KV|cpu1|$c1"
+echo "KV|cpu2|$c2"
+echo "KV|swap|$(free -m 2>/dev/null | awk '/^Swap:/{print $2","$3}')"
+echo "KV|tcp|$(ss -tan state established 2>/dev/null | tail -n +2 | wc -l)"
+echo "@@NET@@"
+tail -n +3 /proc/net/dev 2>/dev/null
+echo "@@DISKS@@"
+df -hP -x tmpfs -x devtmpfs -x overlay -x squashfs -x iso9660 2>/dev/null | tail -n +2 | head -20
+echo "@@USERS@@"
+who 2>/dev/null | head -20
+echo "@@LAST@@"
+last -n 8 2>/dev/null
+echo "@@SERVICES@@"
+systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60
+echo "@@DOCKER@@"
+docker ps --format '{{.Names}}|{{.Status}}|{{.Ports}}' 2>/dev/null | head -30
+echo "@@PORTS@@"
+ss -tlnp 2>/dev/null | head -40
+echo "@@TOP@@"
+ps -eo pid,comm,pcpu,pmem --sort=-pcpu --no-headers 2>/dev/null | head -8
+echo "@@END@@"
+'''
+
+
+def parse_remote(text):
+    """Parse the shell output into a structured dict."""
+    if "@@BEGIN@@" not in text or "@@END@@" not in text:
+        return None
+    body = text.split("@@BEGIN@@", 1)[1].split("@@END@@", 1)[0]
+    sections = {}
+    current = "kv"
+    sections[current] = []
+    for line in body.splitlines():
+        line = line.rstrip()
+        if line.startswith("@@") and line.endswith("@@"):
+            current = line.strip("@").lower()
+            sections[current] = []
+        else:
+            sections.setdefault(current, []).append(line)
+
+    data = {}
+    for line in sections.get("kv", []):
+        if not line.startswith("KV|"):
+            continue
+        parts = line.split("|", 2)
+        if len(parts) < 3:
+            continue
+        key, value = parts[1], parts[2]
+        if key == "mem":
+            p = value.split(",")
+            if len(p) >= 3:
+                data["mem_total"] = num(p[0]); data["mem_used"] = num(p[1])
+                data["mem_free"] = num(p[2])
+                data["mem_pct"] = round(data["mem_used"] / data["mem_total"] * 100, 1) if data["mem_total"] else 0
+        elif key == "disk":
+            p = value.split(",")
+            if len(p) >= 3:
+                data["disk_total"] = p[0]; data["disk_used"] = p[1]; data["disk_pct"] = p[2]
+        elif key == "load":
+            p = value.split(",")
+            data["load1"] = num(p[0]) if len(p) > 0 else 0
+            data["load5"] = num(p[1]) if len(p) > 1 else 0
+            data["load15"] = num(p[2]) if len(p) > 2 else 0
+        elif key in ("cpus", "procs", "tcp"):
+            data[key if key != "tcp" else "tcp_est"] = int(num(value, 0))
+        elif key in ("cpu1", "cpu2"):
+            data["_" + key] = [num(x) for x in value.split()[1:9]]
+        elif key == "swap":
+            p = value.split(",")
+            if len(p) >= 2:
+                data["swap_total"] = num(p[0]); data["swap_used"] = num(p[1])
+                data["swap_pct"] = round(data["swap_used"] / data["swap_total"] * 100, 1) if data["swap_total"] else 0
+        else:
+            data[key] = value
+    data.setdefault("mem_total", 0); data.setdefault("mem_used", 0)
+    data.setdefault("mem_pct", 0); data.setdefault("disk_pct", "?")
+    data.setdefault("load1", 0); data.setdefault("load5", 0); data.setdefault("load15", 0)
+
+    # CPU usage from two /proc/stat samples one second apart: user nice system idle iowait irq softirq steal
+    a, b = data.pop("_cpu1", None), data.pop("_cpu2", None)
+    if a and b and len(a) >= 5 and len(b) >= 5:
+        dt = sum(b) - sum(a)
+        if dt > 0:
+            idle = (b[3] + b[4]) - (a[3] + a[4])
+            data["cpu_pct"] = round(max(0.0, min(100.0, (1 - idle / dt) * 100)), 1)
+            data["cpu_iowait"] = round(max(0.0, (b[4] - a[4]) / dt * 100), 1)
+
+    # network: cumulative bytes of physical-looking interfaces (virtual ones would double count)
+    rx = tx = 0
+    ifaces = []
+    for l in sections.get("net", []):
+        if ":" not in l:
+            continue
+        name, rest = l.split(":", 1)
+        name = name.strip()
+        f = rest.split()
+        if len(f) < 9 or name == "lo" or name.startswith(VIRTUAL_IF):
+            continue
+        rx += int(num(f[0])); tx += int(num(f[8])); ifaces.append(name)
+    if ifaces:
+        data["net_rx_bytes"], data["net_tx_bytes"], data["net_ifaces"] = rx, tx, ifaces[:8]
+
+    disks = []
+    for l in sections.get("disks", []):
+        p = l.split()
+        if len(p) >= 6 and p[4].endswith("%"):
+            disks.append({"mount": " ".join(p[5:]), "size": p[1], "used": p[2], "pct": p[4]})
+    if disks:
+        data["disks"] = disks[:12]
+
+    data["users"] = [{"raw": l} for l in sections.get("users", []) if l.strip()][:20]
+    data["last_logins"] = [l for l in sections.get("last", []) if l.strip()][:8]
+    data["services"] = [l.split()[0] for l in sections.get("services", []) if l.split()][:60]
+
+    containers = []
+    for l in sections.get("docker", []):
+        p = l.split("|")
+        if len(p) >= 2:
+            containers.append({"name": p[0], "status": p[1], "ports": p[2] if len(p) > 2 else ""})
+    data["containers"] = containers[:30]
+
+    ports = []
+    for l in sections.get("ports", [])[1:]:
+        p = l.split()
+        if len(p) >= 4:
+            ports.append({"addr": p[3], "proc": p[6] if len(p) > 6 else ""})
+    data["ports"] = ports[:30]
+
+    top = []
+    for l in sections.get("top", []):
+        p = l.split()
+        if len(p) >= 4:
+            top.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
+    data["top_procs"] = top
+    watch = []
+    for l in sections.get("watch", []):
+        p = l.split("|")
+        if len(p) == 3 and p[0] in ("svc", "ctr"):
+            watch.append({"kind": p[0], "name": p[1], "state": p[2].strip() or "unknown"})
+    data["watch"] = watch
+    return data
+
+
+def num(s, default=0):
+    try:
+        return float(s)
+    except Exception:
+        return default
+
+
+def watch_script(server):
+    """v2.4: check each watched service / container by name (not limited to the top-60 running list)."""
+    w = mdb.watch_of(server)
+    lines = ['echo "@@WATCH@@"']
+    for name in w["services"]:
+        q = shlex.quote(name)
+        lines.append('echo "svc|%s|$(systemctl is-active %s 2>/dev/null || true)"' % (name, q))
+    for name in w["containers"]:
+        q = shlex.quote(name)
+        lines.append('echo "ctr|%s|$(docker inspect -f \'{{.State.Status}}\' %s 2>/dev/null || echo missing)"' % (name, q))
+    return "\n".join(lines) + "\n"
+
+
+def ssh_collect(server):
+    """Run the remote collector on one server and parse its output."""
+    script = REMOTE_SCRIPT.replace('echo "@@END@@"', watch_script(server) + 'echo "@@END@@"')
+    if server["conn_type"] == "local":
+        rc, out, err = mdb.run(["/bin/bash", "-c", script], timeout=120)
+    else:
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        remote_cmd = "echo %s | base64 -d | /bin/bash" % encoded
+        rc, out, err = mdb.run(mdb.ssh_cmd(server, remote_cmd), timeout=120)
+    data = parse_remote(out)
+    if data:
+        return True, data, None
+    return False, None, mdb.explain_ssh_error(err) if err.strip() else (out or "无输出")[:500]
+
+
+# ------------------------------------------------------------------ Windows (OpenSSH + PowerShell 5.1+), v2.10
+WIN_SCRIPT = r"""
+$ErrorActionPreference='SilentlyContinue'
+$o=[ordered]@{}
+$os=Get-CimInstance Win32_OperatingSystem
+$cs=Get-CimInstance Win32_ComputerSystem
+$o.hostname=$env:COMPUTERNAME
+$o.os=(($os.Caption -replace 'Microsoft ','') + ' (' + $os.Version + ')')
+$o.boot_s=[int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+$o.cpus=[int]$cs.NumberOfLogicalProcessors
+$o.cpu=[double](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+$o.mem_total_kb=[double]$os.TotalVisibleMemorySize
+$o.mem_free_kb=[double]$os.FreePhysicalMemory
+$pf=@(Get-CimInstance Win32_PageFileUsage)
+$o.swap_total_mb=[double]($pf | Measure-Object -Property AllocatedBaseSize -Sum).Sum
+$o.swap_used_mb=[double]($pf | Measure-Object -Property CurrentUsage -Sum).Sum
+$o.disks=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { [ordered]@{m=$_.DeviceID; size=[double]$_.Size; free=[double]$_.FreeSpace} })
+$pr=@(Get-Process)
+$o.procs=$pr.Count
+$o.tcp=@(Get-NetTCPConnection -State Established).Count
+$n=@(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | Where-Object { $_.Name -notmatch 'isatap|Teredo|Loopback|Pseudo' })
+$o.rx=[double]($n | Measure-Object -Property BytesReceivedPersec -Sum).Sum
+$o.tx=[double]($n | Measure-Object -Property BytesSentPersec -Sum).Sum
+$o.ifs=@($n | Select-Object -First 8 | ForEach-Object { $_.Name })
+$o.ip=(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+$names=@{}; foreach($p in $pr){ $names[[int]$p.Id]=$p.ProcessName }
+$o.top=@($pr | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 | ForEach-Object { [ordered]@{pid=$_.Id; name=$_.ProcessName; ws=[double]$_.WorkingSet64; cpu_s=[math]::Round([double]$_.CPU,1)} })
+$o.services=@(Get-Service | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 120 | ForEach-Object { $_.Name })
+$o.stopped_auto=@(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Select-Object -First 30 | ForEach-Object { $_.Name })
+$o.users=@((quser 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim() })
+$o.ports=@(Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | Select-Object -First 40 | ForEach-Object { [ordered]@{a=($_.LocalAddress + ':' + $_.LocalPort); p=$names[[int]$_.OwningProcess]} })
+$o.reboot=[bool]((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
+$o.sshd=[string](Get-Service sshd).Status
+$w=[ordered]@{}
+foreach($x in @(__WATCH__)){ $sv=Get-Service -Name $x; if($sv){ $w[$x]=[string]$sv.Status } else { $w[$x]='missing' } }
+$o.watch=$w
+Write-Output ('@@WIN@@' + ($o | ConvertTo-Json -Compress -Depth 4))
+"""
+
+
+def _gb(n):
+    return ("%.0fG" % (n / 1073741824.0)) if n >= 10 * 1073741824 else ("%.1fG" % (n / 1073741824.0))
+
+
+def _pretty_secs(sec):
+    return snmp_probe.pretty_ticks(int(sec) * 100) if sec else ""
+
+
+WIN_STATE = {"Running": "active", "Stopped": "inactive", "StartPending": "activating", "StopPending": "deactivating",
+             "Paused": "inactive", "missing": "missing"}
+
+
+def parse_windows(out, server):
+    if "@@WIN@@" not in out:
+        return None
+    try:
+        w = json.loads(out.split("@@WIN@@", 1)[1].strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+    lst = lambda v: v if isinstance(v, list) else ([] if v in (None, "") else [v])   # PS 5.1 unwraps 1-item arrays
+    data = {"kind": "windows", "hostname": w.get("hostname") or "", "os": w.get("os") or "Windows",
+            "uptime": _pretty_secs(w.get("boot_s")), "cpus": int(w.get("cpus") or 1), "ip": w.get("ip") or "",
+            "procs": int(w.get("procs") or 0), "tcp_est": int(w.get("tcp") or 0), "ssh": (w.get("sshd") or "").lower()}
+    if w.get("cpu") is not None:
+        data["cpu_pct"] = round(float(w["cpu"]), 1)
+    tot, free = float(w.get("mem_total_kb") or 0), float(w.get("mem_free_kb") or 0)
+    data["mem_total"], data["mem_used"] = int(tot / 1024), int((tot - free) / 1024)
+    data["mem_free"] = int(free / 1024)
+    data["mem_pct"] = round((tot - free) / tot * 100, 1) if tot else 0
+    st, su = float(w.get("swap_total_mb") or 0), float(w.get("swap_used_mb") or 0)
+    data["swap_total"], data["swap_used"] = int(st), int(su)
+    data["swap_pct"] = round(su / st * 100, 1) if st else 0
+    disks = []
+    for x in lst(w.get("disks")):
+        size, fr = float(x.get("size") or 0), float(x.get("free") or 0)
+        if size <= 0:
+            continue
+        disks.append({"mount": x.get("m") or "?", "size": _gb(size), "used": _gb(size - fr),
+                      "pct": "%d%%" % round((size - fr) / size * 100)})
+    data["disks"] = disks[:12]
+    sysd = next((x for x in disks if x["mount"].upper() == "C:"), disks[0] if disks else None)
+    if sysd:
+        data["disk_total"], data["disk_used"], data["disk_pct"] = sysd["size"], sysd["used"], sysd["pct"]
+    else:
+        data["disk_pct"] = "?"
+    data["load1"] = data["load5"] = data["load15"] = 0
+    if w.get("rx") is not None and w.get("tx") is not None:
+        data["net_rx_bytes"], data["net_tx_bytes"] = int(w["rx"]), int(w["tx"])
+        data["net_ifaces"] = lst(w.get("ifs"))[:8]
+    data["services"] = lst(w.get("services"))[:120]
+    data["stopped_auto"] = lst(w.get("stopped_auto"))[:30]
+    data["users"] = [{"raw": u} for u in lst(w.get("users")) if u][:20]
+    data["ports"] = [{"addr": p.get("a"), "proc": p.get("p") or ""} for p in lst(w.get("ports"))][:40]
+    memtot = tot * 1024 or 1
+    data["top_procs"] = [{"pid": str(p.get("pid")), "name": p.get("name"), "cpu": "%ss" % p.get("cpu_s"),
+                          "mem": "%.1f" % (float(p.get("ws") or 0) / memtot * 100)} for p in lst(w.get("top"))]
+    data["containers"] = []
+    data["reboot_pending"] = bool(w.get("reboot"))
+    data["watch"] = [{"kind": "svc", "name": k, "state": WIN_STATE.get(v, str(v).lower())}
+                     for k, v in (w.get("watch") or {}).items()]
+    return data
+
+
+def win_collect(server):
+    names = mdb.watch_of(server)["services"]
+    script = WIN_SCRIPT.replace("__WATCH__", ",".join("'%s'" % n.replace("'", "") for n in names))
+    rc, out, err = mdb.run_input(mdb.ssh_cmd(server, mdb.PS_STDIN), script.encode("utf-8"), timeout=120)
+    data = parse_windows(out, server)
+    if data:
+        return True, data, None
+    return False, None, mdb.explain_ssh_error(err) if err.strip() else ("PowerShell 无输出：" + out.strip()[:300] if out.strip() else "无输出")
+
+
+def collect_one(server):
+    try:
+        if server["conn_type"] == "windows":
+            return win_collect(server)
+        if server["conn_type"] in mdb.PROBED_TYPES:
+            return snmp_probe.collect(server)
+        return ssh_collect(server)
+    except Exception as e:
+        return False, None, "%s: %s" % (type(e).__name__, e)
+
+
+def collect_all():
+    ts = int(time.time())
+    conn = mdb.connect()
+    servers = mdb.list_servers(conn, enabled_only=True)
+    servers = licensing.allowed(servers, conn)
+    conn.close()
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        results = list(pool.map(collect_one, servers))
+    conn = mdb.connect()
+    c = conn.cursor()
+    for s, (ok, data, error) in zip(servers, results):
+        if ok and data:
+            add_rates(c, s["id"], ts, data)
+            if data.get("kind") == "device":
+                snmp_probe.grade(data)
+        c.execute("INSERT INTO snapshots(ts, server_id, ok, data, error, m) VALUES(?,?,?,?,?,?)",
+                  (ts, s["id"], 1 if ok else 0,
+                   json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, error,
+                   mdb.trend_metrics(data) if data else None))
+        print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
+                              s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
+    mdb.set_meta(conn, "last_cycle", str(ts))
+    conn.commit()
+    conn.close()
+
+
+def add_rates(c, sid, ts, data):
+    """Network throughput (bytes/s) from the previous successful snapshot of the same server;
+    v2.10: also per interface for network devices (in_bps / out_bps, bytes per second)."""
+    if "net_rx_bytes" not in data and not data.get("ifs") and not data.get("items"):
+        return
+    row = c.execute("SELECT ts, data FROM snapshots WHERE server_id=? AND ok=1 ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+    if not row:
+        return
+    try:
+        prev = json.loads(row["data"] or "{}")
+    except ValueError:
+        return
+    dt = ts - row["ts"]
+    if not (0 < dt <= 3600):
+        return
+    if data.get("items") and prev.get("items"):                       # v2.12 template counters
+        snmp_probe.add_counter_rates(prev, data, dt)
+    if data.get("ifs") and prev.get("ifs"):
+        old = {x.get("idx"): x for x in prev["ifs"]}
+        for x in data["ifs"]:
+            p = old.get(x.get("idx"))
+            if not p:
+                continue
+            for k, r in (("in_oct", "in_bps"), ("out_oct", "out_bps")):
+                a, b = p.get(k), x.get(k)
+                if isinstance(a, int) and isinstance(b, int) and b >= a:
+                    x[r] = int((b - a) / dt)
+    if "net_rx_bytes" not in prev or "net_rx_bytes" not in data:
+        return
+    drx, dtx = data["net_rx_bytes"] - prev["net_rx_bytes"], data["net_tx_bytes"] - prev["net_tx_bytes"]
+    if drx >= 0 and dtx >= 0:                      # negative = counters reset (reboot)
+        data["net_rx_rate"], data["net_tx_rate"] = int(drx / dt), int(dtx / dt)
+
+
+def collect_requested(since):
+    conn = mdb.connect()
+    try:
+        v = mdb.get_meta(conn, "collect_now")
+    finally:
+        conn.close()
+    return v is not None and int(v) > since
+
+
+_baseline_thread = None
+
+
+def start_baseline():
+    """Daily security baseline runs in the background so it never delays collection or alerts."""
+    global _baseline_thread
+    if _baseline_thread and _baseline_thread.is_alive():
+        return
+
+    def work():
+        try:
+            done = secscan.run_due()                  # v2.15.2: every security check by its own schedule
+            if done:
+                print("security scans: %s" % ", ".join(done), flush=True)
+        except Exception as e:
+            print("security scan error:", e, flush=True)
+        try:
+            res = storage.run_due()                   # v2.15: retention, compaction, database space reclaim (hourly)
+            if res and (res.get("freed") or res.get("low_disk")):
+                print("storage: freed %d bytes%s" % (res["freed"], ", LOW DISK" if res["low_disk"] else ""), flush=True)
+        except Exception as e:
+            print("storage maintenance error:", e, flush=True)
+    _baseline_thread = threading.Thread(target=work, daemon=True)
+    _baseline_thread.start()
+
+
+def loop():
+    last = 0
+    while True:
+        now = time.time()
+        if now - last >= INTERVAL or collect_requested(int(last)):
+            last = time.time()
+            try:
+                collect_all()
+            except Exception as e:
+                print("collect error:", e, flush=True)
+            try:
+                sites.check_all()
+            except Exception as e:
+                print("site check error:", e, flush=True)
+            start_baseline()
+            try:
+                reports.send_if_due()
+            except Exception as e:
+                print("report error:", e, flush=True)
+            try:
+                events = alerts.run_notifications()
+                if events:
+                    print("alerts: %d event(s)" % len(events), flush=True)
+            except Exception as e:
+                print("notify error:", e, flush=True)
+        time.sleep(POLL)
+
+
+if __name__ == "__main__":
+    mdb.init_db()
+    print("collector started, interval=%ds" % INTERVAL, flush=True)
+    loop()

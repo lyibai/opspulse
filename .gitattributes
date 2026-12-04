@@ -1,0 +1,7 @@
+# 统一使用 LF 行尾：Windows 上 core.autocrlf=true 时，git archive / checkout 也不会把脚本转成 CRLF
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.gz binary
+*.zip binary
+*.skill binary

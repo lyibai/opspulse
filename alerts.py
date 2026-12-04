@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Alert rules, thresholds, notification state machine and senders (email / webhook).
+
+- evaluate()      one server's current alerts from its latest snapshot (used by the web UI and by notifications)
+- run_notifications()  called by collector.py after each cycle: fire / escalate / repeat / resolve → one batched message
+- watchdog_check()     called by webapp.py every minute: notifies when the collector itself stops producing data
+- send()          deliver a message to the enabled channels; every delivery is written to audit_log (user "system")
+
+Settings live in the meta table:
+  alert_settings   {"defaults": {...}, "overrides": {server_id: {...}}}
+  notify_settings  {"enabled", "levels", "repeat_minutes", "recovery", "site_url", "email": {...}, "webhook": {...}}
+Secrets (SMTP password, webhook URL) are stored only there and are never returned to the browser in full.
+
+Python 3.6 compatible, standard library only.
+"""
+import copy
+import json
+import smtplib
+import ssl
+import time
+import urllib.request
+from email.header import Header
+from email.mime.text import MIMEText
+from email.utils import formataddr
+
+import monitor_db as mdb
+
+STALE_AFTER = 15 * 60
+LEVELS = ("crit", "warn", "info")
+LV_NAME = {"crit": "严重", "warn": "警告", "info": "提示"}
+LV_ICON = {"crit": "🔴", "warn": "🟡", "info": "🔵", "ok": "✅"}
+
+DEFAULT_ALERTS = {
+    "cpu": [85, 95],          # % warn / crit
+    "mem": [80, 90],          # %
+    "disk": [80, 90],         # % (every mounted filesystem)
+    "load": [1.0, 2.0],       # × CPU cores
+    "swap": [50, 80],         # % (only when swap exists)
+    "offline_after": 2,       # consecutive failed collections before an offline notification
+}
+DEFAULT_NOTIFY = {
+    "enabled": False,
+    "levels": ["crit"],             # which levels send notifications
+    "repeat_minutes": 240,          # remind again while still firing; 0 = never
+    "recovery": True,               # send a message when an alert clears
+    "site_url": "https://monitor.example.com/",
+    "email": {"enabled": False, "host": "", "port": 465, "security": "ssl", "username": "", "password": "",
+              "sender": "", "to": []},
+    "webhook": {"enabled": False, "type": "wecom", "url": ""},
+}
+WEBHOOK_TYPES = ("wecom", "dingtalk", "feishu", "generic")
+METRIC_KEYS = ("cpu", "mem", "disk", "load", "swap")
+
+
+# ------------------------------------------------------------------ settings
+def _merge(base, upd):
+    out = copy.deepcopy(base)
+    for k, v in (upd or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_settings(conn):
+    a = json.loads(mdb.get_meta(conn, "alert_settings") or "{}")
+    n = json.loads(mdb.get_meta(conn, "notify_settings") or "{}")
+    alerts = {"defaults": _merge(DEFAULT_ALERTS, a.get("defaults")), "overrides": a.get("overrides") or {}}
+    return alerts, _merge(DEFAULT_NOTIFY, n)
+
+
+def thresholds_for(alerts, sid):
+    t = copy.deepcopy(alerts["defaults"])
+    for k, v in (alerts["overrides"].get(sid) or {}).items():
+        t[k] = v
+    return t
+
+
+def _pair(v, lo, hi, name):
+    try:
+        w, c = float(v[0]), float(v[1])
+    except Exception:
+        raise mdb.ValidationError("%s 阈值格式错误" % name)
+    if not (lo <= w <= hi and lo <= c <= hi) or w > c:
+        raise mdb.ValidationError("%s 阈值需在 %s~%s 之间，且警告值不大于严重值" % (name, lo, hi))
+    return [round(w, 2), round(c, 2)]
+
+
+def clean_alert_block(d, partial=False):
+    """Validate a thresholds dict. partial=True for per-server overrides (only given keys)."""
+    names = {"cpu": "CPU", "mem": "内存", "disk": "磁盘", "load": "负载倍数", "swap": "Swap"}
+    out = {}
+    for k in METRIC_KEYS:
+        if k in d and d[k] not in (None, "", []):
+            out[k] = _pair(d[k], 0, 20 if k == "load" else 100, names[k])
+    if "offline_after" in d and d["offline_after"] not in (None, ""):
+        try:
+            n = int(d["offline_after"])
+        except (TypeError, ValueError):
+            n = 0
+        if not 1 <= n <= 12:
+            raise mdb.ValidationError("离线判定次数需在 1~12 之间")
+        out["offline_after"] = n
+    if not partial:
+        for k, v in DEFAULT_ALERTS.items():
+            out.setdefault(k, v)
+    return out
+
+
+def public_notify(n):
+    """Settings as shown to the admin page: secrets masked."""
+    p = copy.deepcopy(n)
+    pw = p["email"].pop("password", "")
+    p["email"]["password_set"] = bool(pw)
+    url = p["webhook"].pop("url", "")
+    p["webhook"]["url_set"] = bool(url)
+    p["webhook"]["url_masked"] = (url[:38] + "…" + url[-4:]) if len(url) > 46 else ("已设置" if url else "")
+    return p
+
+
+def clean_notify(cur, d):
+    """Merge a submitted notify form into the current settings. Empty secret fields keep the stored value."""
+    n = copy.deepcopy(cur)
+    if "enabled" in d:
+        n["enabled"] = bool(d["enabled"])
+    if "levels" in d:
+        lv = [x for x in (d["levels"] or []) if x in ("crit", "warn")]
+        if not lv:
+            raise mdb.ValidationError("至少选择一个通知级别")
+        n["levels"] = lv
+    if "repeat_minutes" in d:
+        try:
+            r = int(d["repeat_minutes"])
+        except (TypeError, ValueError):
+            r = -1
+        if not 0 <= r <= 10080:
+            raise mdb.ValidationError("重复提醒间隔需在 0~10080 分钟之间")
+        n["repeat_minutes"] = r
+    if "recovery" in d:
+        n["recovery"] = bool(d["recovery"])
+    if "site_url" in d:
+        u = str(d["site_url"] or "").strip()
+        if u and not u.startswith(("https://", "http://")):
+            raise mdb.ValidationError("站点地址需以 https:// 开头")
+        n["site_url"] = u[:200]
+    e = d.get("email")
+    if isinstance(e, dict):
+        em = n["email"]
+        for k in ("host", "username", "sender"):
+            if k in e:
+                em[k] = str(e[k] or "").strip()[:200]
+        if "enabled" in e:
+            em["enabled"] = bool(e["enabled"])
+        if "port" in e:
+            try:
+                em["port"] = int(e["port"])
+            except (TypeError, ValueError):
+                raise mdb.ValidationError("SMTP 端口无效")
+            if not 1 <= em["port"] <= 65535:
+                raise mdb.ValidationError("SMTP 端口无效")
+        if "security" in e:
+            if e["security"] not in ("ssl", "starttls", "none"):
+                raise mdb.ValidationError("SMTP 加密方式无效")
+            em["security"] = e["security"]
+        if "to" in e:
+            to = e["to"] if isinstance(e["to"], list) else str(e["to"] or "").replace(";", ",").replace("\n", ",").split(",")
+            to = [x.strip() for x in to if x.strip()]
+            if any("@" not in x or len(x) > 120 for x in to) or len(to) > 20:
+                raise mdb.ValidationError("收件人格式不正确（最多 20 个）")
+            em["to"] = to
+        if e.get("password"):
+            em["password"] = str(e["password"])
+        if e.get("clear_password"):
+            em["password"] = ""
+        if em["enabled"] and (not em["host"] or not em["to"] or not (em["sender"] or em["username"])):
+            raise mdb.ValidationError("启用邮件通知需填写 SMTP 服务器、发件人和收件人")
+    w = d.get("webhook")
+    if isinstance(w, dict):
+        wh = n["webhook"]
+        if "enabled" in w:
+            wh["enabled"] = bool(w["enabled"])
+        if "type" in w:
+            if w["type"] not in WEBHOOK_TYPES:
+                raise mdb.ValidationError("Webhook 类型无效")
+            wh["type"] = w["type"]
+        if w.get("url"):
+            u = str(w["url"]).strip()
+            if not u.startswith("https://") or len(u) > 500 or any(c in u for c in " \r\n"):
+                raise mdb.ValidationError("Webhook 地址必须以 https:// 开头")
+            wh["url"] = u
+        if w.get("clear_url"):
+            wh["url"] = ""
+        if wh["enabled"] and not wh["url"]:
+            raise mdb.ValidationError("启用 Webhook 需填写地址")
+    return n
+
+
+# ------------------------------------------------------------------ evaluation
+def _pct(v):
+    try:
+        return float(str(v).rstrip("%"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _grade(v, pair):
+    if v is None:
+        return None
+    return "crit" if v >= pair[1] else "warn" if v >= pair[0] else None
+
+
+def evaluate(server, snap, thr, now=None):
+    """Current alerts for one server. snap: {ts, ok, data, error} or None. Returns a list of
+    {key, lv, t}; keys are stable so the notification engine can track them across cycles."""
+    now = now or time.time()
+    out = []
+    if not snap or not snap.get("ts"):
+        return [{"key": "pending", "lv": "info", "t": "已加入监控，等待首次采集"}]
+    d = snap.get("data") or {}
+    if now - snap["ts"] > STALE_AFTER:
+        out.append({"key": "stale", "lv": "warn", "t": "已 %d 分钟没有新数据，采集服务可能停止" % ((now - snap["ts"]) // 60)})
+    if not snap.get("ok"):
+        out.append({"key": "offline", "lv": "crit", "t": "采集失败：" + (snap.get("error") or "未知错误")})
+        return out
+    cpu = d.get("cpu_pct")
+    lv = _grade(cpu, thr["cpu"])
+    if lv:
+        out.append({"key": "cpu", "lv": lv, "t": "CPU 使用率 %.1f%%（阈值 %g%%）" % (cpu, thr["cpu"][0 if lv == "warn" else 1])})
+    mem = d.get("mem_pct")
+    lv = _grade(mem, thr["mem"])
+    if lv:
+        out.append({"key": "mem", "lv": lv, "t": "内存使用率 %.1f%%（阈值 %g%%）" % (mem, thr["mem"][0 if lv == "warn" else 1])})
+    disks = d.get("disks") or ([{"mount": "/", "pct": d.get("disk_pct")}] if d.get("disk_pct") else [])
+    for dk in disks:
+        v = _pct(dk.get("pct"))
+        lv = _grade(v, thr["disk"])
+        if lv:
+            out.append({"key": "disk:" + str(dk.get("mount")), "lv": lv,
+                        "t": "磁盘 %s 使用率 %g%%（阈值 %g%%）" % (dk.get("mount"), v, thr["disk"][0 if lv == "warn" else 1])})
+    swap_total = d.get("swap_total") or 0
+    if swap_total:
+        lv = _grade(d.get("swap_pct"), thr["swap"])
+        if lv:
+            out.append({"key": "swap", "lv": lv, "t": "Swap 使用率 %.1f%%（阈值 %g%%）" % (d["swap_pct"], thr["swap"][0 if lv == "warn" else 1])})
+    try:
+        load, cores = float(d.get("load1") or 0), max(1, int(d.get("cpus") or 1))
+    except (TypeError, ValueError):
+        load, cores = 0.0, 1
+    ratio = load / cores
+    lv = _grade(ratio, thr["load"]) if server.get("conn_type") in ("ssh", "local", None) else None   # Linux load average
+    if lv:
+        out.append({"key": "load", "lv": lv, "t": "负载 %.2f，为 CPU 核数的 %.1f 倍（%d 核，阈值 %g 倍）" % (load, ratio, cores, thr["load"][0 if lv == "warn" else 1])})
+    watched = mdb.watch_of(server)
+    states = {(w["kind"], w["name"]): w["state"] for w in d.get("watch") or []}
+    for kind, names in (("svc", watched["services"]), ("ctr", watched["containers"])):
+        for name in names:
+            st = states.get((kind, name))
+            if st is None:
+                continue                                   # added after this snapshot; next cycle checks it
+            if kind == "svc" and st != "active":
+                lv = "warn" if st in ("activating", "reloading") else "crit"
+                out.append({"key": "svc:" + name, "lv": lv, "t": "服务 %s 未运行（状态：%s）" % (name.replace(".service", ""), st)})
+            elif kind == "ctr" and st != "running":
+                out.append({"key": "ctr:" + name, "lv": "crit", "t": "容器 %s 未运行（状态：%s）" % (name, st)})
+    for kind, names in (("if", watched["ifaces"]), ("vpn", watched["vpns"])):          # v2.10 network devices
+        for name in names:
+            st = states.get((kind, name))
+            if st is None or st == "up":
+                continue
+            if kind == "if":
+                out.append({"key": "if:" + name, "lv": "crit", "t": "接口 %s 断开（状态：%s）" % (name, st)})
+            else:
+                out.append({"key": "vpn:" + name, "lv": "crit", "t": "VPN 隧道 %s 已断开" % name if st == "down"
+                            else "VPN 隧道 %s 不存在（状态：%s）" % (name, st)})
+    if d.get("kind") == "device":                                                       # v2.12 generic devices
+        out += device_alerts(d)
+    if d.get("reboot_pending"):
+        out.append({"key": "reboot", "lv": "info", "t": "Windows 更新后等待重启"})
+    if "passwordauthentication yes" in str(d.get("auth") or "").lower():
+        out.append({"key": "sshpw", "lv": "info", "t": "SSH 允许密码登录，建议改为仅密钥"})
+    return out
+
+
+def _fmt(v):
+    return ("%.2f" % v).rstrip("0").rstrip(".") if isinstance(v, float) else str(v)
+
+
+def device_alerts(d):
+    out = []
+    p = d.get("ping")
+    if p is not None and not p.get("ok"):
+        out.append({"key": "ping", "lv": "crit", "t": "Ping 不通" + ("（%s）" % p["error"] if p.get("error") else "")})
+    elif p and (p.get("loss") or 0) >= 50:
+        out.append({"key": "ping", "lv": "warn", "t": "Ping 丢包 %g%%" % p["loss"]})
+    for t in d.get("tcp") or []:
+        if not t.get("ok"):
+            out.append({"key": "tcp:%s" % t.get("port"), "lv": "crit", "t": "TCP 端口 %s 不通（%s）" % (t.get("port"), t.get("error") or "")})
+    for k, label in (("http", "HTTP 检查"), ("dns", "DNS 查询"), ("ntp", "NTP 查询")):
+        r = d.get(k)
+        if r is not None and not r.get("ok"):
+            out.append({"key": k, "lv": "crit", "t": "%s失败：%s" % (label, r.get("error") or "")})
+    if (d.get("ntp") or {}).get("ok") and abs(d["ntp"].get("offset_ms") or 0) >= 1000:
+        out.append({"key": "ntp_offset", "lv": "warn", "t": "NTP 时间偏差 %s ms" % d["ntp"]["offset_ms"]})
+    if d.get("snmp_error"):
+        out.append({"key": "snmp", "lv": "warn", "t": "SNMP 无响应：" + d["snmp_error"]})
+    for x in d.get("items") or []:
+        if x.get("error"):
+            out.append({"key": "tpl:" + x["key"], "lv": "warn", "t": "%s 取值失败：%s" % (x["name"], x["error"])})
+            continue
+        rows = x.get("rows") if "rows" in x else [x]
+        for r in rows or []:
+            lv = r.get("lv")
+            if not lv:
+                continue
+            name = x["name"] + (" " + r["label"] if "rows" in x else "")
+            key = "tpl:" + x["key"] + (":" + str(r.get("idx")) if "rows" in x else "")
+            if x.get("type") == "status":
+                t = "%s：%s" % (name, r.get("text") or r.get("value"))
+            else:
+                thr = x.get("thr") or [None, None, ">"]
+                lim = thr[1] if lv == "crit" and thr[1] is not None else thr[0]
+                t = "%s %s%s（阈值%s %s%s）" % (name, _fmt(r.get("value")), x.get("unit") or "",
+                                             "低于" if thr[2] == "<" else "", _fmt(lim), x.get("unit") or "")
+            out.append({"key": key, "lv": lv, "t": t})
+    return out
+
+
+# ------------------------------------------------------------------ notification engine
+def _consecutive_failures(conn, sid, n):
+    rows = conn.execute("SELECT ok FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT ?", (sid, n)).fetchall()
+    c = 0
+    for r in rows:
+        if r["ok"]:
+            break
+        c += 1
+    return c
+
+
+def _latest(conn):
+    """Latest snapshot per server: one indexed lookup each (v2.13; the GROUP BY scanned the whole table)."""
+    out = {}
+    for s in mdb.list_servers(conn):
+        r = conn.execute("SELECT ts, ok, data, error FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
+                         (s["id"],)).fetchone()
+        if r:
+            out[s["id"]] = {"ts": r["ts"], "ok": r["ok"], "error": r["error"] or "",
+                            "data": json.loads(r["data"]) if r["data"] else {}}
+    return out
+
+
+def silenced_targets(conn, now=None):
+    """Targets (server ids, "site:<id>", or "*" = everything) inside an active maintenance window."""
+    now = int(now or time.time())
+    return {r[0] for r in conn.execute("SELECT target FROM maintenance WHERE start<=? AND end>?", (now, now))}
+
+
+def is_silenced(targets, sid):
+    return "*" in targets or sid in targets
+
+
+def run_notifications(now=None):
+    """Compare current alerts with alert_state and send one batched message. Returns the events."""
+    now = int(now or time.time())
+    conn = mdb.connect()
+    try:
+        alerts_cfg, ncfg = load_settings(conn)
+        servers = {s["id"]: s for s in mdb.list_servers(conn, enabled_only=True)}
+        latest = _latest(conn)
+        state = {(r["server_id"], r["key"]): dict(r) for r in conn.execute("SELECT * FROM alert_state")}
+        current = {}
+        for sid, s in servers.items():
+            if not s.get("notify", 1):
+                continue
+            thr = thresholds_for(alerts_cfg, sid)
+            for a in evaluate(s, latest.get(sid), thr, now):
+                if a["lv"] == "info" or a["key"] == "stale":          # stale is handled by the watchdog
+                    continue
+                if a["key"] == "offline" and _consecutive_failures(conn, sid, thr["offline_after"]) < thr["offline_after"]:
+                    continue
+                current[(sid, a["key"])] = a
+        # v2.4: websites and certificates, tracked as pseudo-servers "site:<id>"
+        import sites as sitesmod
+        site_last = sitesmod.latest(conn)
+        off_after = thresholds_for(alerts_cfg, "")["offline_after"]
+        for st in sitesmod.list_sites(conn, enabled_only=True):
+            sid = "site:%d" % st["id"]
+            servers[sid] = {"id": sid, "name": "网站 " + st["name"], "notify": st["notify"]}
+            if not st["notify"]:
+                continue
+            fails = sitesmod.consecutive_failures(conn, st["id"], off_after)
+            for a in sitesmod.evaluate(st, site_last.get(st["id"]), fails, off_after, now):
+                if a["lv"] == "info" or (a["key"] == "down" and fails < off_after):
+                    continue
+                current[(sid, a["key"])] = a
+        events = []
+        quiet = silenced_targets(conn, now)        # v2.5: maintenance — record, but do not notify (yet)
+        levels = set(ncfg["levels"]) if ncfg["enabled"] else set()   # 总开关关闭时不记“已通知”，开启后会补发当前告警
+        repeat = int(ncfg["repeat_minutes"] or 0) * 60
+        for key, a in current.items():
+            st = state.get(key)
+            silenced = is_silenced(quiet, key[0])
+            notify_it = a["lv"] in levels and not silenced   # still alerting after the window → notified then
+            if not st:
+                conn.execute("INSERT INTO alert_state(server_id,key,level,message,since,last_notified) VALUES(?,?,?,?,?,?)",
+                             (key[0], key[1], a["lv"], a["t"], now, now if notify_it else 0))
+                conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
+                             (now, key[0], key[1], a["lv"], "fire", a["t"], 1 if silenced else 0))
+                if notify_it:
+                    events.append(("fire", key[0], a))
+            else:
+                changed = st["level"] != a["lv"]
+                due = st["last_notified"] and repeat and now - st["last_notified"] >= repeat
+                first = not st["last_notified"]
+                if notify_it and (changed or first or due):
+                    kind = "repeat" if (due and not changed) else ("fire" if first else "change")
+                    events.append((kind, key[0], a))
+                    conn.execute("UPDATE alert_state SET level=?, message=?, last_notified=? WHERE server_id=? AND key=?",
+                                 (a["lv"], a["t"], now, key[0], key[1]))
+                else:
+                    conn.execute("UPDATE alert_state SET level=?, message=? WHERE server_id=? AND key=?",
+                                 (a["lv"], a["t"], key[0], key[1]))
+        # 采集失败时拿不到指标：保留该服务器原有的指标告警，不能当作“已恢复”
+        failing = {sid for sid, snap in latest.items() if snap and not snap.get("ok")}
+        for key, st in state.items():
+            if key in current:
+                continue
+            if key[0] in failing and key[1] != "offline" and key[0] in servers:
+                continue
+            conn.execute("DELETE FROM alert_state WHERE server_id=? AND key=?", key)
+            conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
+                         (now, key[0], key[1], st["level"], "resolve", st["message"],
+                          1 if is_silenced(quiet, key[0]) else 0))
+            s = servers.get(key[0])
+            if s and s.get("notify", 1) and st["last_notified"] and ncfg["recovery"]:
+                events.append(("resolve", key[0], {"key": key[1], "lv": "ok", "t": st["message"], "since": st["since"]}))
+        conn.commit()
+    finally:
+        conn.close()
+    if events and ncfg["enabled"]:
+        send(ncfg, *format_events(events, servers, ncfg, now))
+    return events
+
+
+def format_events(events, servers, ncfg, now):
+    fire = [e for e in events if e[0] != "resolve"]
+    ok = [e for e in events if e[0] == "resolve"]
+    crit = sum(1 for e in fire if e[2]["lv"] == "crit")
+    head = []
+    if fire:
+        head.append("%d 条告警" % len(fire) + ("（%d 严重）" % crit if crit else ""))
+    if ok:
+        head.append("%d 条恢复" % len(ok))
+    title = "【OpsPulse】" + "，".join(head)
+    lines = []
+    order = {"crit": 0, "warn": 1, "ok": 2}
+    for kind, sid, a in sorted(events, key=lambda e: (order.get(e[2]["lv"], 3), e[1])):
+        name = servers[sid]["name"] if sid in servers else sid
+        if kind == "resolve":
+            dur = max(1, (now - int(a.get("since") or now)) // 60)
+            lines.append("%s 恢复｜%s｜%s（持续约 %d 分钟）" % (LV_ICON["ok"], name, a["t"], dur))
+        else:
+            tag = "（仍未恢复）" if kind == "repeat" else ("（级别变化）" if kind == "change" else "")
+            lines.append("%s %s｜%s｜%s%s" % (LV_ICON[a["lv"]], LV_NAME[a["lv"]], name, a["t"], tag))
+    stamp = time.strftime("%d/%m/%Y %H:%M", time.localtime(now))
+    return title, lines, stamp
+
+
+def watchdog_check(now=None):
+    """Notify when the collector has produced nothing for STALE_AFTER (and when it comes back)."""
+    now = int(now or time.time())
+    conn = mdb.connect()
+    try:
+        _, ncfg = load_settings(conn)
+        last = int(mdb.get_meta(conn, "last_cycle") or 0)
+        flagged = mdb.get_meta(conn, "collector_down_since")
+        if not last:
+            return None
+        down = now - last > STALE_AFTER
+        if down and not flagged:
+            mdb.set_meta(conn, "collector_down_since", str(now))
+            conn.commit()
+            event = ("down", last)
+        elif not down and flagged:
+            conn.execute("DELETE FROM meta WHERE k='collector_down_since'")
+            conn.commit()
+            event = ("up", int(flagged))
+        else:
+            return None
+    finally:
+        conn.close()
+    if ncfg["enabled"]:
+        stamp = time.strftime("%d/%m/%Y %H:%M", time.localtime(now))
+        if event[0] == "down":
+            send(ncfg, "【OpsPulse】采集服务可能已停止",
+                 ["%s 严重｜监控平台｜已 %d 分钟没有新的采集数据，请检查 opspulse-collector 服务" % (LV_ICON["crit"], (now - event[1]) // 60)], stamp)
+        elif ncfg["recovery"]:
+            send(ncfg, "【OpsPulse】采集服务已恢复", ["%s 恢复｜监控平台｜采集服务已恢复" % LV_ICON["ok"]], stamp)
+    return event
+
+
+# ------------------------------------------------------------------ senders
+def send(ncfg, title, lines, stamp, only=None):
+    """Send to enabled channels (or `only` channel for tests). Returns [{channel, ok, message}]."""
+    results = []
+    body_lines = lines + ["", "时间：" + stamp] + (["查看：" + ncfg["site_url"]] if ncfg.get("site_url") else [])
+    if (only in (None, "email")) and (ncfg["email"]["enabled"] or only == "email"):
+        results.append(_try("email", lambda: send_email(ncfg["email"], title, "\n".join(body_lines))))
+    if (only in (None, "webhook")) and (ncfg["webhook"]["enabled"] or only == "webhook"):
+        results.append(_try("webhook", lambda: send_webhook(ncfg["webhook"], title, body_lines)))
+    for r in results:
+        mdb.audit("system", "", "notify_sent" if r["ok"] else "notify_failed", r["channel"],
+                  {"title": title, "result": r["message"]})
+    return results
+
+
+def _try(channel, fn):
+    try:
+        fn()
+        return {"channel": channel, "ok": True, "message": "发送成功"}
+    except Exception as e:
+        return {"channel": channel, "ok": False, "message": "%s: %s" % (type(e).__name__, str(e)[:200])}
+
+
+def send_email(cfg, subject, text):
+    if not cfg["host"] or not cfg["to"]:
+        raise ValueError("SMTP 未配置")
+    sender = cfg["sender"] or cfg["username"]
+    msg = MIMEText(text, "plain", "utf-8")
+    msg["Subject"] = Header(subject, "utf-8")
+    msg["From"] = formataddr((str(Header("OpsPulse", "utf-8")), sender))
+    msg["To"] = ", ".join(cfg["to"])
+    ctx = ssl.create_default_context()
+    if cfg["security"] == "ssl":
+        s = smtplib.SMTP_SSL(cfg["host"], int(cfg["port"]), timeout=15, context=ctx)
+    else:
+        s = smtplib.SMTP(cfg["host"], int(cfg["port"]), timeout=15)
+        if cfg["security"] == "starttls":
+            s.starttls(context=ctx)
+    try:
+        if cfg["username"]:
+            s.login(cfg["username"], cfg["password"])
+        s.sendmail(sender, cfg["to"], msg.as_string())
+    finally:
+        try:
+            s.quit()
+        except Exception:
+            pass
+
+
+def send_webhook(cfg, title, lines):
+    if not cfg["url"]:
+        raise ValueError("Webhook 地址未设置")
+    text = "\n".join(lines)
+    t = cfg["type"]
+    if t == "wecom":
+        payload = {"msgtype": "markdown", "markdown": {"content": "**%s**\n%s" % (title, text)}}
+    elif t == "dingtalk":
+        payload = {"msgtype": "markdown", "markdown": {"title": title, "text": "### %s\n\n%s" % (title, "\n\n".join(lines))}}
+    elif t == "feishu":
+        payload = {"msg_type": "text", "content": {"text": title + "\n" + text}}
+    else:
+        payload = {"title": title, "text": text, "lines": lines}
+    req = urllib.request.Request(cfg["url"], data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        body = resp.read(2000).decode("utf-8", "replace")
+    try:
+        j = json.loads(body)
+    except ValueError:
+        j = {}
+    code = j.get("errcode", j.get("code", j.get("StatusCode", 0)))
+    if code not in (0, None, "0"):
+        raise RuntimeError("接口返回错误：%s" % (j.get("errmsg") or j.get("msg") or body[:200]))

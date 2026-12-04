@@ -1,0 +1,64 @@
+# OpsPulse
+
+**服务器监控 · 安全检查 · AI 运维 —— 自托管、轻量、一键部署。**
+
+[English](README.md)
+
+OpsPulse 是一套自托管的运维控制台：监控 Linux / Windows 服务器、网络设备和网站，发现其中的安全问题并加以修复 —— 可以手动处理，也可以交给 AI 助手，所有改动都必须经管理员确认后才执行。
+
+后端只用 Python 3.6+ 标准库，前端无构建步骤；一台 1–2 GB 内存的 Linux 服务器即可运行，一条命令完成安装。
+
+## 功能
+
+| 方面 | 内容 |
+|---|---|
+| 监控 | CPU、内存、磁盘、负载、网络、服务与容器、端口、进程；24 小时 / 7 天 / 30 天趋势。无需安装客户端：SSH（Linux、Windows OpenSSH）、SNMP v2c（H3C、华为、Cisco、飞塔）、Ping / TCP / HTTP / DNS / NTP、Modbus TCP、Redfish、自定义命令 |
+| 网站 | 可用性、状态码、响应时间、关键字、证书到期 |
+| 告警 | 阈值（可按服务器覆盖）、维护窗口、企业微信 / 钉钉 / 飞书 / Webhook / 邮件、可用性周报 |
+| 安全 | 配置基线、Lynis 深度审计、Trivy 漏洞扫描（标注 CISA KEV 在野利用）、外部暴露面（端口、TLS、SSH 算法、HTTP 安全头）、安全评分、“计划修复 / 接受风险”处置与自动复查、按分组或服务器设置检查计划 |
+| AI 助手 | 内置对话，接 OpenAI 兼容模型：解释告警、用只读命令排查、生成监控模板；任何改动都需确认 |
+| AI 接入 | MCP（Streamable HTTP）与 REST 接口，按权限发放令牌，并提供可下载的 Skill。外部 AI（Claude、Cursor、OpenClaw 等）可以出报告、做日常管理、提交**批量漏洞修复**和**服务器运维**（安装软件包、管理服务）申请，管理员一次确认后执行，并出具带回退命令的报告 |
+| 运维 | 网页终端（录像）、多台服务器分片上传文件、服务启停 |
+| 权限 | 角色（管理员、分组管理员、只读）、多级分组、二次验证（TOTP）与通行密钥、会话管理、完整操作日志 |
+| 数据 | SQLite，自动保留与清理，磁盘空间保护；可在两套 OpsPulse 之间复制监控对象 |
+| 语言 | 中文、英文，控制台内切换 |
+
+## 快速开始
+
+```bash
+git clone https://github.com/lyibai/opspulse.git && cd opspulse
+sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.com
+```
+
+安装脚本自动识别系统（RHEL 系、Debian / Ubuntu）、宝塔或系统 Nginx、firewalld / ufw、SELinux，签发 Let's Encrypt 证书，创建 systemd 服务，并把第一个管理员的密码写入 `/etc/opspulse/initial-admin.txt`（屏幕不显示）。加 `--dry-run` 可先预览。
+
+打开 `https://monitor.example.com`，登录、绑定二次验证，然后添加第一台服务器。
+
+## 版本
+
+| 版本 | 服务器 / 设备 | 功能 |
+|---|---|---|
+| 免费版 | 5 台 | 全部 |
+| 专业版 | 按许可证 | 全部 |
+| 企业版 | 按许可证（可不限） | 全部 |
+
+各版本网站监控均不限数量。许可证是签名的文本文件，在控制台导入，离线校验。详见 [docs/zh/licensing.md](docs/zh/licensing.md)。
+
+## 文档
+
+| | 中文 | English |
+|---|---|---|
+| 部署、升级、备份 | [docs/zh/installation.md](docs/zh/installation.md) | [docs/en/installation.md](docs/en/installation.md) |
+| 使用说明 | [docs/zh/user-guide.md](docs/zh/user-guide.md) | [docs/en/user-guide.md](docs/en/user-guide.md) |
+| AI 接入（MCP / REST / Skill） | [docs/zh/ai-integration.md](docs/zh/ai-integration.md) | [docs/en/ai-integration.md](docs/en/ai-integration.md) |
+| 许可证 | [docs/zh/licensing.md](docs/zh/licensing.md) | [docs/en/licensing.md](docs/en/licensing.md) |
+| 安全策略 | [SECURITY.md](SECURITY.md) | |
+| 测试 | [tests/README.md](tests/README.md) | |
+
+## 运行要求
+
+带 systemd 的 Linux、Python 3.6+、1 GB 内存（Trivy 与平台放在同一台时需 2 GB 以上）。被监控的服务器只需开放 SSH，不安装任何东西。
+
+## 授权
+
+OpsPulse 为商业软件，源代码公开可查阅。免费版在限额内可免费使用；超出限额需购买许可证。详见 [LICENSE](LICENSE)。内置的 xterm.js 采用 MIT 许可（`static/LICENSE-xterm*.txt`）。

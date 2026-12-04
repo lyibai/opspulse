@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0f14">
+<title>OpsPulse</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/lang-en.js"></script>
+<script src="/static/i18n.js"></script>
+<script src="/static/app-desc.js" defer></script>
+<script src="/static/app-desc-en.js" defer></script>
+<script src="/static/app.js" defer></script>
+<script src="/static/admin.js" defer></script>
+<script src="/static/devices.js" defer></script>
+<script src="/static/groups.js" defer></script>
+<script src="/static/security.js" defer></script>
+<script src="/static/terminal.js" defer></script>
+<script src="/static/ai.js" defer></script>
+<script src="/static/upload.js" defer></script>
+<script src="/static/agent.js" defer></script>
+</head>
+<body>
+
+<!-- ============ 登录 ============ -->
+<div id="login" hidden>
+  <form class="login-card" id="loginForm" novalidate>
+    <button type="button" class="lang-btn" data-lang-toggle data-i18n-skip title="Language / 语言"></button>
+    <div class="login-brand"><img class="logo" src="/static/favicon.svg" alt=""><h1>OpsPulse</h1></div>
+    <p class="sub">Server monitoring · Security · AI operations</p>
+    <div id="stepPw">
+      <div class="field"><label for="u">用户名</label>
+        <input class="input" id="u" name="username" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
+      <div class="field"><label for="p">密码</label>
+        <input class="input" id="p" name="password" type="password" autocomplete="current-password"></div>
+    </div>
+    <div id="stepCode" hidden>
+      <h2 class="step-title">二次验证</h2>
+      <p class="step-text" id="codeHint">打开手机上的 <b>Microsoft Authenticator</b>，输入“OpsPulse”下显示的 6 位验证码。</p>
+      <div class="field"><label for="mfaCode" id="mfaCodeLabel">验证码</label>
+        <input class="input code-input" id="mfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="11" autocapitalize="off" spellcheck="false"></div>
+      <button type="button" class="btn passkey-btn" id="mfaPasskey" hidden>使用通行密钥 / 安全密钥</button>
+      <button type="button" class="link-btn" id="useRecovery">手机不在身边？改用恢复码</button>
+    </div>
+    <div id="stepSetup" hidden>
+      <h2 class="step-title">设置二次验证</h2>
+      <p class="step-text">管理员要求所有账号登录时使用手机验证码。只需设置一次：</p>
+      <ol class="setup-steps">
+        <li>手机安装 <b>Microsoft Authenticator</b>（App Store / 应用商店搜索）</li>
+        <li>打开 App → 右上角 <b>＋</b> → <b>其他帐户（Google、Facebook 等）</b> → 扫描下方二维码</li>
+        <li>输入 App 中“OpsPulse”显示的 6 位数字</li>
+      </ol>
+      <div class="qr-box" id="setupQr"></div>
+      <details class="manual"><summary>无法扫码？手动输入</summary>
+        <div class="kv-mini"><span>帐户名</span><b id="setupAccount"></b><span>密钥</span><b class="mono" id="setupSecret"></b></div>
+        <button type="button" class="btn sm" id="copySecret">复制密钥</button>
+        <p class="hint">在同一部手机上登录、无法扫码时：复制密钥 → 在 App 中点 ＋ → 其他帐户 → “或手动输入代码”，帐户名随意（如“OpsPulse”），粘贴密钥。</p></details>
+      <div class="field"><label for="setupCode">6 位验证码</label>
+        <input class="input code-input" id="setupCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
+      <div class="or-line" id="setupPkWrap"><span>或者</span>
+        <button type="button" class="btn passkey-btn" id="setupPasskey">改用通行密钥 / 安全密钥（不需要手机 App）</button>
+        <p class="hint">使用本机的 Windows Hello / 指纹 / 面容，手机通行密钥，或 YubiKey 等 USB / NFC 安全密钥。</p></div>
+    </div>
+    <div id="stepRecovery" hidden>
+      <h2 class="step-title">保存恢复码</h2>
+      <p class="step-text">手机丢失或换机时，每个恢复码可代替验证码登录<b>一次</b>。请抄下或存到安全的地方（如密码管理器），离开此页后不再显示。</p>
+      <div class="recovery-grid mono" id="recoveryList"></div>
+      <button type="button" class="btn sm" id="copyRecovery">复制全部</button>
+    </div>
+    <div class="form-err" id="loginErr" role="alert"></div>
+    <button class="btn primary" id="loginBtn" type="submit">登录</button>
+    <button type="button" class="btn passkey-btn wide" id="pkLogin" hidden>使用通行密钥登录</button>
+    <button type="button" class="link-btn center" id="loginBack" hidden>返回重新登录</button>
+  </form>
+</div>
+
+<!-- ============ 控制台外壳 ============ -->
+<div id="shell" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="导航">
+    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><div class="brand-txt"><b>OpsPulse</b><span>Monitoring Console</span></div>
+      <button class="side-toggle" type="button" id="sideToggle" aria-label="收起侧边栏" title="收起侧边栏（Ctrl+B）">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M10.5 6.5L9 8l1.5 1.5"/></svg></button></div>
+    <nav class="nav" id="nav">
+      <div class="nav-sec">监控</div>
+      <a href="#/overview" data-route="overview">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg>
+        监控总览 <span class="count" id="navAlertCount"></span></a>
+      <a href="#/history" data-route="history">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+        告警历史与维护</a>
+      <a href="#/ai" data-route="ai" class="ai-nav" hidden>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5l1.4 3.6L13 6.5 9.4 7.9 8 11.5 6.6 7.9 3 6.5l3.6-1.4z"/><path d="M12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/></svg>
+        AI 助手</a>
+      <a href="#/terminal" data-route="terminal" class="term-nav" hidden>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3.5"/></svg>
+        终端</a>
+      <div class="admin-only">
+        <div class="nav-sec">管理</div>
+        <a href="#/servers" data-route="servers">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2" width="13" height="5" rx="1"/><rect x="1.5" y="9" width="13" height="5" rx="1"/><path d="M4 4.5h.01M4 11.5h.01"/></svg>
+          服务器管理</a>
+        <a href="#/templates" data-route="templates" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="1.5" width="12" height="13" rx="1.5"/><path d="M5 5h6M5 8h6M5 11h3.5"/></svg>
+          监控模板</a>
+        <a href="#/sites" data-route="sites">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2 2.8 4.2 2.8 6.5S10 12.5 8 14.5M8 1.5C6 3.5 5.2 5.7 5.2 8S6 12.5 8 14.5"/></svg>
+          网站与证书</a>
+        <a href="#/groups" data-route="groups">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 4.5a1 1 0 011-1h3.2l1.3 1.5h6.5a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1z"/><circle cx="8" cy="9" r="1.6"/><path d="M5.3 12.2c.5-1.1 1.5-1.7 2.7-1.7s2.2.6 2.7 1.7"/></svg>
+          分组与权限</a>
+        <a href="#/security" data-route="security" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5l5.5 2v4.2c0 3.2-2.3 5.6-5.5 6.8-3.2-1.2-5.5-3.6-5.5-6.8V3.5z"/><path d="M5.5 8l1.8 1.8L10.8 6.3"/></svg>
+          安全检查</a>
+        <a href="#/agent" data-route="agent" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 01-7 0z"/><path d="M8 11.5v2"/></svg>
+          AI 接入</a>
+        <a href="#/uploads" data-route="uploads" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 10.5V2.5M5 5.5l3-3 3 3"/><path d="M2.5 10v2.5a1 1 0 001 1h9a1 1 0 001-1V10"/></svg>
+          文件上传</a>
+        <a href="#/settings" data-route="settings" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.8a4.2 4.2 0 00-4.2 4.2v2.6L2.5 11h11l-1.3-2.4V6A4.2 4.2 0 008 1.8z"/><path d="M6.3 13.2a1.8 1.8 0 003.4 0"/></svg>
+          告警与通知</a>
+        <a href="#/users" data-route="users" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="5" r="2.5"/><path d="M1.5 14c.5-2.5 2.3-4 4.5-4s4 1.5 4.5 4"/><path d="M11 3.5a2.2 2.2 0 010 4M12.5 10c1.2.6 1.8 1.9 2 4"/></svg>
+          账号管理</a>
+        <a href="#/audit" data-route="audit" class="admin-item">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M5.5 7.5h5M5.5 10h5M5.5 12.5h3"/></svg>
+          操作日志</a>
+      </div>
+      <div class="nav-sec">账号</div>
+      <a href="#/account" data-route="account">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="7" width="10" height="7.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></svg>
+        个人设置</a>
+    </nav>
+    <div class="side-foot">
+      <div class="avatar" id="meAvatar">?</div>
+      <div class="who"><b id="meName">-</b><span id="meRole">-</span></div>
+      <button class="btn sm ghost lang-btn-side" type="button" data-lang-toggle data-i18n-skip title="Language / 语言"></button>
+      <button class="btn sm ghost" type="button" id="logoutBtn" title="退出登录">退出</button>
+    </div>
+  </aside>
+  <div class="nav-mask" id="navMask"></div>
+  <!-- 手机底部导航 -->
+  <nav class="tabbar" id="tabbar" aria-label="快捷导航">
+    <a href="#/overview" data-tab="overview"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg><span>总览</span><i class="tab-count" id="tabAlertCount" hidden></i></a>
+    <a href="#/history" data-tab="history"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><span>告警</span></a>
+    <a href="#/ai" data-tab="ai" class="ai-nav" hidden><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5l1.4 3.6L13 6.5 9.4 7.9 8 11.5 6.6 7.9 3 6.5l3.6-1.4z"/></svg><span>AI</span></a>
+    <a href="#/terminal" data-tab="terminal" class="term-nav" hidden><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6l2 2-2 2M8.5 10.5h3"/></svg><span>终端</span></a>
+    <button type="button" id="tabMore"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg><span>更多</span></button>
+  </nav>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-btn" type="button" id="menuBtn" aria-label="打开导航">☰</button>
+      <h1 id="pageTitle">监控总览</h1>
+      <button class="palette-btn" type="button" id="paletteBtn" aria-label="搜索与跳转" title="搜索服务器、页面和操作（Ctrl+K）">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+        <span class="pb-txt">搜索服务器、页面…</span><kbd>Ctrl K</kbd></button>
+      <div class="status" title="">
+        <span class="dot ok pulse" id="liveDot"></span>
+        <span class="txt" id="updated">更新于 --</span>
+        <button class="btn sm" type="button" id="refreshBtn" title="立即刷新页面数据">刷新</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="err-bar" id="errBar" role="status" hidden></div>
+
+      <!-- 监控总览 -->
+      <section class="view" id="view-overview">
+        <div class="ov-bar" id="ovBar" hidden>
+          <label class="ov-grp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg>
+            <span>分组</span><select class="input" id="srvGroup" aria-label="按分组筛选"><option value="">全部分组</option></select></label>
+          <span class="ov-note" id="ovNote" hidden></span>
+        </div>
+        <div class="kpis" id="kpis"></div>
+
+        <div class="section">
+          <div class="section-head"><h2>当前告警</h2><span class="badge muted" id="alertSummary"></span>
+            <div class="tools"><a class="btn sm ai-sum" href="#/ai?ctx=overview" hidden>✦ AI 总结</a></div></div>
+          <div class="panel alerts" id="alerts"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <h2>服务器状态</h2>
+            <div class="tools">
+              <input class="input search" id="srvSearch" type="search" placeholder="搜索服务器 / 系统" aria-label="搜索服务器">
+              <div class="seg" id="srvFilter" role="group" aria-label="状态筛选">
+                <button type="button" data-filter="all" class="active">全部</button>
+                <button type="button" data-filter="issue">仅异常</button>
+              </div>
+              <div class="seg" id="srvView" role="group" aria-label="显示方式">
+                <button type="button" data-view="tiles" class="active">卡片</button>
+                <button type="button" data-view="table">列表</button>
+              </div>
+            </div>
+          </div>
+          <div id="srvTiles" class="tiles"></div>
+          <div id="srvTable" class="panel table-wrap" hidden></div>
+        </div>
+
+        <div class="section" id="sitesSection" hidden>
+          <div class="section-head"><h2>网站与证书</h2><span class="badge muted" id="sitesSummary"></span>
+            <div class="tools admin-only"><a class="btn sm" href="#/sites">管理网站</a></div></div>
+          <div class="panel table-wrap" id="sitesTable"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <h2>最近 72 小时趋势</h2>
+            <div class="tools"><div class="seg" id="sparkMetric" role="group" aria-label="趋势指标"></div></div>
+          </div>
+          <div class="sparks" id="sparks"></div>
+        </div>
+      </section>
+
+      <!-- 管理页面（admin.js 渲染） -->
+      <section class="view" id="view-servers" hidden></section>
+      <section class="view" id="view-settings" hidden></section>
+      <section class="view" id="view-sites" hidden></section>
+      <section class="view" id="view-templates" hidden></section>
+      <section class="view" id="view-groups" hidden></section>
+      <section class="view" id="view-security" hidden></section>
+      <section class="view" id="view-history" hidden></section>
+      <section class="view" id="view-users" hidden></section>
+      <section class="view" id="view-audit" hidden></section>
+      <section class="view" id="view-account" hidden></section>
+      <section class="view" id="view-ai" hidden></section>
+      <section class="view" id="view-uploads" hidden></section>
+      <section class="view" id="view-agent" hidden></section>
+      <section class="view" id="view-terminal" hidden></section>
+    </div>
+  </div>
+</div>
+
+<!-- 服务器详情抽屉 -->
+<div class="drawer-mask" id="drawerMask" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" hidden>
+  <div class="drawer-head"><span class="dot" id="drawerDot"></span><h2 id="drawerTitle">服务器</h2>
+    <button class="icon-btn" type="button" id="drawerClose" aria-label="关闭">×</button></div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<!-- 趋势弹窗 -->
+<div id="trendModal" class="modal-mask" hidden>
+  <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="trendTitle">
+    <div class="modal-head"><h2 id="trendTitle">趋势</h2>
+      <button type="button" class="icon-btn" id="trendClose" aria-label="关闭趋势图" title="关闭 (Esc)">×</button></div>
+    <div class="modal-body">
+      <div class="modal-controls">
+        <div class="seg" id="metricSeg" role="group" aria-label="指标"></div>
+        <div class="seg" id="rangeSeg" role="group" aria-label="时间范围"></div>
+      </div>
+      <div class="trend-stats" id="trendStats"></div>
+      <div class="zoom-bar"><span id="zoomInfo"></span><button type="button" class="btn sm" id="zoomReset" hidden>重置缩放</button></div>
+      <div class="trend-chart"><div id="trendCanvas"></div></div>
+      <div class="trend-meta" id="trendMeta"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 通用弹窗（表单 / 确认） -->
+<div id="termModal" class="modal-mask term-mask" hidden>
+  <div class="modal term-win" role="dialog" aria-modal="true" aria-labelledby="termTitle">
+    <div class="modal-head term-head"><h2 id="termTitle">终端</h2><span class="badge" id="termMode"></span><span class="badge muted" id="termStatus"></span>
+      <div class="tools"><button type="button" class="btn sm" id="termFont" title="调整字号">字号</button>
+        <button type="button" class="btn sm" id="termReconnect">重新连接</button>
+        <button type="button" class="icon-btn" id="termClose" aria-label="关闭终端">×</button></div></div>
+    <div class="term-host" id="termHost"></div>
+  </div>
+</div>
+<!-- 搜索与跳转（Ctrl+K） -->
+<div id="palette" class="palette-mask" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="搜索与跳转">
+    <div class="pal-input"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      <input id="palInput" type="search" placeholder="搜索服务器、设备、页面或操作" autocomplete="off" spellcheck="false" aria-controls="palList"><kbd>Esc</kbd></div>
+    <div class="pal-list" id="palList" role="listbox"></div>
+    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+  </div>
+</div>
+
+<div id="dlg" class="modal-mask" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <div class="modal-head"><h2 id="dlgTitle"></h2><button type="button" class="icon-btn" id="dlgClose" aria-label="关闭">×</button></div>
+    <div class="modal-body" id="dlgBody"></div>
+    <div class="modal-foot" id="dlgFoot"></div>
+  </div>
+</div>
+
+<div id="trendHover" class="trend-hover" hidden></div>
+<div id="appTip" class="app-tip" role="tooltip" hidden></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

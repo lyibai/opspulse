@@ -1,0 +1,1216 @@
+'use strict';
+/* =====================================================================
+ * OpsPulse · 管理页面
+ *   服务器管理  #/servers   增删改、排序、启停、测试连接、输入密码自动部署监控公钥、信任主机指纹、立即采集
+ *   告警与通知  #/settings  全局阈值、按服务器覆盖、每台是否通知、Webhook / 邮件通道与测试
+ *   账号管理    #/users     新增、角色（管理员 / 只读）、启停、重置密码、删除
+ *   操作日志    #/audit     登录与所有管理操作的记录
+ *   个人设置    #/account   修改自己的密码
+ * 依赖 app.js 暴露的 window.Mon。权限以后端校验为准，这里只是界面。
+ * ===================================================================== */
+(function(){
+const M = window.Mon, esc = M.esc;
+
+function stepsHtml(steps){
+  return `<div class="steps">${steps.map(s=>`<div class="step ${s.ok===true?'ok':s.ok===false?'fail':'run'}">
+    <span class="ic">${s.ok===true?'✓':s.ok===false?'✕':'…'}</span><span class="t"><b>${esc(s.step)}</b><span>${esc(s.message||'')}</span></span></div>`).join('')}</div>`;
+}
+/* 登录过期交给 app.js 处理（回到登录页）；其他错误就地提示，不影响页面顶部的数据刷新状态 */
+function authFail(e){ if(e instanceof M.AuthError){ M.handleError(e); return true; } return false; }
+async function guard(fn, btn){
+  if(btn) btn.disabled = true;
+  try{ return await fn(); }
+  catch(e){ if(!authFail(e)) M.toast(e.message, 'err'); return null; }
+  finally{ if(btn) btn.disabled = false; }
+}
+function copyText(text){
+  if(navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(()=>M.toast('已复制'));
+  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
+  ta.remove(); return Promise.resolve();
+}
+
+/* ============================ 服务器管理 ============================ */
+const S = {list:[], key:'', lastCycle:0, el:null};
+
+M.views.servers = {
+  async enter(el, params){
+    S.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section-head">
+          <h2>监控中的服务器</h2><span class="badge muted" id="srvCount"></span>
+          <div class="tools">
+            <span class="muted" id="lastCycle" style="font-size:12px"></span>
+            <button class="btn" type="button" id="collectNow">立即采集</button>
+            <button class="btn primary" type="button" id="addSrv">＋ 添加服务器</button>
+          </div>
+        </div>
+        <div class="panel table-wrap" id="srvAdminTable"></div>
+        <div class="section" style="margin-top:20px">
+          <div class="section-head"><h2>监控公钥</h2></div>
+          <div class="panel panel-pad">
+            <p class="muted" style="font-size:12.5px;margin-bottom:10px">添加服务器时可输入目标服务器密码自动部署；如果目标服务器不允许密码登录，请把下面这行手动追加到目标账号的 <span class="mono">~/.ssh/authorized_keys</span>，再勾选“已手动放好公钥”。</p>
+            <div class="keybox"><code id="pubKey">-</code><button class="btn" type="button" id="copyKey">复制</button></div>
+          </div>
+        </div>`;
+      el.querySelector('#addSrv').addEventListener('click', ()=>serverForm(null));
+      el.querySelector('#copyKey').addEventListener('click', ()=>S.key && copyText(S.key));
+      el.querySelector('#collectNow').addEventListener('click', async e=>{
+        const r = await guard(()=>M.api('/api/admin/collect-now', {}), e.currentTarget);
+        if(r){ M.toast(r.message); setTimeout(()=>{ M.refresh(); loadServers(); }, 15000); }
+      });
+      el.querySelector('#srvAdminTable').addEventListener('click', onServerTableClick);
+    }
+    await loadServers();
+    const edit = params && params.get('edit');
+    if(edit){ const s = S.list.find(x=>x.id===edit); if(s) serverForm(s); history.replaceState(null, '', '#/servers'); }
+  }
+};
+
+async function loadServers(){
+  await M.loadGroups();
+  const r = await guard(()=>M.api('/api/admin/servers'));
+  if(!r) return;
+  S.list = r.servers; S.key = r.public_key; S.lastCycle = r.last_cycle;
+  const t = await guard(()=>M.api('/api/admin/templates')); S.tpls = t ? t.templates : (S.tpls || []);
+  S.el.querySelector('#pubKey').textContent = r.public_key || '未找到监控公钥';
+  S.el.querySelector('#lastCycle').textContent = r.last_cycle ? '最近一轮采集 ' + M.fmtFull(r.last_cycle) : '';
+  const on = S.list.filter(s=>s.enabled).length;
+  S.el.querySelector('#srvCount').textContent = `${on} 台监控中 · ${S.list.length - on} 台已停用`;
+  renderServerTable();
+}
+
+function lastHtml(s){
+  if(!s.enabled) return '<span class="badge muted">已停用</span>';
+  const l = s.last;
+  if(!l) return '<span class="badge muted">等待采集</span>';
+  const age = M.nowSec() - l.ts;
+  return (l.ok ? '<span class="badge ok">正常</span>' : `<span class="badge err" title="${esc(l.error)}">失败</span>`) +
+    `<span class="sub">${M.fmtAgo(age)}${l.ok ? '' : ' · ' + esc((l.error||'').slice(0,40))}</span>`;
+}
+const SSH_CT = ['ssh', 'windows'];
+const VENDORS = [['', '自动识别'], ['h3c', 'H3C'], ['huawei', '华为'], ['cisco', 'Cisco'], ['fortinet', '飞塔 FortiGate'], ['other', '其他（标准 MIB）']];
+/* v2.13 分组：管理员可选任意分组或“未分组”；分组管理员只能选自己管理的分组 */
+function groupOptions(cur){
+  const gs = M.groups().filter(g=>M.isAdmin() || g.can_manage);
+  return (M.isAdmin() ? `<option value="" ${!cur ? 'selected' : ''}>未分组</option>` : '')
+    + gs.map(g=>`<option value="${g.id}" ${g.id === cur ? 'selected' : ''}>${esc(g.path)}</option>`).join('');
+}
+function groupField(id, cur){
+  return `<div class="field"><label for="${id}">分组</label><select class="input" id="${id}">${groupOptions(cur)}</select>
+    <span class="hint">决定哪些账号能看到它（见“分组与权限”）</span></div>`;
+}
+function devChecks(sn){
+  const out = [];
+  if(sn.snmp_on) out.push('SNMP'); if(sn.ping) out.push('Ping'); if((sn.tcp||[]).length) out.push('TCP ' + sn.tcp.join(','));
+  if(sn.http && sn.http.url) out.push('HTTP'); if(sn.dns) out.push('DNS'); if(sn.ntp) out.push('NTP');
+  return out.join(' · ');
+}
+function connCell(s){
+  if(s.conn_type === 'local') return '<span class="badge info">本机</span>';
+  if(s.conn_type === 'device'){
+    const sn = s.snmp || {}, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
+    const tpl = sn.template ? (S.tpls || []).find(t=>t.id === sn.template) : null;
+    return `<span class="badge">设备</span> <span class="mono">${esc(s.host)}</span><span class="sub">${esc(devChecks(sn)) || '—'}${sn.template ? ' · 模板 <span>' + esc(tpl ? tpl.name : sn.template) + '</span>' : ''} · ${sn.probe ? '经探针 ' + esc(probe ? probe.name : sn.probe) : '直连'}</span>`;
+  }
+  if(s.conn_type === 'snmp'){
+    const sn = s.snmp || {}, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
+    return `<span class="badge">SNMP</span> <span class="mono">${esc(s.host)}:${s.port}</span><span class="sub">${sn.probe ? '经探针 ' + esc(probe ? probe.name : sn.probe) : '直连'}${sn.vendor ? ' · ' + esc((VENDORS.find(v=>v[0] === sn.vendor) || ['', sn.vendor])[1]) : ''}</span>`;
+  }
+  return `${s.conn_type === 'windows' ? '<span class="badge">Windows</span> ' : ''}<span class="mono">${esc(s.user)}@${esc(s.host)}:${s.port}</span>${s.jump ? `<span class="sub">经跳板 ${esc(s.jump)}</span>` : ''}`;
+}
+function renderServerTable(){
+  const rows = S.list.map((s, i)=>`<tr data-id="${esc(s.id)}">
+    <td data-l="排序" class="nowrap">
+      ${M.isAdmin() ? `<button class="btn sm ghost" type="button" data-act="up" ${i===0?'disabled':''} aria-label="上移">↑</button>
+      <button class="btn sm ghost" type="button" data-act="down" ${i===S.list.length-1?'disabled':''} aria-label="下移">↓</button>` : ''}</td>
+    <td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span>${s.group_id ? `<span class="sub">📁 ${esc(M.groupPath(s.group_id))}</span>` : ''}</td>
+    <td data-l="连接">${connCell(s)}</td>
+    <td data-l="最近采集">${lastHtml(s)}</td>
+    <td data-l="备注">${esc(s.note || '')}${s.notify === 0 ? ' <span class="badge muted">不通知</span>' : ''}</td>
+    <td class="actions"><div class="btn-group" style="justify-content:flex-end">
+      <button class="btn sm" type="button" data-act="test">测试</button>
+      <button class="btn sm" type="button" data-act="edit">编辑</button>
+      ${SSH_CT.includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="deploy">部署公钥</button><button class="btn sm" type="button" data-act="trust">信任指纹</button>' : ''}
+      <button class="btn sm" type="button" data-act="toggle">${s.enabled ? '停用' : '启用'}</button>
+      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`).join('');
+  S.el.querySelector('#srvAdminTable').innerHTML = `<table class="tbl stack">
+    <thead><tr><th>排序</th><th>服务器</th><th>连接</th><th>最近采集</th><th>备注</th><th class="actions">操作</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="6" class="empty">还没有服务器，点击右上角“添加服务器”</td></tr>'}</tbody></table>`;
+}
+
+async function onServerTableClick(e){
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  const id = b.closest('tr').dataset.id, s = S.list.find(x=>x.id===id); if(!s) return;
+  const act = b.dataset.act;
+  if(act === 'up' || act === 'down'){
+    const ids = S.list.map(x=>x.id), i = ids.indexOf(id), j = act === 'up' ? i-1 : i+1;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    if(await guard(()=>M.api('/api/admin/servers/reorder', {ids}), b)){ await loadServers(); M.refresh(); }
+  }else if(act === 'test'){
+    b.textContent = '测试中…';
+    const r = await guard(()=>M.api(`/api/admin/servers/${id}/test`, {}), b);
+    b.textContent = '测试';
+    if(r) M.toast(`${s.name}：${r.message}`, r.ok ? '' : 'err');
+  }else if(act === 'edit') serverForm(s);
+  else if(act === 'deploy') deployDialog(s);
+  else if(act === 'trust'){
+    const ok = await M.confirmDlg('信任主机指纹', `<div class="callout warn">只有在你确认 <b>${esc(s.name)}</b> 刚重装系统或更换过 SSH 主机密钥时才这样做。
+      如果没有做过这些操作，指纹变化可能意味着连接被冒充，请先排查。</div>
+      <p style="font-size:13px">将删除已保存的主机指纹，并接受服务器当前出示的指纹。</p>`, '信任当前指纹', true);
+    if(!ok) return;
+    const r = await guard(()=>M.api(`/api/admin/servers/${id}/trust-hostkey`, {}), b);
+    if(r){ M.toast(r.message, r.ok ? '' : 'err'); loadServers(); }
+  }else if(act === 'toggle'){
+    if(s.enabled && !await M.confirmDlg('停用服务器', `停用后不再采集 <b>${esc(s.name)}</b>，总览页也不再显示；历史数据保留，可随时重新启用。`, '停用', true)) return;
+    if(await guard(()=>M.api(`/api/admin/servers/${id}/update`, {enabled: !s.enabled}), b)){
+      M.toast(s.enabled ? '已停用' : '已启用，约 10 秒后出现数据'); await loadServers(); M.refresh();
+    }
+  }else if(act === 'delete') deleteDialog(s);
+}
+
+function serverForm(s){
+  const isNew = !s;
+  s = s || {conn_type:'ssh', port:22, user:'root', enabled:1, jump:'', note:'', host:'', name:'', id:''};
+  const jumps = S.list.filter(x=>x.conn_type==='ssh' && x.id !== s.id).map(x=>`${x.user}@${x.host}:${x.port}`);
+  const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled && x.id !== s.id);
+  const sn = s.snmp || {};
+  const d = M.dialog({title: isNew ? '添加服务器' : '编辑服务器：' + s.name, html:`
+    <form id="srvForm" novalidate>
+      <div class="row2">
+        <div class="field"><label for="f_name">显示名称</label><input class="input" id="f_name" maxlength="40" value="${esc(s.name)}" placeholder="如 web-01 生产"></div>
+        <div class="field"><label for="f_id">服务器 ID</label><input class="input mono" id="f_id" maxlength="32" value="${esc(s.id)}" ${isNew?'':'readonly'} placeholder="如 tx-hk">
+          <span class="hint">${isNew ? '小写字母、数字、连字符；创建后不可修改' : '创建后不可修改'}</span></div>
+      </div>
+      ${groupField('f_group', s.group_id)}
+      <div class="field"><label>采集方式</label><div class="radio-row">
+        <label><input type="radio" name="f_ct" value="ssh" ${s.conn_type==='ssh'?'checked':''}> Linux（SSH）</label>
+        <label><input type="radio" name="f_ct" value="windows" ${s.conn_type==='windows'?'checked':''}> Windows（OpenSSH + PowerShell）</label>
+        <label><input type="radio" name="f_ct" value="snmp" ${s.conn_type==='snmp'?'checked':''}> 网络设备（SNMP v2c）</label>
+        <label><input type="radio" name="f_ct" value="device" ${s.conn_type==='device'?'checked':''}> 通用设备（UPS、打印机、NAS、BMC、电表等）</label>
+        ${M.isAdmin() || s.conn_type === 'local' ? `<label><input type="radio" name="f_ct" value="local" ${s.conn_type==='local'?'checked':''}> 本机（监控平台所在服务器）</label>` : ''}</div></div>
+      <div id="winHint" class="callout" hidden>Windows Server 2019 及以上自带 OpenSSH Server（2016 需另装）。先按交接说明在 Windows 上开启 OpenSSH Server；
+        自动部署公钥时，管理员账号写入 <span class="mono">C:\ProgramData\ssh\administrators_authorized_keys</span>，普通账号写入其用户目录下的 <span class="mono">.ssh\authorized_keys</span>。</div>
+      <div id="snmpFields" hidden>
+        <div class="row3">
+          <div class="field"><label for="f_shost">设备管理地址</label><input class="input mono" id="f_shost" value="${esc(s.host)}" placeholder="IP 或域名"></div>
+          <div class="field"><label for="f_sport">SNMP 端口</label><input class="input" id="f_sport" type="number" min="1" max="65535" value="${s.conn_type === 'snmp' ? s.port : 161}"></div>
+          <div class="field"><label for="f_vendor">厂商</label><select class="input" id="f_vendor">${VENDORS.map(v=>`<option value="${v[0]}" ${(sn.vendor||'') === v[0] ? 'selected' : ''}>${v[1]}</option>`).join('')}</select></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label for="f_comm">只读团体字（community）</label><input class="input mono" id="f_comm" type="password" autocomplete="new-password"
+            placeholder="${sn.community_hint ? esc('已设置（留空保持不变）') : ''}"><span class="hint">只保存在服务器上，页面不显示；请在设备上配置为只读并限制来源 IP</span></div>
+          <div class="field"><label for="f_probe">采集位置</label><select class="input" id="f_probe">
+            <option value="">监控服务器直连（设备有公网地址或已通 VPN）</option>
+            ${probes.map(x=>`<option value="${esc(x.id)}" ${sn.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
+            <span class="hint">设备在内网时，选同一内网中已监控的一台 Linux 服务器做探针（需有 python3），由它代为查询</span></div>
+        </div>
+      </div>
+      <div id="devFields" hidden>
+        <div class="row2">
+          <div class="field"><label for="f_dhost">设备地址</label><input class="input mono" id="f_dhost" value="${esc(s.host)}" placeholder="IP 或域名"></div>
+          <div class="field"><label for="f_dprobe">检测位置</label><select class="input" id="f_dprobe">
+            <option value="">监控服务器直连</option>
+            ${probes.map(x=>`<option value="${esc(x.id)}" ${sn.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
+            <span class="hint">设备在内网时选同网段的 Linux 探针；Ping / TCP / HTTP / Modbus / 命令都从探针发起</span></div>
+        </div>
+        <div class="field"><label>可用性检测（至少选一种，或只用模板）</label>
+          <div class="dev-checks">
+            <label class="check"><input type="checkbox" id="f_dping" ${sn.ping || isNew ? 'checked' : ''}> Ping（丢包、延迟）</label>
+            <div class="dev-line"><label for="f_dtcp">TCP 端口</label><input class="input mono" id="f_dtcp" value="${esc((sn.tcp||[]).join(', '))}" placeholder="如 443, 9100（逗号分隔，最多 10 个）"></div>
+            <div class="dev-line"><label for="f_dhttp">HTTP 检查</label><input class="input mono" id="f_dhttp" value="${esc((sn.http||{}).url || '')}" placeholder="https://10.0.0.9/（留空不检查）">
+              <input class="input" id="f_dhst" type="number" min="0" max="599" value="${(sn.http||{}).status || ''}" placeholder="状态码" style="max-width:90px" title="期望的状态码，留空为 200~399">
+              <input class="input" id="f_dhkw" value="${esc((sn.http||{}).keyword || '')}" placeholder="页面关键字（可选）" style="max-width:150px"></div>
+            <div class="dev-line"><label for="f_ddns">DNS 查询</label><input class="input mono" id="f_ddns" value="${esc(sn.dns || '')}" placeholder="设备是 DNS 服务器时填要解析的域名"></div>
+            <label class="check"><input type="checkbox" id="f_dntp" ${sn.ntp ? 'checked' : ''}> NTP（设备是时间服务器，检查时间偏差）</label>
+          </div></div>
+        <div class="field"><label>取值（监控模板）</label>
+          <div class="row2">
+            <div class="field"><label for="f_dtpl">监控模板</label><select class="input" id="f_dtpl"><option value="">不使用模板</option>
+              ${(S.tpls||[]).map(t=>`<option value="${esc(t.id)}" ${sn.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+              <span class="hint">在“监控模板”页管理，也可以让 AI 助手按设备实际情况生成</span></div>
+            <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" id="f_dsnmp" ${sn.snmp_on ? 'checked' : ''}> 开启 SNMP v2c（模板的 SNMP 项需要）</label></div>
+          </div>
+          <div class="row3" id="f_dsnmpRow">
+            <div class="field"><label for="f_dcomm">只读团体字</label><input class="input mono" id="f_dcomm" type="password" autocomplete="new-password" placeholder="${sn.community_hint ? esc('已设置（留空保持不变）') : ''}"></div>
+            <div class="field"><label for="f_dsport">SNMP 端口</label><input class="input" id="f_dsport" type="number" min="1" max="65535" value="${s.conn_type === 'device' ? s.port : 161}"></div>
+            <div class="field"></div>
+          </div>
+          <details class="dev-more" ${sn.http_base || (sn.modbus && sn.modbus.port) || (sn.auth && sn.auth.user) ? 'open' : ''}><summary>HTTP 接口、Modbus、设备账号（模板用到时填写）</summary>
+            <div class="row3">
+              <div class="field"><label for="f_dbase">HTTP 接口地址</label><input class="input mono" id="f_dbase" value="${esc(sn.http_base || '')}" placeholder="https://10.0.0.9"></div>
+              <div class="field"><label for="f_dmbp">Modbus TCP 端口</label><input class="input" id="f_dmbp" type="number" min="1" max="65535" value="${(sn.modbus||{}).port || ''}" placeholder="502"></div>
+              <div class="field"><label for="f_dmbu">Modbus 从站地址</label><input class="input" id="f_dmbu" type="number" min="0" max="255" value="${(sn.modbus||{}).unit ?? ''}" placeholder="1"></div>
+            </div>
+            <div class="row2">
+              <div class="field"><label for="f_duser">设备账号（只读）</label><input class="input" id="f_duser" value="${esc((sn.auth||{}).user || '')}" autocomplete="off" placeholder="HTTP 基本认证 / 命令中的 $MON_USER"></div>
+              <div class="field"><label for="f_dpw">设备密码</label><input class="input" id="f_dpw" type="password" autocomplete="new-password" placeholder="${(sn.auth||{}).has_password ? esc('已设置（留空保持不变）') : ''}">
+                <span class="hint">只保存在服务器上；命令中用环境变量 $MON_PASSWORD / $IPMI_PASSWORD 读取</span></div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div id="sshFields">
+        <div class="row3">
+          <div class="field"><label for="f_host">地址</label><input class="input" id="f_host" value="${esc(s.host)}" placeholder="域名或 IP"></div>
+          <div class="field"><label for="f_port">SSH 端口</label><input class="input" id="f_port" type="number" min="1" max="65535" value="${s.port}"></div>
+          <div class="field"><label for="f_user">登录账号</label><input class="input" id="f_user" value="${esc(s.user)}"></div>
+        </div>
+        <div class="field"><label for="f_jump">跳板机（可选）</label>
+          <input class="input mono" id="f_jump" list="jumpList" value="${esc(s.jump)}" placeholder="账号@地址:端口，没有就留空">
+          <datalist id="jumpList">${jumps.map(j=>`<option value="${esc(j)}">`).join('')}</datalist>
+          <span class="hint">目标服务器没有公网时，经跳板机连接；跳板机必须已在监控列表中</span></div>
+      </div>
+      <div class="field"><label for="f_note">备注</label><input class="input" id="f_note" maxlength="200" value="${esc(s.note)}"></div>
+      <label class="check" style="margin-bottom:14px"><input type="checkbox" id="f_notify" ${s.notify === 0 ? '' : 'checked'}> 此服务器的告警发送通知（关闭后页面仍显示告警，只是不推送）</label>
+      ${isNew ? `
+      <div id="deployFields" class="field"><label>监控公钥</label>
+        <div class="radio-row" style="margin-bottom:8px">
+          <label><input type="radio" name="f_dep" value="pw" checked> 输入目标服务器密码，自动部署</label>
+          <label><input type="radio" name="f_dep" value="manual"> 已手动放好公钥</label></div>
+        <input class="input" id="f_pw" type="password" autocomplete="new-password" placeholder="上面“登录账号”的密码">
+        <span class="hint">密码只用于这一次登录写入公钥，不保存、不记录；之后采集只用监控密钥</span></div>` : ''}
+      <div class="form-err" id="f_err"></div>
+      <div id="f_steps"></div>
+    </form>`});
+  const body = d.body, q = sel => body.querySelector(sel);
+  const syncCt = ()=>{
+    const ct = body.querySelector('input[name=f_ct]:checked').value;
+    q('#sshFields').hidden = !SSH_CT.includes(ct);
+    q('#snmpFields').hidden = ct !== 'snmp';
+    q('#devFields').hidden = ct !== 'device';
+    q('#winHint').hidden = ct !== 'windows';
+    if(q('#deployFields')) q('#deployFields').hidden = !SSH_CT.includes(ct);
+    if(isNew && ct === 'windows' && q('#f_user').value === 'root') q('#f_user').value = 'Administrator';
+    if(isNew && ct === 'ssh' && q('#f_user').value === 'Administrator') q('#f_user').value = 'root';
+  };
+  const syncDep = ()=>{ const pw = q('input[name=f_dep]:checked'); if(pw) q('#f_pw').hidden = pw.value !== 'pw'; };
+  body.querySelectorAll('input[name=f_ct]').forEach(r=>r.addEventListener('change', syncCt));
+  const syncSnmp = ()=>{ q('#f_dsnmpRow').hidden = !q('#f_dsnmp').checked; };
+  q('#f_dsnmp').addEventListener('change', syncSnmp); syncSnmp();
+  body.querySelectorAll('input[name=f_dep]').forEach(r=>r.addEventListener('change', syncDep));
+  syncCt(); syncDep();
+  const collect = ()=>{
+    const ct = body.querySelector('input[name=f_ct]:checked').value;
+    const v = {name:q('#f_name').value.trim(), id:q('#f_id').value.trim(), conn_type:ct, host:q('#f_host').value.trim(),
+      port:parseInt(q('#f_port').value,10)||22, user:q('#f_user').value.trim(), jump:q('#f_jump').value.trim(), note:q('#f_note').value.trim(),
+      notify:q('#f_notify').checked};
+    if(q('#f_group')) v.group_id = q('#f_group').value ? +q('#f_group').value : null;
+    if(isNew && SSH_CT.includes(ct)){ const dep = q('input[name=f_dep]:checked').value; if(dep === 'pw') v.password = q('#f_pw').value; }
+    if(ct === 'snmp'){
+      v.host = q('#f_shost').value.trim(); v.port = parseInt(q('#f_sport').value, 10) || 161; v.user = ''; v.jump = '';
+      v.snmp = {community: q('#f_comm').value.trim(), probe: q('#f_probe').value, vendor: q('#f_vendor').value};
+    }
+    if(ct === 'device'){
+      const n = id => q(id).value.trim();
+      v.host = n('#f_dhost'); v.port = parseInt(n('#f_dsport'), 10) || 161; v.user = ''; v.jump = '';
+      v.snmp = {probe: q('#f_dprobe').value, ping: q('#f_dping').checked, tcp: n('#f_dtcp'), ntp: q('#f_dntp').checked,
+        dns: n('#f_ddns'), template: q('#f_dtpl').value, snmp_on: q('#f_dsnmp').checked, community: n('#f_dcomm'),
+        http: n('#f_dhttp') ? {url: n('#f_dhttp'), status: parseInt(n('#f_dhst'), 10) || 0, keyword: n('#f_dhkw')} : {},
+        http_base: n('#f_dbase'), auth: n('#f_duser') ? {user: n('#f_duser'), password: q('#f_dpw').value} : {}};
+      if(n('#f_dmbp') || n('#f_dmbu')) v.snmp.modbus = {port: parseInt(n('#f_dmbp'), 10) || 502, unit: n('#f_dmbu') === '' ? 1 : parseInt(n('#f_dmbu'), 10)};
+    }
+    return v;
+  };
+  const submit = async (btn, saveAnyway)=>{
+    q('#f_err').textContent = '';
+    const v = collect();
+    if(isNew && SSH_CT.includes(v.conn_type) && v.password === '') { q('#f_err').textContent = '请输入目标服务器密码，或选择“已手动放好公钥”'; return; }
+    if(isNew && v.conn_type === 'snmp' && !v.snmp.community){ q('#f_err').textContent = '请填写只读团体字'; return; }
+    if(isNew && v.conn_type === 'device' && v.snmp.snmp_on && !v.snmp.community){ q('#f_err').textContent = '请填写只读团体字'; return; }
+    if(saveAnyway) v.save_anyway = true;
+    d.busy = true; btn.disabled = true;
+    q('#f_steps').innerHTML = stepsHtml([{step: isNew ? '正在连接目标服务器…' : '正在保存…', ok:null, message: isNew && SSH_CT.includes(v.conn_type) ? '经 SSH 登录、写入公钥、测试连接，通常需要 5~30 秒'
+      : isNew && v.conn_type === 'snmp' ? '查询设备的系统信息、CPU、内存和接口，通常需要 3~20 秒'
+      : isNew && v.conn_type === 'device' ? '执行所选检测并按模板取值，通常需要 3~30 秒' : ''}]);
+    try{
+      if(isNew){
+        const r = await M.api('/api/admin/servers', v);
+        if(q('#f_pw')) q('#f_pw').value = '';
+        q('#f_steps').innerHTML = stepsHtml(r.steps);
+        if(r.ok){ M.toast('已添加 ' + v.name); await loadServers(); M.refresh(); setTimeout(()=>M.refresh(), 12000);
+          d.setButtons([{label:'完成', cls:'primary', onClick:dd=>dd.close()}]); }
+        else{
+          const testFailedOnly = r.steps.length && r.steps[r.steps.length-1].step.indexOf('测试') >= 0 && (r.steps.length === 1 || r.steps[0].ok);
+          d.setButtons([{label:'返回修改', onClick:()=>{ q('#f_steps').innerHTML=''; setMainButtons(); }}]
+            .concat(testFailedOnly ? [{label:'仍然保存', cls:'danger', onClick:(dd,b)=>submit(b, true)}] : []));
+        }
+      }else{
+        await M.api(`/api/admin/servers/${s.id}/update`, v);
+        M.toast('已保存'); d.close(); await loadServers(); M.refresh();
+      }
+    }catch(e){
+      q('#f_steps').innerHTML = '';
+      if(!authFail(e)) q('#f_err').textContent = e.message;
+    }finally{ d.busy = false; btn.disabled = false; }
+  };
+  const setMainButtons = ()=>d.setButtons([{label:'取消'}, {label: isNew ? '连接并添加' : '保存', cls:'primary', onClick:(dd,b)=>submit(b)}]);
+  setMainButtons();
+  q('#srvForm').addEventListener('submit', e=>{ e.preventDefault(); });
+}
+
+function deployDialog(s){
+  const d = M.dialog({title:'部署监控公钥：' + s.name, html:`
+    <p style="font-size:13px;margin-bottom:12px">用 <span class="mono">${esc(s.user)}@${esc(s.host)}:${s.port}</span> 的密码登录一次，把监控公钥写入该账号的 authorized_keys（已存在则不重复写入）。</p>
+    <div class="field"><label for="d_pw">登录密码</label><input class="input" id="d_pw" type="password" autocomplete="new-password">
+      <span class="hint">密码不保存、不记录</span></div>
+    <div class="form-err" id="d_err"></div><div id="d_steps"></div>`});
+  const q = sel => d.body.querySelector(sel);
+  d.setButtons([{label:'取消'}, {label:'部署', cls:'primary', onClick: async (dd, btn)=>{
+    const pw = q('#d_pw').value; if(!pw){ q('#d_err').textContent = '请输入密码'; return; }
+    q('#d_err').textContent = ''; btn.disabled = true; d.busy = true;
+    q('#d_steps').innerHTML = stepsHtml([{step:'正在部署…', ok:null, message:''}]);
+    try{
+      const r = await M.api(`/api/admin/servers/${s.id}/deploy`, {password: pw});
+      q('#d_pw').value = ''; q('#d_steps').innerHTML = stepsHtml(r.steps);
+      if(r.ok){ d.setButtons([{label:'完成', cls:'primary', onClick:x=>x.close()}]); loadServers(); }
+    }catch(e){ q('#d_steps').innerHTML = ''; if(!authFail(e)) q('#d_err').textContent = e.message; }
+    finally{ btn.disabled = false; d.busy = false; }
+  }}]);
+}
+
+function deleteDialog(s){
+  const d = M.dialog({title:'删除服务器：' + s.name, html:`
+    <div class="callout danger">删除后不再采集，且从列表中移除。只想暂时不监控，请用“停用”。</div>
+    ${SSH_CT.includes(s.conn_type) ? '<label class="check" style="margin-bottom:10px"><input type="checkbox" id="x_key" checked> 同时从目标服务器移除监控公钥（需要目标服务器当前可连接，原文件会备份）</label>' : ''}
+    <label class="check" style="margin-bottom:14px"><input type="checkbox" id="x_hist"> 同时删除该服务器的全部历史数据（不勾选则保留至 30 天后自然清除）</label>
+    <div class="field"><label for="x_confirm">输入服务器 ID <b class="mono">${esc(s.id)}</b> 确认删除</label><input class="input mono" id="x_confirm" autocomplete="off"></div>
+    <div class="form-err" id="x_err"></div><div id="x_steps"></div>`});
+  const q = sel => d.body.querySelector(sel);
+  d.setButtons([{label:'取消'}, {label:'删除', cls:'danger', onClick: async (dd, btn)=>{
+    if(q('#x_confirm').value.trim() !== s.id){ q('#x_err').textContent = '输入的 ID 不一致'; return; }
+    btn.disabled = true; d.busy = true; q('#x_err').textContent = '';
+    try{
+      const r = await M.api(`/api/admin/servers/${s.id}/delete`, {remove_key: q('#x_key') ? q('#x_key').checked : false, purge_history: q('#x_hist').checked});
+      q('#x_steps').innerHTML = stepsHtml(r.steps);
+      d.setButtons([{label:'完成', cls:'primary', onClick:x=>x.close()}]);
+      await loadServers(); M.refresh(true);
+    }catch(e){ if(!authFail(e)) q('#x_err').textContent = e.message; }
+    finally{ btn.disabled = false; d.busy = false; }
+  }}]);
+}
+
+/* ============================== 告警与通知 ============================== */
+const T = {el:null, cfg:null};
+const THR_ITEMS = [
+  {k:'cpu',  label:'CPU 使用率',  unit:'%', max:100, step:1},
+  {k:'mem',  label:'内存使用率',  unit:'%', max:100, step:1},
+  {k:'disk', label:'磁盘使用率（每个分区）', unit:'%', max:100, step:1},
+  {k:'load', label:'负载（CPU 核数的倍数）', unit:'×', max:20, step:0.1},
+  {k:'swap', label:'Swap 使用率', unit:'%', max:100, step:1},
+];
+M.views.settings = {
+  async enter(el){
+    T.el = el;
+    const r = await guard(()=>M.api('/api/admin/settings'));
+    if(!r) return;
+    T.cfg = r;
+    render();
+    storageSection(); licenseSection();
+  }
+};
+function render(){
+  const r = T.cfg, d = r.alerts.defaults, n = r.notify, em = n.email, wh = n.webhook;
+  const pair = (id, v, it) => `<div class="thr-pair"><span>警告 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_w" value="${v ? v[0] : ''}">
+    <span>严重 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_c" value="${v ? v[1] : ''}"><span>${it.unit}</span></div>`;
+  const ovRows = r.servers.map(s=>{
+    const o = r.alerts.overrides[s.id] || {};
+    const cell = it => `<td data-l="${it.label}"><span class="nowrap"><input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="0" value="${o[it.k] ? o[it.k][0] : ''}" placeholder="${d[it.k][0]}">
+      / <input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="1" value="${o[it.k] ? o[it.k][1] : ''}" placeholder="${d[it.k][1]}"></span></td>`;
+    return `<tr><td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span></td>
+      ${THR_ITEMS.slice(0,4).map(cell).join('')}
+      <td data-l="通知"><label class="check"><input type="checkbox" data-notify="${esc(s.id)}" ${s.notify ? 'checked' : ''}> 发送</label></td></tr>`;
+  }).join('');
+  T.el.innerHTML = `
+    <div class="section"><div class="section-head"><h2>告警阈值（全局默认）</h2></div>
+      <div class="panel panel-pad">
+        <div class="thr-grid">${THR_ITEMS.map(it=>`<div class="thr-item"><label>${it.label}</label>${pair('d_'+it.k, d[it.k], it)}</div>`).join('')}
+          <div class="thr-item"><label>离线判定</label><div class="thr-pair"><span>连续失败</span><input class="input" type="number" min="1" max="12" id="d_off" value="${d.offline_after}"><span>次才发离线通知</span></div></div>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:10px">页面显示与通知使用同一套阈值。离线在页面上立即显示，通知要等连续失败达到次数，避免网络抖动误报。</p>
+      </div></div>
+    <div class="section"><div class="section-head"><h2>按服务器覆盖</h2><span class="muted" style="font-size:12px">留空 = 使用全局默认（灰色数字）</span></div>
+      <div class="panel table-wrap"><table class="tbl stack"><thead><tr><th>服务器</th>${THR_ITEMS.slice(0,4).map(it=>`<th>${it.label.replace(/（.*）/,'')}（警告 / 严重）</th>`).join('')}<th>通知</th></tr></thead>
+      <tbody>${ovRows || '<tr><td colspan="6" class="empty">暂无服务器</td></tr>'}</tbody></table></div></div>
+    <div class="section"><div class="section-head"><h2>通知</h2></div>
+      <div class="panel panel-pad">
+        <label class="check" style="margin-bottom:12px;font-size:14px"><input type="checkbox" id="n_on" ${n.enabled ? 'checked' : ''}> <b>启用告警通知</b></label>
+        <div class="row3" style="grid-template-columns:1.3fr 1fr 1fr">
+          <div class="field"><label>通知级别</label><div class="radio-row">
+            <label><input type="radio" name="n_lv" value="crit" ${n.levels.indexOf('warn') < 0 ? 'checked' : ''}> 仅严重</label>
+            <label><input type="radio" name="n_lv" value="both" ${n.levels.indexOf('warn') >= 0 ? 'checked' : ''}> 严重 + 警告</label></div></div>
+          <div class="field"><label for="n_rep">未恢复时重复提醒（分钟）</label><input class="input" id="n_rep" type="number" min="0" max="10080" value="${n.repeat_minutes}"><span class="hint">0 = 只通知一次</span></div>
+          <div class="field"><label>恢复通知</label><label class="check"><input type="checkbox" id="n_rec" ${n.recovery ? 'checked' : ''}> 告警恢复时也通知</label></div>
+        </div>
+        <div class="field"><label for="n_url">消息中的控制台地址</label><input class="input" id="n_url" value="${esc(n.site_url || '')}"></div>
+
+        <div class="chan"><div class="chan-head"><h3>群机器人 Webhook</h3>
+            <label class="check"><input type="checkbox" id="w_on" ${wh.enabled ? 'checked' : ''}> 启用</label>
+            <div class="tools"><button class="btn sm" type="button" data-test="webhook">发送测试</button></div></div>
+          <div class="row2" style="grid-template-columns:180px 1fr">
+            <div class="field"><label for="w_type">类型</label><select class="input" id="w_type">
+              ${[['wecom','企业微信群机器人'],['dingtalk','钉钉群机器人'],['feishu','飞书群机器人'],['generic','通用 JSON']].map(t=>`<option value="${t[0]}" ${wh.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></div>
+            <div class="field"><label for="w_url">Webhook 地址</label><input class="input mono" id="w_url" autocomplete="off" placeholder="${wh.url_set ? '已设置：' + esc(wh.url_masked) + '（留空保持不变）' : 'https://…'}">
+              ${wh.url_set ? '<label class="check" style="margin-top:4px"><input type="checkbox" id="w_clear"> 清除已保存的地址</label>' : ''}
+              <span class="hint">地址相当于密钥，只保存在服务器上，页面只显示打码后的内容。钉钉机器人若开启“自定义关键词”，请包含“OpsPulse”。</span></div>
+          </div></div>
+
+        <div class="chan"><div class="chan-head"><h3>邮件（SMTP）</h3>
+            <label class="check"><input type="checkbox" id="e_on" ${em.enabled ? 'checked' : ''}> 启用</label>
+            <div class="tools"><button class="btn sm" type="button" data-test="email">发送测试</button></div></div>
+          <div class="row3" style="grid-template-columns:2fr 1fr 1fr">
+            <div class="field"><label for="e_host">SMTP 服务器</label><input class="input" id="e_host" value="${esc(em.host)}" placeholder="如 smtp.qq.com"></div>
+            <div class="field"><label for="e_port">端口</label><input class="input" id="e_port" type="number" value="${em.port}"></div>
+            <div class="field"><label for="e_sec">加密</label><select class="input" id="e_sec">
+              ${[['ssl','SSL/TLS（465）'],['starttls','STARTTLS（587）'],['none','不加密']].map(t=>`<option value="${t[0]}" ${em.security===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label for="e_user">登录账号</label><input class="input" id="e_user" value="${esc(em.username)}" autocomplete="off"></div>
+            <div class="field"><label for="e_pw">密码 / 授权码</label><input class="input" id="e_pw" type="password" autocomplete="new-password" placeholder="${em.password_set ? '已设置（留空保持不变）' : ''}">
+              ${em.password_set ? '<label class="check" style="margin-top:4px"><input type="checkbox" id="e_clear"> 清除已保存的密码</label>' : ''}</div>
+          </div>
+          <div class="row2">
+            <div class="field"><label for="e_from">发件人地址</label><input class="input" id="e_from" value="${esc(em.sender)}" placeholder="留空则用登录账号"></div>
+            <div class="field"><label for="e_to">收件人</label><input class="input" id="e_to" value="${esc((em.to||[]).join(', '))}" placeholder="多个用逗号分隔"></div>
+          </div></div>
+        <p class="muted" style="font-size:12px">保存后才生效；“发送测试”使用已保存的设置。通知由采集器每 5 分钟判断一次；采集器本身停止超过 15 分钟时，由 Web 服务发送“采集服务可能已停止”。每次发送结果记录在操作日志中。</p>
+      </div></div>
+    <div class="section"><div class="section-head"><h2>可用性周报</h2></div>
+      <div class="panel panel-pad">
+        <label class="check" style="margin-bottom:10px;font-size:14px"><input type="checkbox" id="r_on" ${r.report.enabled ? 'checked' : ''}> <b>每周发送可用性周报</b></label>
+        <div class="row3" style="grid-template-columns:1fr 1fr 2fr">
+          <div class="field"><label for="r_wd">发送日</label><select class="input" id="r_wd">${['周一','周二','周三','周四','周五','周六','周日'].map((w,i)=>`<option value="${i}" ${r.report.weekday===i?'selected':''}>${w}</option>`).join('')}</select></div>
+          <div class="field"><label for="r_hr">时间（监控服务器时区）</label><select class="input" id="r_hr">${Array.from({length:24},(_,h)=>`<option value="${h}" ${r.report.hour===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('')}</select></div>
+          <div class="field"><label>&nbsp;</label><div class="btn-group"><button class="btn" type="button" id="r_preview">预览</button><button class="btn" type="button" id="r_send">立即发送一次</button></div></div>
+        </div>
+        <p class="muted" style="font-size:12px;margin:0">内容：过去 7 天各服务器可用率、CPU / 内存 / 磁盘峰值、告警次数，网站可用率与证书剩余天数，持续最久的告警，安全基线结果。通过上面已启用的 Webhook / 邮件发送（需开启“启用告警通知”）。时间为监控服务器的本地时间。</p>
+      </div></div>
+    <div class="section"><div class="section-head"><h2>登录安全 · 二次验证</h2></div>
+      <div class="panel panel-pad">
+        <div class="radio-row" style="flex-wrap:wrap;gap:8px 18px;margin-bottom:10px">
+          ${[['all','所有账号必须（推荐）'],['admins','仅管理员必须'],['optional','可选（各人自愿开启）'],['off','关闭']].map(x=>
+            `<label><input type="radio" name="sec_mfa" value="${x[0]}" ${r.security.mfa===x[0]?'checked':''}> ${x[1]}</label>`).join('')}</div>
+        <p class="muted" style="font-size:12px;margin:0">使用 Microsoft Authenticator（或其他验证器 App）的 6 位动态验证码。设为“必须”后，尚未设置的账号会被要求重新登录并扫码绑定；保存前需先在“个人设置”中为自己开启。
+          你的二次验证：${M.ME.mfa ? '<span class="badge ok">已开启</span>' : '<span class="badge warn">未开启</span> <a href="#/account">去开启</a>'}。服务器时间必须准确（NTP 同步），否则验证码会失败。</p>
+        <label class="check" style="margin-top:10px"><input type="checkbox" id="sec_newdev" ${r.security.new_device_notify !== false ? 'checked' : ''}> 账号在新设备（新的浏览器 / 系统）登录时发送通知</label>
+        <p class="muted" style="font-size:12px;margin:4px 0 0">经上方已启用的通知通道发送，内容含账号、设备、IP、时间；每个账号第一次登录只记录不通知。</p>
+      </div></div>
+    <div class="section"><div class="section-head"><h2>网页终端</h2>${(r.terminal_sessions||[]).length ? `<span class="badge info">当前 ${r.terminal_sessions.length} 个会话：${esc(r.terminal_sessions.map(x=>x.user).join('、'))}</span>` : ''}</div>
+      <div class="panel panel-pad">
+        <label class="check" style="margin-bottom:10px;font-size:14px"><input type="checkbox" id="t_on" ${r.terminal.enabled ? 'checked' : ''}> <b>启用网页终端</b></label>
+        <div class="row2" style="grid-template-columns:1.4fr 1fr">
+          <div class="field"><label>只读账号</label><label class="check"><input type="checkbox" id="t_viewer" ${r.terminal.viewer ? 'checked' : ''}> 允许只读账号使用只读命令行（白名单命令，不能修改服务器）</label></div>
+          <div class="field"><label for="t_idle">空闲自动断开（分钟）</label><input class="input" id="t_idle" type="number" min="1" max="120" value="${r.terminal.idle_minutes}"></div>
+        </div>
+        <div class="row2" style="grid-template-columns:1fr 1.4fr">
+          <div class="field"><label for="t_hours">开启时长（到期自动关闭）</label><select class="input" id="t_hours">
+            ${r.terminal.enabled ? `<option value="" selected>保持不变（${r.terminal.until ? M.fmtDate(r.terminal.until) + ' 自动关闭' : '长期开启'}）</option>` : ''}
+            ${[['1','1 小时'],['4','4 小时'],['8','8 小时'],['24','24 小时'],['168','7 天'],['0','长期开启（不推荐）']].map(x=>`<option value="${x[0]}" ${!r.terminal.enabled && x[0]==='4' ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>
+            <span class="hint">行业通行做法是只在需要时开启</span></div>
+          <div class="field"><label for="t_ips">允许的来源 IP（留空 = 不限制）</label>
+            <textarea class="input mono" id="t_ips" rows="2" placeholder="每行一个，如 203.0.113.8 或 203.0.113.0/24">${esc(r.terminal.allow_ips || '')}</textarea>
+            <span class="hint">你当前的 IP：<b class="mono">${esc(r.client_ip)}</b>${r.client_ip_known ? '' : '（Nginx 未传真实 IP，设置白名单后终端将无法使用，见部署说明）'}</span></div>
+        </div>
+        <div class="callout warn" style="margin:6px 0 0">管理员终端以各服务器的<b>监控连接账号</b>登录（多数为 root），权限等同于直接 SSH 登录。打开前需再次输入控制台密码（已开启二次验证的账号还需验证码）；每条命令写入操作日志；删除、关机、停止服务等高危命令需确认；会话输出保存在服务器 term_logs 目录（保留天数见下方“数据保留与存储空间”）。
+          经 Nginx 访问时需要为 <span class="mono">/api/terminal/ws</span> 配置 WebSocket 转发，否则会提示连接失败。</div>
+      </div></div>
+    <div class="save-bar"><button class="btn primary" type="button" id="saveSettings">保存设置</button><span class="form-err" id="s_err"></span></div>`;
+  T.el.querySelector('#saveSettings').addEventListener('click', e=>save(e.currentTarget));
+  T.el.querySelector('#r_preview').addEventListener('click', async e=>{
+    const r = await guard(()=>M.api('/api/admin/report/preview'), e.currentTarget); if(!r) return;
+    M.dialog({title:'周报预览', wide:true, html:`<p><b>${esc(r.title)}</b></p><div class="report-pre">${esc(r.lines.join('\n'))}</div>`});
+  });
+  T.el.querySelector('#r_send').addEventListener('click', async e=>{
+    if(!await M.confirmDlg('立即发送周报', '用已保存的通知设置发送一份过去 7 天的周报？', '发送')) return;
+    const r = await guard(()=>M.api('/api/admin/report/send-now', {}));
+    if(r) r.results.forEach(x=>M.toast((x.channel === 'email' ? '邮件：' : 'Webhook：') + x.message, x.ok ? '' : 'err'));
+  });
+  T.el.querySelectorAll('[data-test]').forEach(b=>b.addEventListener('click', async ()=>{
+    b.disabled = true; b.textContent = '发送中…';
+    const r = await guard(()=>M.api('/api/admin/settings/test-notify', {channel:b.dataset.test}));
+    b.disabled = false; b.textContent = '发送测试';
+    if(r) M.toast((b.dataset.test === 'email' ? '邮件：' : 'Webhook：') + r.message, r.ok ? '' : 'err');
+  }));
+}
+function collectSettings(){
+  const q = sel => T.el.querySelector(sel), num = v => v === '' ? '' : Number(v);
+  const defaults = {};
+  THR_ITEMS.forEach(it=>{ defaults[it.k] = [num(q('#d_'+it.k+'_w').value), num(q('#d_'+it.k+'_c').value)]; });
+  defaults.offline_after = num(q('#d_off').value);
+  const overrides = {};
+  T.el.querySelectorAll('input[data-ov]').forEach(inp=>{
+    const sid = inp.dataset.ov, k = inp.dataset.k, i = +inp.dataset.i;
+    if(inp.value === '') return;
+    overrides[sid] = overrides[sid] || {};
+    overrides[sid][k] = overrides[sid][k] || [defaults[k][0], defaults[k][1]];
+    overrides[sid][k][i] = Number(inp.value);
+  });
+  const server_notify = {};
+  T.el.querySelectorAll('input[data-notify]').forEach(c=>{ server_notify[c.dataset.notify] = c.checked; });
+  const lv = T.el.querySelector('input[name=n_lv]:checked').value;
+  const notify = {
+    enabled: q('#n_on').checked, levels: lv === 'both' ? ['crit','warn'] : ['crit'],
+    repeat_minutes: num(q('#n_rep').value), recovery: q('#n_rec').checked, site_url: q('#n_url').value.trim(),
+    webhook: {enabled: q('#w_on').checked, type: q('#w_type').value, url: q('#w_url').value.trim(), clear_url: !!(q('#w_clear') && q('#w_clear').checked)},
+    email: {enabled: q('#e_on').checked, host: q('#e_host').value.trim(), port: num(q('#e_port').value), security: q('#e_sec').value,
+            username: q('#e_user').value.trim(), password: q('#e_pw').value, clear_password: !!(q('#e_clear') && q('#e_clear').checked),
+            sender: q('#e_from').value.trim(), to: q('#e_to').value},
+  };
+  const terminal = {enabled: q('#t_on').checked, viewer: q('#t_viewer').checked, idle_minutes: num(q('#t_idle').value),
+                    hours: q('#t_hours').value, allow_ips: q('#t_ips').value};
+  const security = {mfa: T.el.querySelector('input[name=sec_mfa]:checked').value, new_device_notify: q('#sec_newdev').checked};
+  const report = {enabled: q('#r_on').checked, weekday: +q('#r_wd').value, hour: +q('#r_hr').value};
+  return {alerts:{defaults, overrides}, notify, server_notify, terminal, security, report};
+}
+async function save(btn){
+  const err = T.el.querySelector('#s_err'); err.textContent = '';
+  btn.disabled = true;
+  try{
+    await M.api('/api/admin/settings', collectSettings());
+    M.toast('设置已保存');
+    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); licenseSection(); M.refresh();
+    const ses = await M.api('/api/session').catch(()=>null);
+    if(ses) M.setTerm(ses.terminal || '');
+  }catch(e){ if(!authFail(e)) err.textContent = e.message; }
+  finally{ btn.disabled = false; }
+}
+
+
+/* ============================ 网站与证书 ============================ */
+const W = {el:null, list:[]};
+M.views.sites = {
+  async enter(el){
+    W.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `<div class="section-head"><h2>网站与证书检查</h2><span class="badge muted" id="siteCount"></span>
+          <div class="tools"><button class="btn primary" type="button" id="addSite">＋ 添加网站</button></div></div>
+        <div class="callout">由监控服务器每 5 分钟访问一次：检查能否打开（状态码 &lt; 400，可选页面关键字）、响应时间，以及 HTTPS 证书是否有效、还剩多少天到期。
+          网站异常要连续失败达到“离线判定”次数（告警与通知页）才通知；证书按下方天数提醒。结果显示在监控总览，并计入周报。</div>
+        <div class="panel table-wrap" id="siteTable"></div>`;
+      el.querySelector('#addSite').addEventListener('click', ()=>siteForm(null));
+      el.querySelector('#siteTable').addEventListener('click', onSiteClick);
+    }
+    await loadSites();
+  }
+};
+async function loadSites(){
+  await M.loadGroups();
+  const r = await guard(()=>M.api('/api/sites')); if(!r) return;
+  W.list = r.sites;
+  W.el.querySelector('#siteCount').textContent = `${W.list.length} 个`;
+  const rows = W.list.map(x=>{
+    const l = x.last || {};
+    const days = l.cert_expiry ? Math.floor((l.cert_expiry - M.nowSec())/86400) : null;
+    return `<tr data-id="${x.id}">
+      <td data-l="网站"><b>${esc(x.name)}</b><span class="sub mono">${esc(x.url)}</span>${x.group_id ? `<span class="sub">📁 ${esc(M.groupPath(x.group_id))}</span>` : ''}</td>
+      <td data-l="状态">${!x.enabled ? '<span class="badge muted">已停用</span>' : !x.last ? '<span class="badge muted">等待检查</span>' : l.ok ? '<span class="badge ok">正常</span>' : `<span class="badge err">异常</span><span class="sub">${esc(l.error)}</span>`}</td>
+      <td data-l="响应">${l.ms != null ? l.ms + ' ms' : '-'}</td>
+      <td data-l="证书">${days == null ? '-' : `<span class="badge ${days < x.cert_crit ? 'err' : days <= x.cert_warn ? 'warn' : 'ok'}">${days} 天</span>`}<span class="sub">提醒：${x.cert_warn} / ${x.cert_crit} 天</span></td>
+      <td data-l="通知">${x.notify ? '发送' : '<span class="dim">不发送</span>'}</td>
+      <td class="actions">${M.canManage(x.group_id) ? `<div class="btn-group" style="justify-content:flex-end">
+        <button class="btn sm" type="button" data-act="check">立即检查</button>
+        <button class="btn sm" type="button" data-act="edit">编辑</button>
+        <button class="btn sm danger" type="button" data-act="delete">删除</button></div>` : ''}</td></tr>`; }).join('');
+  W.el.querySelector('#siteTable').innerHTML = W.list.length
+    ? `<table class="tbl stack"><thead><tr><th>网站</th><th>状态</th><th>响应</th><th>证书</th><th>通知</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="empty">还没有网站。点“添加网站”，例如 https://monitor.example.com/</div>';
+}
+async function onSiteClick(e){
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  const x = W.list.find(s=>String(s.id) === b.closest('tr').dataset.id); if(!x) return;
+  if(b.dataset.act === 'edit') return siteForm(x);
+  if(b.dataset.act === 'check'){
+    b.textContent = '检查中…';
+    const r = await guard(()=>M.api(`/api/admin/sites/${x.id}/check`, {}), b);
+    b.textContent = '立即检查';
+    if(r) M.toast(r.ok ? `正常：HTTP ${r.status}，${r.ms} ms` : '异常：' + r.error, r.ok ? '' : 'err');
+    return loadSites();
+  }
+  if(b.dataset.act === 'delete'){
+    if(!await M.confirmDlg('删除网站', `确定删除 <b>${esc(x.name)}</b>？其检查历史一并删除。`, '删除', true)) return;
+    if(await guard(()=>M.api(`/api/admin/sites/${x.id}/delete`, {}), b)){ M.toast('已删除'); loadSites(); M.refresh(); }
+  }
+}
+function siteForm(x){
+  const isNew = !x;
+  x = x || {name:'', url:'https://', cert_warn:21, cert_crit:7, keyword:'', enabled:1, notify:1};
+  const d = M.dialog({title: isNew ? '添加网站' : '编辑网站', html:`
+    <div class="row2"><div class="field"><label for="w_name">名称</label><input class="input" id="w_name" value="${esc(x.name)}" placeholder="如 官网 / 监控平台"></div>
+      <div class="field"><label for="w_kw">页面关键字（可选）</label><input class="input" id="w_kw" value="${esc(x.keyword)}" placeholder="页面中必须出现的文字"></div></div>
+    ${groupField('w_group', x.group_id)}
+    <div class="field"><label for="w_url">网址</label><input class="input mono" id="w_url" value="${esc(x.url)}" placeholder="https://www.example.com/"></div>
+    <div class="row2"><div class="field"><label for="w_cw">证书剩余天数 · 警告</label><input class="input" id="w_cw" type="number" min="1" max="120" value="${x.cert_warn}"></div>
+      <div class="field"><label for="w_cc">证书剩余天数 · 严重</label><input class="input" id="w_cc" type="number" min="1" max="120" value="${x.cert_crit}"></div></div>
+    <div class="btn-group"><label class="check"><input type="checkbox" id="w_on" ${x.enabled?'checked':''}> 启用检查</label>
+      <label class="check"><input type="checkbox" id="w_nt" ${x.notify?'checked':''}> 异常时发送通知</label></div>
+    <div class="form-err" id="w_err"></div>`,
+    buttons:[{label:'取消'}, {label: isNew ? '添加并检查' : '保存', cls:'primary', onClick: async (dd, btn)=>{
+      const q = s=>dd.body.querySelector(s);
+      btn.disabled = true; q('#w_err').textContent = '';
+      try{
+        await M.api(isNew ? '/api/admin/sites' : `/api/admin/sites/${x.id}/update`, {name:q('#w_name').value.trim(), url:q('#w_url').value.trim(),
+          keyword:q('#w_kw').value.trim(), cert_warn:+q('#w_cw').value, cert_crit:+q('#w_cc').value, enabled:q('#w_on').checked, notify:q('#w_nt').checked,
+          ...(q('#w_group') ? {group_id: q('#w_group').value ? +q('#w_group').value : null} : {})});
+        dd.close(true); M.toast('已保存'); loadSites(); M.refresh();
+      }catch(e){ if(!authFail(e)) q('#w_err').textContent = e.message; btn.disabled = false; }
+    }}]});
+  d.body.querySelector(isNew ? '#w_name' : '#w_url').focus();
+}
+
+/* ============================ 数据保留与存储空间（v2.15，设置页底部） ============================ */
+const fmtBytes = b => b == null ? '-' : b >= 1073741824 ? (b/1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b/1048576).toFixed(1) + ' MB'
+  : b >= 1024 ? Math.round(b/1024) + ' KB' : b + ' B';
+const STO_FIELDS = [['snapshot_days','监控数据保留','天','趋势图可查看的最长时间；超过的数据删除'],
+  ['detail_days','完整明细保留','天','进程、端口、分区等完整快照；之后只保留趋势数值'],
+  ['audit_days','操作日志与告警历史保留','天','也用于维护记录、文件上传记录'],
+  ['ai_days','AI 对话保留','天','进行中的对话不会被删除'],
+  ['term_days','终端录像保留','天',''], ['term_mb','终端录像总量上限','MB','超过时从最早的录像开始删除'],
+  ['min_free_pct','磁盘剩余空间下限','%','低于此值（或少于 1 GB）时自动收紧保留期限']];
+/* 许可证（OpsPulse 1.0） */
+const dmy = s => String(s).split('-').reverse().join('/');
+async function licenseSection(){
+  let host = T.el.querySelector('#licSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; T.el.appendChild(host); }
+  const r = await guard(()=>M.api('/api/admin/license')); if(!r) return;
+  const lim = r.max_nodes ? `${r.used} / ${r.max_nodes} 台` : `${r.used} 台（不限）`;
+  const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'],
+    ['到期', r.expires ? dmy(r.expires) : (r.licensee ? '永久' : '-')],
+    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['已启用的监控对象', lim]];
+  host.innerHTML = `<div class="section-head"><h2>许可证</h2></div>
+    ${r.error ? `<div class="callout danger">${esc(r.error)}</div>` : ''}
+    ${r.over ? `<div class="callout danger">已启用的监控对象超过当前版本允许的数量，超出部分不会采集。请导入许可证或停用不需要的对象。</div>` : ''}
+    <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b>${esc(String(x[1]))}</b></div>`).join('')}</div>
+      <div class="dim sto-last">${r.edition === 'free' ? `免费版可监控 ${r.free_nodes} 台服务器 / 设备（网站不限），全部功能可用。` : ''}</div></div>
+    <div class="panel panel-pad"><div class="field"><label for="licText">导入许可证（粘贴 -----BEGIN OPSPULSE LICENSE----- 到 -----END OPSPULSE LICENSE----- 的全部内容）</label>
+      <textarea class="input mono" id="licText" rows="6" spellcheck="false"></textarea></div>
+      <div class="err" id="licErr"></div>
+      <div class="dlg-actions" style="justify-content:flex-start;gap:8px"><button class="btn primary" type="button" id="licApply">导入</button>
+      ${r.installed ? '<button class="btn danger" type="button" id="licRemove">移除许可证</button>' : ''}</div></div></div>`;
+  host.querySelector('#licApply').addEventListener('click', async e=>{
+    const text = host.querySelector('#licText').value.trim();
+    if(!text){ host.querySelector('#licErr').textContent = '请粘贴许可证内容'; return; }
+    e.target.disabled = true;
+    try{ await M.api('/api/admin/license', {text}); M.toast('许可证已导入'); licenseSection(); }
+    catch(err){ if(err instanceof M.AuthError){ M.handleError(err); return; } host.querySelector('#licErr').textContent = err.message; }
+    finally{ e.target.disabled = false; }
+  });
+  const rm = host.querySelector('#licRemove');
+  if(rm) rm.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('移除许可证', '移除后按免费版运行，超出数量的监控对象将停止采集。确定移除？', '移除', true)) return;
+    if(await guard(()=>M.api('/api/admin/license', {remove: true}))){ M.toast('已移除'); licenseSection(); }
+  });
+}
+
+async function storageSection(){
+  let host = T.el.querySelector('#storageSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'storageSec'; T.el.appendChild(host); }
+  const r = await guard(()=>M.api('/api/admin/storage')); if(!r) return;
+  const u = r.usage, c = r.settings, d = u.disk || {}, last = r.last;
+  const rows = [['数据库文件', fmtBytes(u.db) + (u.wal ? ' + 日志 ' + fmtBytes(u.wal) : '')],
+    ['其中可回收空间', fmtBytes(u.db_free) + (u.auto_vacuum === 2 ? '' : '（夜间首次整理后可自动回收）')],
+    ['监控快照', `${u.rows.snapshots || 0} 条，其中完整明细 ${u.detail_rows} 条`],
+    ['最早的数据', u.oldest ? M.fmtDate(u.oldest) : '-'],
+    ['终端录像', fmtBytes(u.term_logs)], ['上传暂存', fmtBytes(u.staging)], ['安全扫描工具与漏洞库', fmtBytes(u.sectools)],
+    ['磁盘', d.total ? `剩余 ${fmtBytes(d.free)} / 共 ${fmtBytes(d.total)}（${d.pct_free}%）` : '-']];
+  host.innerHTML = `<div class="section-head"><h2>数据保留与存储空间</h2>
+      <div class="tools"><button class="btn" type="button" id="stoRun" ${r.running ? 'disabled' : ''}>${r.running ? '清理中…' : '立即清理并整理数据库'}</button></div></div>
+    ${r.low_disk ? '<div class="callout danger">磁盘剩余空间不足：已自动收紧保留期限（明细 1 天、监控数据最多 14 天、终端录像最多 7 天），空间恢复后自动还原。</div>' : ''}
+    <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b>${esc(x[1])}</b></div>`).join('')}</div>
+      <div class="dim sto-last">${last ? `上次自动清理：${esc(M.fmtDate(last.ts))}，释放 ${fmtBytes(last.freed)}` : '尚未执行自动清理（采集器每小时执行一次）'}</div></div>
+    <div class="panel panel-pad sto-form">${STO_FIELDS.map(f=>`<div class="sto-row"><label for="sto_${f[0]}">${f[1]}</label>
+        <span class="nowrap"><input class="input" type="number" id="sto_${f[0]}" min="${r.limits[f[0]][0]}" max="${r.limits[f[0]][1]}" value="${c[f[0]]}"> ${f[2]}</span>
+        ${f[3] ? `<span class="dim">${f[3]}</span>` : ''}</div>`).join('')}
+      <div><button class="btn primary" type="button" id="stoSave">保存保留设置</button></div></div></div>`;
+  host.querySelector('#stoSave').addEventListener('click', async e=>{
+    const body = {}; STO_FIELDS.forEach(f=>{ body[f[0]] = +host.querySelector('#sto_' + f[0]).value; });
+    if(await guard(()=>M.api('/api/admin/storage', body), e.currentTarget)){ M.toast('已保存'); storageSection(); }
+  });
+  host.querySelector('#stoRun').addEventListener('click', async e=>{
+    if(await guard(()=>M.api('/api/admin/storage/run', {}), e.currentTarget)){
+      M.toast('已开始清理，完成后自动刷新');
+      const poll = async ()=>{ const x = await M.api('/api/admin/storage').catch(()=>null);
+        if(x && x.running) return setTimeout(poll, 2000);
+        if(document.body.contains(host)) storageSection(); };
+      setTimeout(poll, 1500);
+    }
+  });
+}
+
+/* ============================ 告警历史与维护窗口 ============================ */
+const HX = {el:null, data:null, f:{days:'7', server:'', level:'', status:''}};
+const LVH = {crit:['err','严重'], warn:['warn','警告'], info:['info','提示']};
+function fmtDur(sec){
+  if(sec == null) return '-';
+  if(sec < 60) return sec + ' 秒';
+  if(sec < 3600) return Math.round(sec/60) + ' 分钟';
+  if(sec < 86400) return (sec/3600).toFixed(1) + ' 小时';
+  return (sec/86400).toFixed(1) + ' 天';
+}
+M.views.history = {
+  async enter(el){
+    HX.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section" id="maintSection"><div class="section-head"><h2>维护窗口</h2>
+          <span class="muted" style="font-size:12px">维护期间告警照常记录，但不发通知；结束后仍未恢复的告警会再通知</span>
+          <div class="tools admin-only"><button class="btn primary" type="button" id="newMaint">＋ 安排维护</button></div></div>
+          <div class="panel table-wrap" id="maintTable"></div></div>
+        <div class="section"><div class="section-head"><h2>告警历史</h2><span class="badge muted" id="histNote"></span>
+          <div class="tools"><a class="btn ai-sum" href="#/ai?ctx=history" ${M.ME.ai ? '' : 'hidden'}>✦ AI 总结</a><button class="btn" type="button" id="histCsv">导出 CSV</button></div></div>
+          <div class="hist-filters">
+            <select class="input" id="h_days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
+            <select class="input" id="h_server"><option value="">全部对象</option></select>
+            <select class="input" id="h_level"><option value="">全部级别</option><option value="crit">严重</option><option value="warn">警告</option></select>
+            <select class="input" id="h_status"><option value="">全部状态</option><option value="open">进行中</option><option value="resolved">已恢复</option></select>
+          </div>
+          <div class="stat-row" id="histStats"></div>
+          <div class="panel table-wrap" id="histTable"></div></div>`;
+      ['days','server','level','status'].forEach(k=>el.querySelector('#h_'+k).addEventListener('change', e=>{ HX.f[k] = e.target.value; loadHistory(); }));
+      el.querySelector('#histCsv').addEventListener('click', exportCsv);
+      el.querySelector('#newMaint').addEventListener('click', ()=>maintForm(''));
+      el.querySelectorAll('.admin-only').forEach(x=>{ x.hidden = !M.isManager(); });
+      el.querySelector('#maintTable').addEventListener('click', async e=>{
+        const b = e.target.closest('[data-end]'); if(!b) return;
+        if(!await M.confirmDlg('结束维护', '立即结束这个维护窗口？之后的告警会正常通知（仍未恢复的告警会马上补发）。', '结束维护')) return;
+        if(await guard(()=>M.api(`/api/admin/maintenance/${b.dataset.end}/end`, {}), b)){ M.toast('维护已结束'); loadMaint(); M.refresh(); }
+      });
+    }
+    await Promise.all([loadMaint(), loadHistory()]);
+  }
+};
+async function loadMaint(){
+  const r = await guard(()=>M.api('/api/maintenance')); if(!r || !HX.el) return;
+  HX.targets = r.targets;
+  const mine = new Set(r.targets.map(t=>t.id));
+  const st = {active:['warn','进行中'], upcoming:['info','未开始'], ended:['muted','已结束']};
+  HX.el.querySelector('#maintTable').innerHTML = r.windows.length
+    ? `<table class="tbl stack"><thead><tr><th>对象</th><th>状态</th><th>时间</th><th>原因</th><th>安排人</th><th class="actions"></th></tr></thead><tbody>${r.windows.map(w=>`<tr>
+        <td data-l="对象"><b>${esc(w.target_name)}</b></td><td data-l="状态"><span class="badge ${st[w.state][0]}">${st[w.state][1]}</span></td>
+        <td data-l="时间" class="nowrap">${esc(M.fmtDate(w.start))} – ${esc(M.fmtDate(w.end))}<span class="sub">${fmtDur(w.end - w.start)}</span></td>
+        <td data-l="原因">${esc(w.reason)}</td><td data-l="安排人">${esc(w.created_by || '-')}${w.ended_by ? `<span class="sub">由 ${esc(w.ended_by)} 提前结束</span>` : ''}</td>
+        <td class="actions">${(M.isAdmin() || mine.has(w.target)) && w.state !== 'ended' ? `<button class="btn sm" type="button" data-end="${w.id}">${w.state === 'active' ? '提前结束' : '取消'}</button>` : ''}</td></tr>`).join('')}</tbody></table>`
+    : '<div class="empty">最近 7 天没有维护窗口。升级、重启前可先“安排维护”，避免误报通知。</div>';
+  HX.targets = r.targets;
+}
+async function loadHistory(){
+  const f = HX.f;
+  const r = await guard(()=>M.api(`/api/alerts/history?days=${f.days}&server=${encodeURIComponent(f.server)}&level=${f.level}&status=${f.status}`));
+  if(!r || !HX.el) return;
+  HX.data = r;
+  const sel = HX.el.querySelector('#h_server');
+  if(sel.options.length <= 1) r.targets.forEach(t=>sel.add(new Option(t.name, t.id)));
+  const sm = r.summary;
+  HX.el.querySelector('#histNote').textContent = r.since_first_event ? `记录始于 ${M.fmtDate(r.since_first_event)}` : '尚无记录';
+  HX.el.querySelector('#histStats').innerHTML = [
+    ['告警次数', sm.total], ['严重', sm.crit], ['进行中', sm.open], ['平均持续', fmtDur(sm.avg_duration)],
+    ['维护期间', sm.silenced], ['最多', sm.top.length ? `${sm.top[0][0]}（${sm.top[0][1]}）` : '-']]
+    .map(x=>`<div class="stat"><b>${esc(String(x[1]))}</b><span>${x[0]}</span></div>`).join('');
+  HX.el.querySelector('#histTable').innerHTML = r.incidents.length
+    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
+        <td data-l="级别"><span class="badge ${(LVH[i.level]||LVH.info)[0]}">${(LVH[i.level]||LVH.info)[1]}</span></td>
+        <td data-l="对象"><b>${esc(i.server_name)}</b>${i.silenced ? ' <span title="维护期间，未发通知">🔕</span>' : ''}</td>
+        <td data-l="内容">${esc(i.message)}</td>
+        <td data-l="开始" class="nowrap">${i.start ? esc(M.fmtDate(i.start)) : '-'}</td>
+        <td data-l="恢复" class="nowrap">${i.end ? esc(M.fmtDate(i.end)) : '<span class="badge err">进行中</span>'}</td>
+        <td data-l="持续">${fmtDur(i.duration)}</td></tr>`).join('')}</tbody></table>`
+    : '<div class="empty">这段时间没有告警</div>';
+}
+function exportCsv(){
+  if(!HX.data) return;
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const t = ts => ts ? new Date(ts*1000).toLocaleString('zh-CN', {hour12:false}) : '';
+  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间']].concat(HX.data.incidents.map(i=>[
+    (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '']));
+  const blob = new Blob(['﻿' + rows.map(r=>r.map(q).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `告警历史_${new Date().toISOString().slice(0,10)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 5000);
+}
+async function maintForm(target){
+  if(!HX.targets){ const r = await guard(()=>M.api('/api/maintenance')); if(!r) return; HX.targets = r.targets; }
+  const pad = n => String(n).padStart(2,'0');
+  const local = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const d = M.dialog({title:'安排维护窗口', html:`
+    <div class="field"><label for="mt_target">对象</label><select class="input" id="mt_target">${HX.targets.map(t=>`<option value="${esc(t.id)}" ${t.id===target?'selected':''}>${esc(t.name)}</option>`).join('')}</select></div>
+    <div class="row2"><div class="field"><label for="mt_start">开始</label><input class="input" id="mt_start" type="datetime-local" value="${local(new Date())}"></div>
+      <div class="field"><label for="mt_len">时长</label><select class="input" id="mt_len"><option value="30">30 分钟</option><option value="60" selected>1 小时</option><option value="120">2 小时</option><option value="240">4 小时</option><option value="480">8 小时</option><option value="1440">1 天</option></select></div></div>
+    <div class="field"><label for="mt_reason">原因</label><input class="input" id="mt_reason" maxlength="200" placeholder="如：系统升级、重启、迁移"></div>
+    <p class="muted" style="font-size:12px;margin:0">维护期间告警照常显示和记录，但不发通知；结束时仍未恢复的告警会立即通知。可随时提前结束。</p>
+    <div class="form-err" id="mt_err"></div>`,
+    buttons:[{label:'取消'}, {label:'确定', cls:'primary', onClick: async (dd, btn)=>{
+      const q = s=>dd.body.querySelector(s); btn.disabled = true; q('#mt_err').textContent = '';
+      const start = Math.floor(new Date(q('#mt_start').value).getTime()/1000);
+      try{ await M.api('/api/admin/maintenance', {target:q('#mt_target').value, start, minutes:+q('#mt_len').value, reason:q('#mt_reason').value.trim()});
+        dd.close(true); M.toast('已安排维护'); if(HX.el && !HX.el.hidden) loadMaint(); M.refresh(); }
+      catch(e){ if(!authFail(e)) q('#mt_err').textContent = e.message; btn.disabled = false; }
+    }}]});
+  enterSubmits(d);
+  d.body.querySelector('#mt_reason').focus();
+}
+window.MonMaint = {quick: sid => maintForm(sid)};
+
+/* ============================== 账号管理 ============================== */
+const U = {list:[], me:'', el:null};
+M.views.users = {
+  async enter(el){
+    U.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section-head"><h2>控制台账号</h2><span class="badge muted" id="userCount"></span>
+          <div class="tools"><button class="btn primary" type="button" id="addUser">＋ 新增账号</button></div></div>
+        <div class="callout">管理员可以管理服务器和账号；二次验证可在“告警与通知 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。</div>
+        <div class="panel table-wrap" id="userTable"></div>
+        <div class="section" style="margin-top:22px"><div class="section-head"><h2>当前登录会话</h2><span class="badge muted" id="sesCount"></span></div>
+          <div class="panel table-wrap" id="sesTable"></div></div>`;
+      el.querySelector('#addUser').addEventListener('click', ()=>userForm(null));
+      el.querySelector('#sesTable').addEventListener('click', async e=>{
+        const b = e.target.closest('[data-revoke]'); if(!b) return;
+        if(!await M.confirmDlg('结束会话', '让该设备退出登录？', '结束会话', true)) return;
+        if(await guard(()=>M.api(`/api/admin/sessions/${b.dataset.revoke}/revoke`, {}), b)){ M.toast('已结束'); loadSessionsAdmin(); }
+      });
+      el.querySelector('#userTable').addEventListener('click', onUserTableClick);
+    }
+    await loadUsers();
+    await loadSessionsAdmin();
+  }
+};
+function sessionRows(list, admin){
+  return list.map(x=>`<tr><td data-l="账号">${admin ? `<b>${esc(x.username)}</b>` : ''}${x.current ? '<span class="ses-current">● 当前设备</span>' : ''}${admin ? '' : `<b>${esc(x.device)}</b>`}</td>
+    ${admin ? `<td data-l="设备">${esc(x.device)}</td>` : ''}<td data-l="IP" class="mono">${esc(x.ip || '-')}</td>
+    <td data-l="登录方式">${esc(x.how || '-')}</td><td data-l="登录时间" class="nowrap">${esc(M.fmtDate(x.created_at))}</td>
+    <td data-l="最近活动">${esc(M.fmtAgo(M.nowSec() - x.last_seen))}</td>
+    <td class="actions">${x.current ? '' : `<button class="btn sm" type="button" data-revoke="${esc(x.id)}">${admin ? '强制下线' : '退出'}</button>`}</td></tr>`).join('');
+}
+async function loadSessionsAdmin(){
+  const r = await guard(()=>M.api('/api/admin/sessions')); if(!r || !U.el) return;
+  U.el.querySelector('#sesCount').textContent = `${r.sessions.length} 个`;
+  U.el.querySelector('#sesTable').innerHTML = `<table class="tbl stack"><thead><tr><th>账号</th><th>设备</th><th>IP</th><th>登录方式</th><th>登录时间</th><th>最近活动</th><th class="actions"></th></tr></thead><tbody>${sessionRows(r.sessions, true)}</tbody></table>`;
+}
+async function renderSessions(box){
+  const r = await guard(()=>M.api('/api/me/sessions')); if(!r) return;
+  const others = r.sessions.filter(x=>!x.current).length;
+  box.innerHTML = `<table class="tbl stack"><thead><tr><th>设备</th><th>IP</th><th>登录方式</th><th>登录时间</th><th>最近活动</th><th class="actions"></th></tr></thead><tbody>${sessionRows(r.sessions, false)}</tbody></table>
+    <div style="padding:10px 12px"><button class="btn sm danger" type="button" data-others ${others ? '' : 'disabled'}>退出其他所有设备${others ? `（${others} 个）` : ''}</button>
+    <span class="muted" style="font-size:12px;margin-left:8px">发现不认识的设备时，请退出该设备并修改密码。</span></div>`;
+  box.onclick = async e=>{
+    const one = e.target.closest('[data-revoke]'), all = e.target.closest('[data-others]');
+    if(one && await guard(()=>M.api(`/api/me/sessions/${one.dataset.revoke}/revoke`, {}), one)){ M.toast('该设备已退出'); renderSessions(box); }
+    if(all && await M.confirmDlg('退出其他设备', '除当前浏览器外，其他所有设备上的登录都会失效。', '全部退出', true)){
+      const x = await guard(()=>M.api('/api/me/sessions/revoke-others', {}), all); if(x){ M.toast(`已退出 ${x.revoked} 个设备`); renderSessions(box); }
+    }
+  };
+}
+async function loadUsers(){
+  const r = await guard(()=>M.api('/api/admin/users')); if(!r) return;
+  U.list = r.users; U.me = r.me;
+  U.el.querySelector('#userCount').textContent = `${U.list.length} 个账号`;
+  const rows = U.list.map(u=>`<tr data-u="${esc(u.username)}">
+    <td data-l="用户名"><b>${esc(u.username)}</b>${u.username===U.me ? ' <span class="badge info">当前</span>' : ''}</td>
+    <td data-l="角色">${u.role==='admin' ? '<span class="badge warn">管理员</span>' : (u.groups||[]).some(g=>g.level==='manage') ? '<span class="badge info">分组管理员</span>' : '<span class="badge muted">只读</span>'}</td>
+    <td data-l="可见范围">${u.role==='admin' ? '全部' : `${u.all_groups ? '全部分组' : (u.groups||[]).length ? '' : '<span class="badge err">无</span>'}${(u.groups||[]).map(g=>`<span class="sub">📁 ${esc(g.path)}${g.level==='manage' ? '（管理）' : ''}</span>`).join('')}`}</td>
+    <td data-l="状态">${u.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">停用</span>'}</td>
+    <td data-l="二次验证">${u.mfa ? `<span class="badge ok">已开启</span><span class="sub">${[u.totp ? '验证器' : '', u.passkeys ? '密钥 ×' + u.passkeys : ''].filter(Boolean).join(' · ')}</span>` : '<span class="badge muted">未开启</span>'}</td>
+    <td data-l="最近登录" class="nowrap">${u.last_login ? M.fmtDate(u.last_login) : '从未登录'}</td>
+    <td data-l="创建时间" class="nowrap">${M.fmtDate(u.created_at)}</td>
+    <td data-l="备注">${esc(u.note||'')}</td>
+    <td class="actions"><div class="btn-group" style="justify-content:flex-end">
+      <button class="btn sm" type="button" data-act="edit">编辑</button>
+      <button class="btn sm" type="button" data-act="reset">重置密码</button>
+      ${u.mfa && u.username!==U.me ? '<button class="btn sm" type="button" data-act="resetmfa">重置二次验证</button>' : ''}
+      ${u.username!==U.me ? '<button class="btn sm" type="button" data-act="kick">强制下线</button>' : ''}
+      ${u.username===U.me ? '' : '<button class="btn sm danger" type="button" data-act="delete">删除</button>'}</div></td></tr>`).join('');
+  U.el.querySelector('#userTable').innerHTML = `<table class="tbl stack"><thead><tr><th>用户名</th><th>角色</th><th>可见范围</th><th>状态</th><th>二次验证</th><th>最近登录</th><th>创建时间</th><th>备注</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+async function onUserTableClick(e){
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  const name = b.closest('tr').dataset.u, u = U.list.find(x=>x.username===name); if(!u) return;
+  if(b.dataset.act === 'edit') userForm(u);
+  else if(b.dataset.act === 'reset') resetDialog(u);
+  else if(b.dataset.act === 'kick'){
+    if(!await M.confirmDlg('强制下线', `让 <b>${esc(u.username)}</b> 在所有设备上退出登录？对方需要重新登录（密码不变）。如怀疑账号被盗，请同时重置密码。`, '强制下线', true)) return;
+    const r = await guard(()=>M.api(`/api/admin/users/${encodeURIComponent(name)}/revoke-sessions`, {}), b);
+    if(r){ M.toast(`已下线 ${r.revoked} 个会话`); loadSessionsAdmin(); }
+  }
+  else if(b.dataset.act === 'resetmfa'){
+    if(!await M.confirmDlg('重置二次验证', `确定重置 <b>${esc(u.username)}</b> 的二次验证（验证器 App、全部通行密钥和恢复码）？用于对方丢失手机且没有恢复码的情况。重置后该账号已登录的会话立即失效，${esc(u.username)} 下次登录时${'需要'}重新扫码绑定（如策略要求）或可在个人设置中重新开启。请先通过电话等方式确认是本人。`, '重置', true)) return;
+    if(await guard(()=>M.api(`/api/admin/users/${encodeURIComponent(name)}/reset-mfa`, {}), b)){ M.toast('已重置'); loadUsers(); }
+  }
+  else if(b.dataset.act === 'delete'){
+    if(!await M.confirmDlg('删除账号', `确定删除账号 <b>${esc(u.username)}</b>？删除后无法恢复，该账号的会话立即失效。`, '删除', true)) return;
+    if(await guard(()=>M.api(`/api/admin/users/${encodeURIComponent(name)}/delete`, {}), b)){ M.toast('已删除'); loadUsers(); }
+  }
+}
+const PW_HINT = '至少 10 位，包含字母、数字、符号中的至少两类';
+function genPassword(){
+  const cs = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#%*-_';
+  const a = new Uint32Array(16); crypto.getRandomValues(a);
+  return Array.from(a, x=>cs[x % cs.length]).join('');
+}
+function pwField(id, label){
+  return `<div class="field"><label for="${id}">${label}</label>
+    <div class="keybox"><input class="input mono" id="${id}" type="text" autocomplete="new-password" spellcheck="false">
+    <button class="btn" type="button" data-gen="${id}">随机生成</button><button class="btn" type="button" data-copy="${id}">复制</button></div>
+    <span class="hint">${PW_HINT}；请通过安全渠道告知使用人</span></div>`;
+}
+function wirePw(body){
+  body.addEventListener('click', e=>{
+    const g = e.target.closest('[data-gen]'); if(g){ body.querySelector('#'+g.dataset.gen).value = genPassword(); }
+    const c = e.target.closest('[data-copy]'); if(c){ const v = body.querySelector('#'+c.dataset.copy).value; if(v) copyText(v); }
+  });
+}
+function userForm(u){
+  const isNew = !u;
+  u = u || {username:'', role:'viewer', enabled:1, note:''};
+  const d = M.dialog({title: isNew ? '新增账号' : '编辑账号：' + u.username, html:`
+    <div class="field"><label for="u_name">用户名</label><input class="input" id="u_name" value="${esc(u.username)}" ${isNew?'':'readonly'} autocomplete="off" spellcheck="false"></div>
+    <div class="field"><label for="u_role">角色</label><select class="input" id="u_role">
+      <option value="viewer" ${u.role==='viewer'?'selected':''}>只读（查看监控）</option>
+      <option value="admin" ${u.role==='admin'?'selected':''}>管理员（管理服务器和账号）</option></select></div>
+    <div class="field" id="u_scopeF"><label>可查看范围（只读账号）</label><div class="radio-row">
+      <label><input type="radio" name="u_scope" value="1" ${u.all_groups === 0 ? '' : 'checked'}> 全部服务器和网站</label>
+      <label><input type="radio" name="u_scope" value="0" ${u.all_groups === 0 ? 'checked' : ''}> 仅被分配的分组</label></div>
+      <span class="hint">分组在“分组与权限”页分配；也可以把他设为某个分组的管理员</span></div>
+    ${isNew ? pwField('u_pw', '初始密码') : `<label class="check" style="margin-bottom:14px"><input type="checkbox" id="u_enabled" ${u.enabled?'checked':''}> 启用此账号</label>`}
+    <div class="field"><label for="u_note">备注</label><input class="input" id="u_note" maxlength="200" value="${esc(u.note||'')}" placeholder="如 使用人、用途"></div>
+    <div class="form-err" id="u_err"></div>`});
+  const q = sel => d.body.querySelector(sel);
+  const syncRole = ()=>{ q('#u_scopeF').hidden = q('#u_role').value === 'admin'; };
+  q('#u_role').addEventListener('change', syncRole); syncRole();
+  const allg = ()=>d.body.querySelector('input[name=u_scope]:checked').value === '1';
+  if(isNew) wirePw(d.body);
+  d.setButtons([{label:'取消'}, {label: isNew ? '创建' : '保存', cls:'primary', onClick: async (dd, btn)=>{
+    q('#u_err').textContent = ''; btn.disabled = true;
+    try{
+      if(isNew) await M.api('/api/admin/users', {username:q('#u_name').value.trim(), role:q('#u_role').value, password:q('#u_pw').value, note:q('#u_note').value, all_groups:allg()});
+      else await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/update`, {role:q('#u_role').value, enabled:q('#u_enabled').checked, note:q('#u_note').value, all_groups:allg()});
+      M.toast(isNew ? '已创建账号' : '已保存'); d.close(); loadUsers();
+    }catch(e){ if(!authFail(e)) q('#u_err').textContent = e.message; }
+    finally{ btn.disabled = false; }
+  }}]);
+}
+function resetDialog(u){
+  const d = M.dialog({title:'重置密码：' + u.username, html: pwField('r_pw', '新密码') +
+    '<p class="muted" style="font-size:12.5px">重置后该账号已登录的会话立即失效。</p><div class="form-err" id="r_err"></div>'});
+  wirePw(d.body);
+  const q = sel => d.body.querySelector(sel);
+  d.setButtons([{label:'取消'}, {label:'重置', cls:'primary', onClick: async (dd, btn)=>{
+    btn.disabled = true; q('#r_err').textContent = '';
+    try{ await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/reset-password`, {password:q('#r_pw').value});
+      M.toast('密码已重置'); d.close();
+      if(u.username === M.ME.username) M.refresh();   // 自己的会话已失效，刷新时会回到登录页
+    }catch(e){ if(!authFail(e)) q('#r_err').textContent = e.message; }
+    finally{ btn.disabled = false; }
+  }}]);
+}
+
+/* ============================== 操作日志 ============================== */
+const ACTIONS = {
+  license_install:'导入许可证', license_remove:'移除许可证', config_import:'导入监控配置', agent_config_import:'AI 导入监控配置', agent_config_export:'AI 导出监控配置',
+  agent_token_create:'新建 AI 访问令牌', agent_token_revoke:'吊销 AI 访问令牌', agent_fix_request:'AI 提交修复申请', agent_ops_request:'AI 提交运维申请',
+  agent_fix_approve:'确认 AI 变更申请', agent_fix_reject:'拒绝 AI 变更申请', agent_fix_cancel:'AI 撤回变更申请', agent_fix_done:'AI 变更执行完成',
+  agent_fix_confirm_fail:'对话中确认变更失败', agent_add_maintenance:'AI 安排维护窗口', agent_end_maintenance:'AI 结束维护窗口',
+  agent_update_server:'AI 修改监控对象', agent_security_scan:'AI 运行安全扫描', agent_security_state:'AI 记录安全问题处置',
+  login:'登录', login_fail:'登录失败', logout:'退出', password_change:'修改自己的密码', collect_now:'立即采集',
+  server_create:'添加服务器', server_create_failed:'添加服务器失败', server_update:'修改服务器', server_delete:'删除服务器',
+  server_test:'测试连接', server_deploy_key:'部署监控公钥', server_trust_hostkey:'信任主机指纹', server_reorder:'调整服务器顺序',
+  user_create:'新增账号', user_update:'修改账号', user_reset_password:'重置密码', user_delete:'删除账号',
+  settings_update:'修改系统设置',
+  term_open:'打开终端', term_close:'关闭终端', term_cmd:'终端命令', term_denied:'终端命令被拒绝', term_confirm:'确认高危命令',
+  term_cancel:'取消高危命令', term_auth_failed:'终端验证失败', term_ip_denied:'终端来源 IP 被拒绝',
+  login_mfa_fail:'二次验证失败', mfa_enable:'开启二次验证', mfa_disable:'关闭二次验证', mfa_rebind:'重新绑定二次验证',
+  mfa_recovery_regen:'重新生成恢复码', user_reset_mfa:'重置他人二次验证',
+  login_new_device:'新设备登录', session_revoke:'结束登录会话', session_revoke_others:'退出其他设备', user_revoke_sessions:'强制他人下线',
+  maint_create:'设置维护窗口', maint_end:'结束维护窗口',
+  ai_ask:'AI 提问', ai_command:'AI 执行只读命令', ai_command_request:'AI 申请执行命令', ai_command_approved:'确认执行 AI 命令',
+  ai_command_rejected:'拒绝 AI 命令', ai_config_request:'AI 申请平台配置变更', ai_device_read:'AI 读取设备', group_assign:'调整分组中的设备', group_create:'新建分组', group_update:'修改分组', group_delete:'删除分组', group_member_set:'设置分组成员', group_member_remove:'移除分组成员', template_create:'新建监控模板', template_update:'修改监控模板', template_delete:'删除监控模板', ai_config_approved:'确认 AI 平台配置变更', ai_config_rejected:'拒绝 AI 平台配置变更', ai_command_denied:'AI 命令被拒绝', ai_test:'测试 AI 模型',
+  term_host_create:'添加其他服务器（终端）', term_host_update:'修改其他服务器（终端）', term_host_delete:'删除其他服务器（终端）', term_host_forget_key:'清除主机指纹',
+  upload_start:'上传文件', upload_done:'文件已送达', upload_failed:'文件上传失败', upload_retry:'重试上传', upload_cancel:'取消上传',
+  passkey_add:'添加通行密钥', passkey_delete:'删除通行密钥', login_passkey_fail:'通行密钥登录失败',
+  watch_add:'监控服务（停止时告警）', watch_remove:'取消监控服务', service_action:'服务操作',
+  site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
+};
+const A = {items:[], el:null, q:''};
+M.views.audit = {
+  async enter(el){
+    A.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `<div class="section-head"><h2>操作日志</h2><span class="badge muted" id="auditCount"></span>
+        <div class="tools"><input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <button class="btn" type="button" id="auditRefresh">刷新</button></div></div>
+        <div class="panel table-wrap" id="auditTable"></div>
+        <p class="muted" style="font-size:12px;margin-top:8px">保留最近 180 天，最多显示 500 条。</p>`;
+      el.querySelector('#auditSearch').addEventListener('input', e=>{ A.q = e.target.value.trim().toLowerCase(); renderAudit(); });
+      el.querySelector('#auditRefresh').addEventListener('click', loadAudit);
+    }
+    await loadAudit();
+  }
+};
+async function loadAudit(){ const r = await guard(()=>M.api('/api/admin/audit?limit=500')); if(r){ A.items = r.items; renderAudit(); } }
+function detailText(s){
+  if(!s) return '';
+  try{ const o = JSON.parse(s); if(o && typeof o === 'object') return Object.keys(o).map(k=>k+'：'+(Array.isArray(o[k]) ? o[k].join(' → ') : o[k])).join('；'); }catch(e){}
+  return s;
+}
+function renderAudit(){
+  const list = A.items.filter(i=>!A.q || [i.username, i.ip, i.action, ACTIONS[i.action], i.target, i.detail].some(v=>String(v||'').toLowerCase().includes(A.q)));
+  A.el.querySelector('#auditCount').textContent = `${list.length} 条`;
+  A.el.querySelector('#auditTable').innerHTML = `<table class="tbl stack"><thead><tr><th>时间</th><th>账号</th><th>IP</th><th>操作</th><th>对象</th><th>详情</th></tr></thead><tbody>${
+    list.map(i=>`<tr><td data-l="时间" class="nowrap">${M.fmtDate(i.ts)}</td><td data-l="账号">${esc(i.username)}</td><td data-l="IP" class="mono">${esc(i.ip)}</td>
+      <td data-l="操作">${['login_fail','server_create_failed','notify_failed'].indexOf(i.action) >= 0 ? `<span class="badge err">${esc(ACTIONS[i.action]||i.action)}</span>` : esc(ACTIONS[i.action]||i.action)}</td>
+      <td data-l="对象" class="mono">${esc(i.target)}</td><td data-l="详情" style="font-size:12px;color:var(--muted)">${esc(detailText(i.detail))}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="empty">没有记录</td></tr>'}</tbody></table>`;
+}
+
+/* ============================== 个人设置 ============================== */
+/* ============================== 二次验证（个人） ============================== */
+const POLICY_LABEL = {off:'已关闭', optional:'可选', admins:'管理员必须', all:'所有账号必须'};
+async function renderMfa(box){
+  const r = await guard(()=>M.api('/api/me/mfa')); if(!r) return;
+  M.ME.mfa = r.enabled; M.ME.totp = r.totp; M.ME.passkeys = r.passkeys.length;
+  if(r.policy === 'off'){ box.innerHTML = '<p class="muted" style="margin:0">管理员已关闭二次验证功能。</p>'; return; }
+  const pkSupported = M.passkeySupported();
+  const only = (r.totp ? 1 : 0) + r.passkeys.length === 1;
+  const pkRows = r.passkeys.map(c=>`<div class="list-item" data-pk="${esc(c.id)}"><span><b>${esc(c.name)}</b>
+      <small>${c.kind === 'passkey' ? '通行密钥' : '安全密钥'} · ${esc(c.alg)} · 添加于 ${esc(M.fmtDate(c.created_at))} · ${c.last_used ? '最近使用 ' + esc(M.fmtDate(c.last_used)) : '未使用过'}</small></span>
+      <span class="btn-group"><button class="btn sm" type="button" data-m="pk-rename">改名</button>
+        ${r.required && only ? '' : '<button class="btn sm danger" type="button" data-m="pk-delete">删除</button>'}</span></div>`).join('');
+  box.innerHTML = `
+    <p style="margin:0 0 12px">${r.enabled ? '<span class="badge ok">已开启</span> 登录时除密码外还需第二步验证。' : '<span class="badge warn">未开启</span> 开启后，即使密码泄露也无法登录。'}
+      ${r.required ? `<span class="muted" style="font-size:12px">（管理员要求必须使用，策略：${POLICY_LABEL[r.policy]}）</span>` : ''}</p>
+    <div class="grp">验证器 App（Microsoft Authenticator 等）</div>
+    <div class="list-item"><span>${r.totp ? '<span class="badge ok">已绑定</span> 6 位动态验证码' : '<span class="badge muted">未绑定</span>'}</span>
+      <span class="btn-group">${r.totp ? `<button class="btn sm" type="button" data-m="rebind">换手机 / 重新绑定</button>
+        ${r.required && only ? '' : '<button class="btn sm danger" type="button" data-m="disable">移除</button>'}` : '<button class="btn sm primary" type="button" data-m="setup">绑定验证器 App</button>'}</span></div>
+    <div class="grp">通行密钥与安全密钥</div>
+    <p class="muted" style="font-size:12px;margin:0 0 6px">用本机的 Windows Hello / 指纹 / 面容、手机上的通行密钥，或 YubiKey 等 USB / NFC 安全密钥。可在登录页直接“使用通行密钥登录”（免密码），也可作为输入密码后的第二步。</p>
+    <div class="pk-list">${pkRows || '<div class="empty" style="padding:8px 0">尚未添加</div>'}</div>
+    ${pkSupported ? '<button class="btn sm" type="button" data-m="pk-add" style="margin-top:6px">＋ 添加通行密钥 / 安全密钥</button>'
+      : '<p class="muted" style="font-size:12px">当前浏览器或网址不支持通行密钥（需要 https 域名访问和较新的浏览器）。</p>'}
+    ${r.enabled ? `<div class="grp">恢复码</div><div class="list-item"><span>剩余 <b>${r.recovery_left}</b> 个${r.recovery_left < 3 ? '（<span style="color:var(--warn)">建议重新生成</span>）' : ''}</span>
+      <button class="btn sm" type="button" data-m="recovery">重新生成</button></div>` : ''}`;
+  box.onclick = e=>{ const b = e.target.closest('[data-m]'); if(!b) return;
+    const row = b.closest('[data-pk]'); mfaAction(b.dataset.m, box, row && r.passkeys.find(c=>c.id === row.dataset.pk)); };
+}
+function codesDialog(codes, box){
+  const d = M.dialog({title:'保存恢复码', html:`<p class="muted" style="margin:0 0 10px">手机丢失或换机时，每个恢复码可代替验证码登录<b>一次</b>。请抄下或存到安全的地方，关闭后不再显示。之前的恢复码已全部作废。</p>
+    <div class="recovery-grid mono">${M.recoveryHtml(codes)}</div>`,
+    buttons:[{label:'复制全部', onClick:(dd, btn)=>M.copyCodes(codes, btn)}, {label:'我已保存', cls:'primary'}],
+    onClose:()=>renderMfa(box)});
+  return d;
+}
+function enrolDialog(info, box, rebind){
+  const d = M.dialog({title: rebind ? '绑定新手机' : '开启二次验证', html:`
+    <ol class="setup-steps"><li>手机安装 <b>Microsoft Authenticator</b></li><li>打开 App → 右上角 <b>＋</b> → <b>其他帐户（Google、Facebook 等）</b> → 扫描二维码</li><li>输入 App 中显示的 6 位数字</li></ol>
+    <div class="mfa-box"><div class="qr-box">${info.qr_svg}</div>
+      <div style="flex:1;min-width:200px"><details class="manual"><summary>无法扫码？手动输入</summary>
+        <div class="kv-mini"><span>帐户名</span><b>${esc(info.issuer)} : ${esc(info.account)}</b><span>密钥</span><b class="mono">${esc(info.secret)}</b></div></details>
+        <div class="field"><label for="m_code">6 位验证码</label><input class="input code-input" id="m_code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></div>
+        <div class="form-err" id="m_err"></div>${rebind ? '<p class="muted" style="font-size:12px">确认后旧手机上的验证码立即失效。</p>' : ''}</div></div>`,
+    buttons:[{label:'取消'}, {label:'确认', cls:'primary', onClick: async (dd, btn)=>{
+      btn.disabled = true; dd.body.querySelector('#m_err').textContent = '';
+      try{ const r = await M.api('/api/me/mfa/enable', {code: dd.body.querySelector('#m_code').value.trim()});
+        M.toast(rebind ? '已绑定新手机' : '验证器 App 已绑定');
+        if(r.recovery_codes) codesDialog(r.recovery_codes, box); else { dd.close(true); renderMfa(box); } }
+      catch(e){ if(!authFail(e)) dd.body.querySelector('#m_err').textContent = e.message; btn.disabled = false; }
+    }}]});
+  enterSubmits(d);
+  d.body.querySelector('#m_code').focus();
+}
+function enterSubmits(d){
+  d.body.addEventListener('keydown', e=>{
+    if(e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT') return;
+    const b = d.body.closest('.modal').querySelector('.modal-foot .btn.primary, .modal-foot .btn.danger');
+    if(b && !b.disabled){ e.preventDefault(); b.click(); }
+  });
+}
+function mfaAction(act, box, cred){
+  if(act === 'pk-rename'){
+    const d = M.dialog({title:'修改名称', html:`<div class="field"><label for="pk_nm">名称</label><input class="input" id="pk_nm" maxlength="60" value="${esc(cred.name)}"></div><div class="form-err" id="m_err"></div>`,
+      buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick: async (dd, btn)=>{ btn.disabled = true;
+        try{ await M.api(`/api/me/passkeys/${encodeURIComponent(cred.id)}/rename`, {name: dd.body.querySelector('#pk_nm').value.trim()}); dd.close(true); renderMfa(box); }
+        catch(e){ if(!authFail(e)) dd.body.querySelector('#m_err').textContent = e.message; btn.disabled = false; } }}]});
+    enterSubmits(d); d.body.querySelector('#pk_nm').select(); return;
+  }
+  const title = {setup:'绑定验证器 App', rebind:'换手机 / 重新绑定', recovery:'重新生成恢复码', disable:'移除验证器 App',
+                 'pk-add':'添加通行密钥 / 安全密钥', 'pk-delete':'删除 ' + (cred ? cred.name : '')}[act];
+  const d = M.dialog({title, html:`
+    ${act === 'rebind' ? '<p class="muted" style="margin:0 0 10px">先用当前的验证码、恢复码或通行密钥确认身份，再扫描新的二维码。</p>' : ''}
+    ${act === 'disable' || act === 'pk-delete' ? '<div class="callout danger">移除后不能再用它登录。</div>' : ''}
+    ${act === 'pk-add' ? `<div class="field"><label for="pk_name">名称（便于区分）</label><input class="input" id="pk_name" maxlength="60" placeholder="如：办公室电脑 Windows Hello / iPhone / YubiKey"></div>` : ''}
+    <div class="field"><label for="m_pw">控制台密码</label><input class="input" id="m_pw" type="password" autocomplete="current-password"></div>
+    ${M.ME.mfa ? M.stepUpHtml() : ''}
+    <div class="form-err" id="m_err"></div>`,
+    buttons:[{label:'取消'}, {label: act === 'disable' || act === 'pk-delete' ? '移除' : '下一步', cls: act === 'disable' || act === 'pk-delete' ? 'danger' : 'primary', onClick: submit}]});
+  async function submit(){
+    const dd = d, btn = dd.body.closest('.modal').querySelector('.modal-foot .btn:last-child');
+    if(btn.disabled) return;
+    btn.disabled = true; dd.body.querySelector('#m_err').textContent = '';
+    const body = M.stepUpBody(dd.body, {password: dd.body.querySelector('#m_pw').value});
+    try{
+      if(act === 'pk-add'){
+        const name = dd.body.querySelector('#pk_name').value.trim();
+        const r = await M.api('/api/me/mfa/passkey-begin', body);
+        const credNew = await M.pkCreate(r.options);
+        const f = await M.api('/api/me/mfa/passkey-finish', {credential: credNew, name});
+        M.toast('已添加'); if(f.recovery_codes) codesDialog(f.recovery_codes, box); else { dd.close(true); renderMfa(box); }
+        return;
+      }
+      if(act === 'pk-delete'){ await M.api(`/api/me/passkeys/${encodeURIComponent(cred.id)}/delete`, body); dd.close(true); M.toast('已删除'); renderMfa(box); return; }
+      const r = await M.api('/api/me/mfa/' + act, body);
+      if(act === 'setup' || act === 'rebind') enrolDialog(r, box, act === 'rebind');
+      else if(act === 'recovery') codesDialog(r.recovery_codes, box);
+      else { dd.close(true); M.toast('已移除'); renderMfa(box); }
+    }catch(e){
+      if(!authFail(e)) dd.body.querySelector('#m_err').textContent = e.status ? e.message : M.pkErr(e);
+      btn.disabled = false;
+    }
+  }
+  M.wireStepUp(d.body, submit);
+  enterSubmits(d);
+  d.body.querySelector(act === 'pk-add' ? '#pk_name' : '#m_pw').focus();
+}
+
+M.views.account = {
+  enter(el){
+    el.innerHTML = `<div class="section" style="max-width:520px">
+      <div class="section-head"><h2>我的账号</h2></div>
+      <div class="panel panel-pad" style="margin-bottom:18px"><dl class="kv" style="margin:0">
+        <dt>用户名</dt><dd>${esc(M.ME.username)}</dd><dt>角色</dt><dd>${M.ME.role==='admin' ? '管理员' : '只读'}</dd>
+        <dt>会话有效期</dt><dd>登录后 12 小时</dd></dl></div>
+      <div class="section-head"><h2>二次验证与通行密钥</h2></div>
+      <div class="panel panel-pad" id="mfaPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
+      <div class="section-head"><h2>登录设备</h2></div>
+      <div class="panel table-wrap" id="sesPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
+      <div class="section-head"><h2>修改密码</h2></div>
+      <form class="panel panel-pad" id="pwForm" novalidate>
+        <div class="field"><label for="a_old">当前密码</label><input class="input" id="a_old" type="password" autocomplete="current-password"></div>
+        <div class="field"><label for="a_new">新密码</label><input class="input" id="a_new" type="password" autocomplete="new-password"><span class="hint">${PW_HINT}</span></div>
+        <div class="field"><label for="a_new2">确认新密码</label><input class="input" id="a_new2" type="password" autocomplete="new-password"></div>
+        <div class="form-err" id="a_err"></div>
+        <button class="btn primary" type="submit">修改密码</button>
+        <p class="muted" style="font-size:12px;margin-top:10px">修改后，你在其他设备上的登录会失效，当前浏览器保持登录。</p>
+      </form></div>`;
+    renderMfa(el.querySelector('#mfaPanel'));
+    renderSessions(el.querySelector('#sesPanel'));
+    el.querySelector('#pwForm').addEventListener('submit', async e=>{
+      e.preventDefault();
+      const q = sel => el.querySelector(sel), err = q('#a_err'), btn = e.submitter || q('button[type=submit]');
+      err.textContent = '';
+      if(q('#a_new').value !== q('#a_new2').value){ err.textContent = '两次输入的新密码不一致'; return; }
+      btn.disabled = true;
+      try{ await M.api('/api/me/password', {old_password:q('#a_old').value, new_password:q('#a_new').value});
+        ['#a_old','#a_new','#a_new2'].forEach(s=>q(s).value=''); M.toast('密码已修改'); }
+      catch(ex){ if(!authFail(ex)) err.textContent = ex.message; }
+      finally{ btn.disabled = false; }
+    });
+  }
+};
+})();

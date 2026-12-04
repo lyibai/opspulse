@@ -1,0 +1,50 @@
+# Tests
+
+All suites run in a disposable sandbox (temporary database and folders, local ports only). **Never point them at a production server.** They use only the Python standard library, except the UI suites, which drive Chrome through Playwright.
+
+## Suites
+
+| Suite | Covers | Needs |
+|---|---|---|
+| `license_test.py` | Licence signing / verification, tampering, expiry, Free edition limit (add / enable / collector), console endpoints | — |
+| `agent_test.py` | AI access: tokens, scopes, MCP and REST, fix and operations requests, batch confirmation, kernels, reports | sandbox sshd |
+| `sync_test.py` | Configuration export / import / pull between two installations | — |
+| `storage_test.py` | Data retention, clean-up and disk guard | sandbox sshd |
+| `sched_test.py` | Security check scheduling | sandbox sshd |
+| `v215_test.py` | Security checks: baseline, Lynis, Trivy, exposure, KEV | sandbox sshd |
+| `install_test.py` | `deploy/install.sh` end to end (OS detection, Nginx / BT panel, certificates, upgrade, `--instance`, uninstall) | root, free ports 80 / 443, nginx |
+| `ui214.py`, `ui215.py`, `ui216.py` | Console UI (sidebar, search, mobile, security pages, AI access page, English) | Playwright + Chrome, sandbox sshd |
+
+Helpers: `harness.py` (shared environment, HTTP and WebSocket clients, `setup_db`), `mock_llm.py`, `mock_snmp.py`, `stub_trivy.py`.
+
+## Sandbox SSH server
+
+Several suites monitor a local SSH server on `127.0.0.1:2222` with the test account `mon1`:
+
+```bash
+useradd -m mon1 && echo 'mon1:<test password>' | chpasswd
+mkdir -p /tmp/mt && ssh-keygen -t ed25519 -N '' -f /tmp/mt/opspulse_ed25519
+install -d -o mon1 -m 700 ~mon1/.ssh && install -o mon1 -m 600 /tmp/mt/opspulse_ed25519.pub ~mon1/.ssh/authorized_keys
+cat > /tmp/mt/sshd_config <<'EOF'
+Port 2222
+ListenAddress 127.0.0.1
+HostKey /etc/ssh/ssh_host_ed25519_key
+PasswordAuthentication yes
+PubkeyAuthentication yes
+PermitRootLogin no
+UsePAM yes
+Subsystem sftp internal-sftp
+PidFile /tmp/mt/sshd.pid
+EOF
+/usr/sbin/sshd -f /tmp/mt/sshd_config
+```
+
+## Running
+
+```bash
+python3 tests/license_test.py
+python3 tests/agent_test.py
+# … one suite at a time; each prints PASS / FAIL lines and "N / M passed", exit code 0 when all pass
+```
+
+After changing `i18n/en.tsv`, rebuild the translations with `python3 tools/build_i18n.py`.

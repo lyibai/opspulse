@@ -1,0 +1,1298 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Security scanning (v2.15). Everything here is READ-ONLY towards the monitored servers and devices.
+
+  * baseline   — daily configuration checks for Linux / Windows / network devices (baseline.py)
+  * lynis      — deep host audit with CISOfy Lynis (Linux). The platform copies the Lynis directory that the
+                 administrator placed under the tools folder to /var/tmp/monitor-lynis on the server, runs
+                 "lynis audit system" (audit only, changes nothing) and reads the report.
+  * vuln       — CVE scan. The platform reads the installed package list over SSH, builds a CycloneDX SBOM and
+                 matches it with ONE local copy of Trivy and its database on the monitoring server; nothing is
+                 installed on the scanned servers. CISA "Known Exploited Vulnerabilities" are flagged first.
+  * exposure   — what the internet sees: open TCP ports on public addresses, TLS versions / security headers of
+                 websites, SSH algorithms. Runs from the monitoring server.
+  * state      — per finding: plan (to fix) / accept (risk accepted, reason required) / fixed (verified by rescan).
+
+Heavy work (lynis / vuln) runs once a day inside a night window, one server at a time, at low priority, and is
+skipped when the monitoring server is short of memory. Python 3.6+, standard library only.
+"""
+import base64
+import fcntl
+import gzip
+import io
+import ipaddress
+import json
+import os
+import re
+import socket
+import ssl
+import struct
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+
+import baseline
+import secsched
+import monitor_db as mdb
+
+TOOLS_DIR = os.environ.get("MONITOR_SECTOOLS", os.path.join(mdb.BASE_DIR, "sectools"))
+DAY = 24 * 3600
+DEFAULTS = {"lynis": False, "vuln": True, "exposure": True, "auto_db": False, "kev_auto": True,
+            "window_start": 2, "window_end": 6, "local_public": "", "min_mem_mb": 1536,
+            "scan_node": "", "node_dir": "/opt/opspulse-sectools"}
+# cisa.gov answers 403 to some networks (seen from some cloud regions); the GitHub mirror is the same data
+KEV_URLS = ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+            "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"]
+SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+VULN_MAX = 2000
+STATES = ("plan", "accept", "fixed")
+
+_heavy = threading.Lock()                   # one lynis / vuln job at a time inside this process
+
+
+# ------------------------------------------------------------------ schema & settings
+def ensure_schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS sec_state(asset TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', by_user TEXT NOT NULL DEFAULT '',
+                    at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(asset, key))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sec_history(asset TEXT NOT NULL, day TEXT NOT NULL, score INTEGER NOT NULL,
+                    crit INTEGER NOT NULL, warn INTEGER NOT NULL, PRIMARY KEY(asset, day))""")
+
+
+def load_settings(conn):
+    try:
+        raw = json.loads(mdb.get_meta(conn, "secscan") or "{}")
+    except ValueError:
+        raw = {}
+    out = dict(DEFAULTS)
+    out.update({k: v for k, v in raw.items() if k in DEFAULTS})
+    out["schedule"] = secsched.schedule_from(raw)
+    out["blackout"] = raw.get("blackout") if isinstance(raw.get("blackout"), list) else []
+    out["skip_maint"] = bool(raw.get("skip_maint", True))
+    _sync_switches(out)
+    return out
+
+
+def _sync_switches(cfg):
+    """The v2.15.0 switches follow the schedule (other code and older pages still read them)."""
+    sch = cfg["schedule"]
+    cfg["lynis"] = sch["lynis"]["mode"] != "manual"
+    cfg["vuln"] = sch["vuln"]["mode"] != "manual"
+    cfg["exposure"] = sch["exposure"]["mode"] != "manual"
+    cfg["window_start"], cfg["window_end"] = sch["vuln"]["start"], sch["vuln"]["end"]
+
+
+def clean_settings(data):
+    out = dict(DEFAULTS)
+    for k in ("lynis", "vuln", "exposure", "auto_db", "kev_auto"):
+        if k in data:
+            out[k] = bool(data[k])
+    for k, lo, hi in (("window_start", 0, 23), ("window_end", 1, 24), ("min_mem_mb", 512, 16000)):
+        try:
+            v = int(data.get(k, out[k]))
+        except (TypeError, ValueError):
+            raise mdb.ValidationError("数值格式不正确")
+        if not lo <= v <= hi:
+            raise mdb.ValidationError("取值超出范围")
+        out[k] = v
+    if out["window_start"] >= out["window_end"] and not isinstance(data.get("schedule"), dict):
+        raise mdb.ValidationError("夜间扫描时段：开始时间须早于结束时间")
+    lp = str(data.get("local_public") or "").strip()
+    if lp and not re.match(r"^[A-Za-z0-9.:-]{1,253}$", lp):
+        raise mdb.ValidationError("本机公网地址格式不正确")
+    out["local_public"] = lp
+    node = str(data.get("scan_node") or "").strip()
+    if node:
+        conn = mdb.connect()
+        try:
+            srv = mdb.get_server(conn, node)
+        finally:
+            conn.close()
+        if not srv or srv["conn_type"] not in ("ssh", "local"):
+            raise mdb.ValidationError("扫描节点须为已添加的 Linux 服务器")
+        if srv["conn_type"] == "local":
+            node = ""
+    out["scan_node"] = node
+    nd = str(data.get("node_dir") or DEFAULTS["node_dir"]).strip()
+    if not re.match(r"^/[A-Za-z0-9._/-]{1,200}$", nd) or ".." in nd:
+        raise mdb.ValidationError("扫描节点目录须为绝对路径")
+    out["node_dir"] = nd.rstrip("/")
+    out["schedule"] = secsched.clean_schedule(data["schedule"]) if isinstance(data.get("schedule"), dict) \
+        else secsched.schedule_from(data)
+    out["blackout"] = secsched.clean_blackout(data.get("blackout"))
+    out["skip_maint"] = bool(data.get("skip_maint", True))
+    _sync_switches(out)
+    return out
+
+
+def _meta_json(conn, key):
+    try:
+        raw = mdb.get_meta(conn, key)
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _save_meta(key, value):
+    conn = mdb.connect()
+    try:
+        mdb.set_meta(conn, key, json.dumps(value, ensure_ascii=False))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ tools on the monitoring server
+def lynis_dir():
+    """The folder holding the 'lynis' script next to its 'include' folder (tarball extracted under tools/lynis)."""
+    base = os.path.join(TOOLS_DIR, "lynis")
+    for root, dirs, files in os.walk(base):
+        if "lynis" in files and "include" in dirs:
+            return root
+        if root.count(os.sep) - base.count(os.sep) >= 2:
+            dirs[:] = []
+    return None
+
+
+def lynis_version(d):
+    try:
+        with open(os.path.join(d, "lynis"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r'PROGRAM_VERSION="([^"]+)"', f.read(20000))
+            return m.group(1) if m else "?"
+    except OSError:
+        return None
+
+
+def node_target(cfg):
+    """(server dict, folder) of the vulnerability-scan node: another Linux server, or this monitoring server."""
+    if cfg.get("scan_node"):
+        conn = mdb.connect()
+        try:
+            srv = mdb.get_server(conn, cfg["scan_node"])
+        finally:
+            conn.close()
+        if srv and srv["enabled"] and srv["conn_type"] in ("ssh", "local"):
+            return srv, (TOOLS_DIR if srv["conn_type"] == "local" else cfg["node_dir"])
+        return None, cfg["node_dir"]
+    return {"id": "", "conn_type": "local", "name": "本机"}, TOOLS_DIR
+
+
+_RUNNER = None
+
+
+def node_call(cfg, req, timeout=1200):
+    """Run scan_node.py on the scan node with a JSON request; returns its JSON answer (or {"error": ...})."""
+    global _RUNNER
+    srv, folder = node_target(cfg)
+    if srv is None:
+        return {"error": "nonode"}
+    if _RUNNER is None:
+        with open(os.path.join(mdb.BASE_DIR, "scan_node.py"), encoding="utf-8") as f:
+            _RUNNER = base64.b64encode(f.read().encode("utf-8")).decode("ascii")
+    script = ('P=$(command -v python3 || true); if [ -z "$P" ]; then echo \'@@SCAN@@{"error":"nopy"}\'; exit 0; fi\n'
+              'exec "$P" -c "$(echo %s | base64 -d)" %s\n' % (_RUNNER, shlex_quote(folder)))
+    rc, out, err = _exec_script(srv, script, json.dumps(req).encode("utf-8"), timeout=timeout)
+    if "@@SCAN@@" not in out:
+        return {"error": "ssh", "detail": mdb.explain_ssh_error(err) if (err or "").strip() else (out or "").strip()[-300:]}
+    try:
+        return json.loads(out.split("@@SCAN@@", 1)[1].splitlines()[0])
+    except (ValueError, IndexError):
+        return {"error": "runner", "detail": "无法解析扫描节点的回复"}
+
+
+def shlex_quote(s):
+    import shlex
+    return shlex.quote(s)
+
+
+NODE_ERR = {"notrivy": "扫描节点上未放置 Trivy（%s/trivy）", "nodb": "扫描节点上没有 Trivy 漏洞库（%s/trivy-cache/db）",
+            "nopy": "扫描节点上没有 python3", "busy": "扫描节点上另一个漏洞扫描正在进行", "nonode": "扫描节点不存在或已停用",
+            "update": "漏洞库更新失败：%s", "trivy": "Trivy 执行失败：%s", "runner": "扫描节点执行出错：%s", "ssh": "连接扫描节点失败：%s",
+            "kev": "无法下载 KEV 清单"}
+
+
+def node_error(res, folder=""):
+    e = res.get("error") or "runner"
+    if e == "lowmem":
+        return "扫描节点可用内存 %s MB，低于所需的 %s MB（共 %s MB），已跳过本次漏洞扫描，没有启动 Trivy" % (
+            res.get("mem_avail"), res.get("need"), res.get("mem_total"))
+    if e == "killed":
+        return "Trivy 超出内存上限（%s MB）被终止，服务器其他服务不受影响；请改用内存更大的扫描节点" % res.get("cap")
+    t = NODE_ERR.get(e, "扫描节点执行出错：%s")
+    return t % (folder if "%s/" in t else (res.get("detail") or "")) if "%s" in t else t
+
+
+def node_status(refresh=False):
+    """Cached status of the scan node (Trivy version, database date, memory); refreshed at most every 10 minutes."""
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+        cached = _meta_json(conn, "scan_node_status")
+    finally:
+        conn.close()
+    key = "%s|%s" % (cfg["scan_node"], cfg["node_dir"])
+    if cached and cached.get("key") == key and not refresh and time.time() - cached.get("ts", 0) < 600:
+        return cached
+    res = node_call(cfg, {"mode": "status", "min_mem": cfg["min_mem_mb"]}, timeout=60)
+    srv, folder = node_target(cfg)
+    res.update(key=key, ts=int(time.time()), node=cfg["scan_node"] or "", node_name=(srv or {}).get("name", cfg["scan_node"]),
+               folder=folder)
+    if res.get("db") and res["db"].get("updated"):
+        res["db"]["updated_ts"] = _iso_ts(res["db"]["updated"])
+    if res.get("error"):
+        res["message"] = node_error(res, folder)
+    _save_meta("scan_node_status", res)
+    return res
+
+
+def _iso_ts(v):
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)", str(v or ""))
+    if not m:
+        return None
+    import calendar
+    return calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
+
+
+def db_status():
+    st = node_status()
+    db = st.get("db") or {}
+    ts = db.get("updated_ts")
+    return {"present": bool(db.get("present")), "updated": ts, "age_days": int((time.time() - ts) // DAY) if ts else None,
+            "size_mb": db.get("size_mb")}
+
+
+_kev_cache = {"mtime": 0, "data": {}}
+
+
+def kev_path():
+    return os.path.join(TOOLS_DIR, "kev.json")
+
+
+def kev():
+    """{CVE: {name, added, ransomware}} from the CISA KEV JSON feed file (cached by mtime)."""
+    p = kev_path()
+    try:
+        mt = os.path.getmtime(p)
+    except OSError:
+        return {}
+    if mt != _kev_cache["mtime"]:
+        try:
+            with open(p, encoding="utf-8") as f:
+                raw = json.load(f)
+            data = {}
+            for v in raw.get("vulnerabilities") or []:
+                cid = str(v.get("cveID") or "")
+                if cid:
+                    data[cid] = {"name": str(v.get("vulnerabilityName") or "")[:160], "added": v.get("dateAdded") or "",
+                                 "ransomware": str(v.get("knownRansomwareCampaignUse") or "") == "Known"}
+            _kev_cache.update(mtime=mt, data=data)
+        except (OSError, ValueError):
+            return _kev_cache["data"]
+    return _kev_cache["data"]
+
+
+def kev_status():
+    p = kev_path()
+    if not os.path.isfile(p):
+        return {"present": False}
+    return {"present": True, "updated": int(os.path.getmtime(p)), "count": len(kev())}
+
+
+def _write_kev(vulns):
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    tmp = kev_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"vulnerabilities": vulns}, f, ensure_ascii=False)
+    os.replace(tmp, kev_path())
+
+
+def refresh_kev(force=False):
+    """Download the KEV feed weekly: cisa.gov, then the GitHub mirror, then through the scan node. Silent on failure."""
+    conn = mdb.connect()
+    try:
+        last = int(mdb.get_meta(conn, "kev_try") or 0)
+        if not force and time.time() - last < 7 * DAY and os.path.isfile(kev_path()):
+            return False
+        mdb.set_meta(conn, "kev_try", str(int(time.time())))
+        conn.commit()
+        cfg = load_settings(conn)
+    finally:
+        conn.close()
+    for url in KEV_URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "opspulse"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read(40 * 1024 * 1024)
+            if r.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            v = json.loads(body.decode("utf-8")).get("vulnerabilities") or []
+            if v:
+                _write_kev([{k: x.get(k) for k in ("cveID", "vulnerabilityName", "dateAdded", "knownRansomwareCampaignUse")}
+                            for x in v])
+                return True
+        except Exception:
+            continue
+    if cfg.get("scan_node"):
+        res = node_call(cfg, {"mode": "kev", "urls": KEV_URLS}, timeout=120)
+        if res.get("ok") and res.get("vulnerabilities"):
+            _write_kev(res["vulnerabilities"])
+            return True
+    return False
+
+
+def tool_status(refresh=False):
+    d = lynis_dir()
+    st = node_status(refresh)
+    return {"dir": TOOLS_DIR, "lynis": {"present": bool(d), "version": lynis_version(d) if d else None},
+            "node": st, "trivy": {"present": bool(st.get("trivy")), "version": st.get("version")}, "db": db_status(),
+            "kev": kev_status(), "mem_mb": mem_available_mb()}
+
+
+def mem_available_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+# ------------------------------------------------------------------ remote execution helpers
+def _exec_script(server, script, stdin=b"", timeout=900):
+    """Run a bash script on a Linux server (or here for 'local'); optional stdin bytes."""
+    if server["conn_type"] == "local":
+        argv = ["/bin/bash", "-c", script]
+    else:
+        enc = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        argv = mdb.ssh_cmd(server, 'bash -c "$(echo %s | base64 -d)"' % enc)
+    return mdb.run_input(argv, stdin, timeout=timeout)
+
+
+def _store_failure(kind, sid, msg):
+    """A failed run keeps the last good result (marked with the failure) so the findings do not disappear."""
+    conn = mdb.connect()
+    try:
+        prev = _meta_json(conn, "%s:%s" % (kind, sid))
+    finally:
+        conn.close()
+    now = int(time.time())
+    if prev and prev.get("ok"):
+        prev.update(error=msg, failed_ts=now)
+        _save_meta("%s:%s" % (kind, sid), prev)
+        return {"ts": now, "ok": 0, "error": msg, "kept": prev.get("ts")}
+    res = {"ts": now, "ok": 0, "error": msg}
+    _save_meta("%s:%s" % (kind, sid), res)
+    return res
+
+
+# ------------------------------------------------------------------ Lynis
+LYNIS_RUN = r'''
+D=/var/tmp/monitor-lynis; V=__V__
+if [ "$(cat "$D/.v" 2>/dev/null)" != "$V" ]; then
+  rm -rf "$D"; mkdir -p "$D" && chmod 700 "$D" && tar xzf - -C "$D" --no-same-owner && echo "$V" > "$D/.v" || { echo "@@ERR@@unpack"; exit 3; }
+else
+  cat > /dev/null
+fi
+cd "$D/lynis" || { echo "@@ERR@@nodir"; exit 3; }
+nice -n 19 ./lynis audit system --cronjob --report-file "$D/report.dat" --logfile "$D/lynis.log" > /dev/null 2>&1
+echo "@@LYNIS@@"
+cat "$D/report.dat" 2>/dev/null
+rm -f "$D/lynis.log" "$D/report.dat"
+'''
+
+
+def lynis_package(d):
+    """gzip tarball of the Lynis folder as 'lynis/...' owned by root with the permissions Lynis insists on."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for root, dirs, files in os.walk(d):
+            dirs[:] = [x for x in dirs if x not in (".git", ".github", "tests", "extras")]
+            rel = os.path.relpath(root, d)
+            arc_dir = "lynis" if rel == "." else "lynis/" + rel.replace(os.sep, "/")
+            ti = tarfile.TarInfo(arc_dir)
+            ti.type, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = tarfile.DIRTYPE, 0o750, 0, 0, "root", "root"
+            tar.addfile(ti)
+            for fn in sorted(files):
+                p = os.path.join(root, fn)
+                if not os.path.isfile(p) or os.path.islink(p):
+                    continue
+                ti = tarfile.TarInfo(arc_dir + "/" + fn)
+                ti.size, ti.uid, ti.gid, ti.uname, ti.gname = os.path.getsize(p), 0, 0, "root", "root"
+                ti.mode = 0o750 if (rel == "." and fn == "lynis") else 0o640
+                with open(p, "rb") as f:
+                    tar.addfile(ti, f)
+    return buf.getvalue()
+
+
+def _tree_sig(d):
+    import hashlib
+    h = hashlib.sha1()
+    for root, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x not in (".git", ".github", "tests", "extras"))
+        for fn in sorted(files):
+            p = os.path.join(root, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            h.update(("%s|%d|%d;" % (os.path.relpath(p, d), st.st_size, int(st.st_mtime))).encode("utf-8"))
+    return h.hexdigest()[:10]
+
+
+def parse_lynis(text):
+    if "@@LYNIS@@" not in (text or ""):
+        return None
+    rep = {"warnings": [], "suggestions": [], "vulnerable": [], "index": None, "version": "", "tests": None}
+    for line in text.split("@@LYNIS@@", 1)[1].splitlines():
+        k, _, v = line.partition("=")
+        if k in ("warning[]", "suggestion[]"):
+            p = (v.split("|") + ["", "", "", ""])[:4]
+            item = {"id": p[0], "text": p[1][:300], "details": "" if p[2] == "-" else p[2][:200],
+                    "solution": "" if p[3] == "-" else p[3][:300]}
+            rep["warnings" if k == "warning[]" else "suggestions"].append(item)
+        elif k == "vulnerable_package[]":
+            rep["vulnerable"].append(v[:120])
+        elif k == "hardening_index":
+            try:
+                rep["index"] = int(v)
+            except ValueError:
+                pass
+        elif k == "lynis_version":
+            rep["version"] = v[:20]
+        elif k == "lynis_tests_done":
+            try:
+                rep["tests"] = int(v)
+            except ValueError:
+                pass
+    if rep["index"] is None and not rep["warnings"] and not rep["suggestions"]:
+        return None
+    rep["suggestions"] = rep["suggestions"][:200]
+    return rep
+
+
+def lynis_run(server):
+    if server["conn_type"] not in ("ssh", "local"):
+        return _store_failure("lynis", server["id"], "深度审计仅支持 Linux 服务器")
+    d = lynis_dir()
+    if not d:
+        return _store_failure("lynis", server["id"], "监控服务器上未放置 Lynis（%s/lynis）" % TOOLS_DIR)
+    ver = re.sub(r"[^0-9A-Za-z.-]", "", lynis_version(d) or "x")
+    pkg = lynis_package(d)
+    with _heavy:
+        rc, out, err = _exec_script(server, LYNIS_RUN.replace("__V__", ver + "-" + _tree_sig(d)), pkg, timeout=1200)
+    rep = parse_lynis(out)
+    if rep is None:
+        msg = "解压失败（/var/tmp 不可写？）" if "@@ERR@@" in out else (
+            mdb.explain_ssh_error(err) if (err or "").strip() else "Lynis 没有生成报告")
+        return _store_failure("lynis", server["id"], msg)
+    rep.update(ts=int(time.time()), ok=1, error="")
+    _save_meta("lynis:" + server["id"], rep)
+    after_scan(server["id"])
+    return rep
+
+
+# ------------------------------------------------------------------ vulnerabilities (SBOM + Trivy + KEV)
+INVENTORY = r'''
+. /etc/os-release 2>/dev/null
+echo "@@OS@@"; echo "$ID|$VERSION_ID|$PRETTY_NAME"
+echo "@@PKG@@"
+if command -v dpkg-query >/dev/null 2>&1; then
+  echo "#deb"
+  dpkg-query -W -f='${db:Status-Abbrev}|${Package}|${Version}|${Architecture}|${source:Package}|${source:Version}\n' 2>/dev/null | grep '^ii'
+elif command -v rpm >/dev/null 2>&1; then
+  echo "#rpm"
+  rpm -qa --qf '%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}|%{SOURCERPM}\n' 2>/dev/null
+fi
+echo "@@END@@"
+'''
+_SRPM = re.compile(r"^(.+)-([^-]+)-([^-]+)\.src\.rpm$")
+
+
+def parse_inventory(text):
+    if "@@OS@@" not in (text or "") or "@@PKG@@" not in text:
+        return None
+    osl = text.split("@@OS@@", 1)[1].split("@@PKG@@", 1)[0].strip().splitlines()
+    p = ((osl[0] if osl else "") + "||").split("|")
+    inv = {"os_id": p[0].strip().lower(), "os_version": p[1].strip(), "os_name": p[2].strip() or p[0], "kind": "", "pkgs": []}
+    body = text.split("@@PKG@@", 1)[1].split("@@END@@", 1)[0].strip().splitlines()
+    for line in body:
+        if line.startswith("#"):
+            inv["kind"] = line[1:].strip()
+            continue
+        f = line.split("|")
+        if inv["kind"] == "deb" and len(f) >= 6:
+            name, ver, arch = f[1], f[2], f[3]
+            src = (f[4] or name).split(" ")[0]
+            sver = f[5] or ver
+            epoch = ""
+            if ":" in ver:
+                epoch, ver = ver.split(":", 1)
+            if ":" in sver:
+                sver = sver.split(":", 1)[1]
+            inv["pkgs"].append({"name": name, "epoch": epoch, "version": ver, "release": "", "arch": arch,
+                                "src": src, "src_version": sver, "src_release": ""})
+        elif inv["kind"] == "rpm" and len(f) >= 6:
+            name, epoch, ver, rel, arch, srpm = f[:6]
+            epoch = "" if epoch in ("(none)", "0") else epoch
+            m = _SRPM.match(srpm)
+            inv["pkgs"].append({"name": name, "epoch": epoch, "version": ver, "release": rel, "arch": arch,
+                                "src": m.group(1) if m else name, "src_version": m.group(2) if m else ver,
+                                "src_release": m.group(3) if m else rel})
+    return inv
+
+
+def build_sbom(server, inv):
+    """CycloneDX 1.5 document in the shape Trivy reads for OS packages (OS component + package purls)."""
+    fam = {"rhel": "redhat", "ol": "oracle"}.get(inv["os_id"], inv["os_id"])
+    os_ref = "os-" + fam
+    comps = [{"bom-ref": os_ref, "type": "operating-system", "name": fam, "version": inv["os_version"],
+              "properties": [{"name": "aquasecurity:trivy:Type", "value": fam},
+                             {"name": "aquasecurity:trivy:Class", "value": "os-pkgs"}]}]
+    deps = []
+    distro = "%s-%s" % (fam, inv["os_version"])
+    for i, p in enumerate(inv["pkgs"]):
+        ver = p["version"] + ("-" + p["release"] if p["release"] else "")
+        q = ["arch=" + p["arch"]] + (["epoch=" + p["epoch"]] if p["epoch"] else []) + ["distro=" + distro]
+        purl = "pkg:%s/%s/%s@%s?%s" % (inv["kind"], fam, p["name"], ver.replace("+", "%2B").replace("~", "%7E"), "&".join(q))
+        ref = "pkg-%d" % i
+        props = [{"name": "aquasecurity:trivy:PkgType", "value": fam},
+                 {"name": "aquasecurity:trivy:SrcName", "value": p["src"]},
+                 {"name": "aquasecurity:trivy:SrcVersion", "value": p["src_version"]}]
+        if p["src_release"]:
+            props.append({"name": "aquasecurity:trivy:SrcRelease", "value": p["src_release"]})
+        if p["epoch"]:
+            props.append({"name": "aquasecurity:trivy:SrcEpoch", "value": p["epoch"]})
+        comps.append({"bom-ref": ref, "type": "library", "name": p["name"], "version": ver, "purl": purl,
+                      "properties": props})
+        deps.append(ref)
+    root = "host-" + server["id"]
+    return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+            "metadata": {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         "component": {"bom-ref": root, "type": "application", "name": server["id"]}},
+            "components": comps,
+            "dependencies": [{"ref": root, "dependsOn": [os_ref]}, {"ref": os_ref, "dependsOn": deps}]}
+
+
+def parse_trivy(doc, kev_map):
+    vulns, meta_os = [], (doc.get("Metadata") or {}).get("OS") or {}
+    seen = set()
+    for r in doc.get("Results") or []:
+        for v in r.get("Vulnerabilities") or []:
+            cid = str(v.get("VulnerabilityID") or "")
+            key = (cid, v.get("PkgName"))
+            if not cid or key in seen:
+                continue
+            seen.add(key)
+            k = kev_map.get(cid)
+            vulns.append({"id": cid, "pkg": str(v.get("PkgName") or "")[:80],
+                          "installed": str(v.get("InstalledVersion") or "")[:60],
+                          "fixed": str(v.get("FixedVersion") or "")[:80], "status": str(v.get("Status") or ""),
+                          "sev": str(v.get("Severity") or "UNKNOWN").upper(), "title": str(v.get("Title") or "")[:200],
+                          "url": str(v.get("PrimaryURL") or "")[:200], "kev": bool(k),
+                          "ransomware": bool(k and k.get("ransomware"))})
+    vulns.sort(key=lambda x: (not x["kev"], SEV_ORDER.get(x["sev"], 9), not x["fixed"], x["id"]))
+    counts = {s: 0 for s in SEV_ORDER}
+    for v in vulns:
+        counts[v["sev"] if v["sev"] in counts else "UNKNOWN"] += 1
+    return {"vulns": vulns[:VULN_MAX], "total": len(vulns), "counts": counts, "kev": sum(1 for v in vulns if v["kev"]),
+            "fixable": sum(1 for v in vulns if v["fixed"]), "eosl": bool(meta_os.get("EOSL"))}
+
+
+def vuln_run(server, force=True):
+    if server["conn_type"] not in ("ssh", "local"):
+        return _store_failure("vuln", server["id"], "漏洞扫描仅支持 Linux 服务器（Windows 以“待装安全更新”为准）")
+    rc, out, err = _exec_script(server, INVENTORY, b"", timeout=180)
+    inv = parse_inventory(out)
+    if not inv or not inv["pkgs"]:
+        return _store_failure("vuln", server["id"], mdb.explain_ssh_error(err) if (err or "").strip() and not inv
+                              else "读取不到软件包清单（仅支持 rpm / dpkg 系统）")
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+    finally:
+        conn.close()
+    srv, folder = node_target(cfg)
+    import hashlib
+    inv_hash = hashlib.sha1(json.dumps([inv["os_id"], inv["os_version"], sorted(
+        "%s|%s|%s|%s" % (p["name"], p["epoch"], p["version"], p["release"]) for p in inv["pkgs"])]).encode("utf-8")).hexdigest()
+    conn = mdb.connect()
+    try:
+        prev = _meta_json(conn, "vuln:" + server["id"])
+    finally:
+        conn.close()
+    kev_mt = int(os.path.getmtime(kev_path())) if os.path.isfile(kev_path()) else 0
+    db_now = db_status().get("updated")
+    if (not force and prev and prev.get("ok") and not prev.get("error") and prev.get("inv_hash") == inv_hash
+            and prev.get("db") == db_now and prev.get("kev_mtime") == kev_mt):
+        prev.update(ts=int(time.time()), reused=True)        # nothing changed: same packages, database and KEV list
+        _save_meta("vuln:" + server["id"], prev)
+        after_scan(server["id"])
+        return prev
+    with _heavy:
+        res = node_call(cfg, {"mode": "scan", "sbom": build_sbom(server, inv), "kev": sorted(kev()), "min_mem": cfg["min_mem_mb"],
+                              "max": VULN_MAX})
+    if not res.get("ok"):
+        return _store_failure("vuln", server["id"], node_error(res, folder))
+    km = kev()
+    for v in res["vulns"]:
+        k = km.get(v["id"])
+        v["ransomware"] = bool(k and k.get("ransomware"))
+    eol = _eol_state(inv)
+    out = {"vulns": res["vulns"], "total": res["total"], "counts": res["counts"], "kev": res["kev"], "fixable": res["fixable"],
+           "eosl": eol, "ts": int(time.time()), "ok": 1, "error": "", "os": inv["os_name"], "packages": len(inv["pkgs"]),
+           "db": _iso_ts(res.get("db")) or db_now, "node": (srv or {}).get("name") or cfg["scan_node"], "seconds": res.get("seconds"),
+           "trivy": res.get("version"), "capped": res.get("scoped"), "inv_hash": inv_hash, "kev_mtime": kev_mt,
+           "reused": False}
+    _save_meta("vuln:" + server["id"], out)
+    after_scan(server["id"])
+    return out
+
+
+def _eol_state(inv):
+    """Whether the scanned OS is past end of support (same lifecycle table as the baseline check)."""
+    major = inv["os_version"] if inv["os_id"] == "ubuntu" else inv["os_version"].split(".")[0]
+    eol = baseline.OS_EOL.get((inv["os_id"], major))
+    return bool(eol and time.mktime(time.strptime(eol, "%Y-%m-%d")) < time.time())
+
+
+def update_db():
+    """Let Trivy on the scan node download its database (the node needs access to Trivy's registry)."""
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+    finally:
+        conn.close()
+    res = node_call(cfg, {"mode": "update"}, timeout=1500)
+    node_status(refresh=True)
+    return bool(res.get("ok")), res.get("detail") or res.get("error") or ""
+
+
+# ------------------------------------------------------------------ exposure (from the monitoring server)
+SCAN_PORTS = [21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 389, 443, 445, 465, 587, 873, 993, 995, 1433, 1521,
+              2049, 2375, 2376, 2379, 3000, 3306, 3389, 5000, 5432, 5601, 5900, 5984, 5985, 6379, 6443, 7001, 8000,
+              8080, 8081, 8443, 8888, 9000, 9090, 9200, 9300, 10250, 11211, 27017]
+PORT_RISK = {23: ("crit", "Telnet（明文）"), 2375: ("crit", "Docker API（无加密，可直接控制主机）"),
+             6379: ("crit", "Redis"), 27017: ("crit", "MongoDB"), 9200: ("crit", "Elasticsearch"),
+             11211: ("crit", "Memcached"), 3306: ("crit", "MySQL"), 5432: ("crit", "PostgreSQL"),
+             1433: ("crit", "SQL Server"), 1521: ("crit", "Oracle"), 2379: ("crit", "etcd"), 445: ("crit", "SMB"),
+             5984: ("crit", "CouchDB"), 10250: ("crit", "Kubelet"), 9300: ("warn", "Elasticsearch 集群端口"),
+             3389: ("warn", "远程桌面"), 5900: ("warn", "VNC"), 5985: ("warn", "WinRM（HTTP）"), 21: ("warn", "FTP（明文）"),
+             135: ("warn", "Windows RPC"), 139: ("warn", "NetBIOS"), 111: ("warn", "rpcbind"), 873: ("warn", "rsync"),
+             2049: ("warn", "NFS"), 8888: ("warn", "宝塔面板默认端口"), 5601: ("warn", "Kibana"),
+             6443: ("info", "Kubernetes API"), 9090: ("info", "管理 / 监控界面"), 7001: ("warn", "WebLogic")}
+WEAK_SSH = {"kex": ("diffie-hellman-group1-sha1", "diffie-hellman-group-exchange-sha1", "diffie-hellman-group14-sha1"),
+            "hostkey": ("ssh-dss",), "cipher": ("3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "blowfish-cbc",
+                                                "cast128-cbc", "arcfour", "arcfour128", "arcfour256"),
+            "mac": ("hmac-md5", "hmac-md5-96", "hmac-sha1-96", "hmac-md5-etm@openssh.com", "umac-64@openssh.com")}
+
+
+def _public_ip(host):
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            ip = ipaddress.ip_address(socket.gethostbyname(host))
+        except (OSError, ValueError):
+            return None, "无法解析"
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        return None, "内网地址（不在公网暴露面范围）"
+    return str(ip), ""
+
+
+def port_scan(ip, ports, timeout=1.5):
+    def probe(p):
+        try:
+            with socket.create_connection((ip, p), timeout=timeout):
+                return p
+        except OSError:
+            return None
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return sorted(p for p in pool.map(probe, ports) if p)
+
+
+def _ssh_string_lists(payload):
+    # SSH_MSG_KEXINIT: byte 20, 16-byte cookie, then 10 name-lists
+    if not payload or payload[0] != 20:
+        return None
+    pos, lists = 17, []
+    for _ in range(10):
+        if pos + 4 > len(payload):
+            return None
+        n = struct.unpack(">I", payload[pos:pos + 4])[0]
+        lists.append(payload[pos + 4:pos + 4 + n].decode("ascii", "replace").split(","))
+        pos += 4 + n
+    return {"kex": lists[0], "hostkey": lists[1], "cipher": sorted(set(lists[2] + lists[3])),
+            "mac": sorted(set(lists[4] + lists[5]))}
+
+
+def ssh_audit(ip, port, timeout=5):
+    """Read the server banner and KEXINIT (no authentication is attempted)."""
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            data = b""
+            while b"\n" not in data and len(data) < 2048:
+                chunk = s.recv(512)
+                if not chunk:
+                    break
+                data += chunk
+            banner = data.split(b"\n", 1)[0].decode("ascii", "replace").strip()
+            if not banner.startswith("SSH-"):
+                return None
+            rest = data.split(b"\n", 1)[1] if b"\n" in data else b""
+            s.sendall(b"SSH-2.0-MonitorAudit\r\n")
+            while len(rest) < 5:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            if len(rest) < 5:
+                return {"banner": banner}
+            plen = struct.unpack(">I", rest[:4])[0]
+            if plen > 65536:
+                return {"banner": banner}
+            while len(rest) < 4 + plen:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            pad = rest[4]
+            algos = _ssh_string_lists(rest[5:4 + plen - pad])
+            out = {"banner": banner}
+            if algos:
+                out["algos"] = algos
+            return out
+    except OSError:
+        return None
+
+
+def _tls_ctx(name):
+    if hasattr(ssl, "TLSVersion"):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        v = getattr(ssl.TLSVersion, {"TLSv1": "TLSv1", "TLSv1.1": "TLSv1_1", "TLSv1.2": "TLSv1_2",  # novermin
+                                     "TLSv1.3": "TLSv1_3"}[name])
+        if name in ("TLSv1", "TLSv1.1"):
+            try:
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            except ssl.SSLError:
+                pass
+        ctx.minimum_version = v  # novermin
+        ctx.maximum_version = v  # novermin
+        return ctx
+    proto = {"TLSv1": "PROTOCOL_TLSv1", "TLSv1.1": "PROTOCOL_TLSv1_1", "TLSv1.2": "PROTOCOL_TLSv1_2"}.get(name)
+    if not proto or not hasattr(ssl, proto):
+        raise ValueError("unsupported here")
+    ctx = ssl.SSLContext(getattr(ssl, proto))
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def tls_versions(host, port, sni, timeout=5):
+    """{version: True (accepted) / False (refused) / None (cannot be tested from here)}."""
+    out = {}
+    for name in ("TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"):
+        try:
+            ctx = _tls_ctx(name)
+        except (ValueError, ssl.SSLError, AttributeError):
+            out[name] = None
+            continue
+        try:
+            with socket.create_connection((host, port), timeout=timeout) as raw:
+                with ctx.wrap_socket(raw, server_hostname=sni):
+                    out[name] = True
+        except ssl.SSLError as e:
+            msg = str(e).upper()
+            out[name] = None if ("NO_PROTOCOLS_AVAILABLE" in msg or "NO_CIPHERS_AVAILABLE" in msg) else False
+        except (OSError, ValueError):
+            out[name] = None
+    return out
+
+
+def http_headers(url, timeout=8):
+    import http.client
+    u = urlsplit(url)
+    try:
+        if u.scheme == "https":
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            c = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx)
+        else:
+            c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+        c.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""), headers={"User-Agent": "opspulse"})
+        r = c.getresponse()
+        h = {k.lower(): v for k, v in r.getheaders()}
+        c.close()
+        return r.status, h
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, {}
+
+
+def site_findings(url):
+    f = []
+
+    def add(i, title, lv, detail, advice=""):
+        f.append({"id": i, "title": title, "lv": lv, "detail": detail, "advice": advice})
+
+    u = urlsplit(url)
+    if u.scheme != "https":
+        add("https", "HTTPS", "warn", "网站使用 HTTP 明文", "启用 HTTPS，并把 HTTP 跳转到 HTTPS。")
+    else:
+        tv = tls_versions(u.hostname, u.port or 443, u.hostname)
+        old = [k for k in ("TLSv1", "TLSv1.1") if tv.get(k)]
+        if old:
+            add("tls_old", "旧版 TLS 协议", "warn", "仍接受 " + "、".join(old),
+                "行业通行做法：只保留 TLS 1.2 / 1.3（Nginx：ssl_protocols TLSv1.2 TLSv1.3;）。")
+        elif any(v is False for k, v in tv.items() if k in ("TLSv1", "TLSv1.1")):
+            add("tls_old", "旧版 TLS 协议", "ok", "不接受 TLS 1.0 / 1.1")
+        if tv.get("TLSv1.3") is False and tv.get("TLSv1.2"):
+            add("tls13", "TLS 1.3", "info", "未启用 TLS 1.3", "可选：启用 TLS 1.3 以提升安全性和性能。")
+    status, h = http_headers(url)
+    if status is None:
+        add("headers", "HTTP 安全响应头", "info", "无法获取网站响应")
+        return f
+    srv = h.get("server", "")
+    if re.search(r"\d", srv) or h.get("x-powered-by"):
+        add("server_ver", "版本信息泄露", "info", "响应头暴露版本：" + "；".join(x for x in (srv, h.get("x-powered-by", "")) if x)[:120],
+            "隐藏版本号（Nginx：server_tokens off;；PHP：expose_php = Off）。")
+    if u.scheme == "https":
+        if "strict-transport-security" not in h:
+            add("hsts", "HSTS", "warn", "未设置 Strict-Transport-Security",
+                "添加 Strict-Transport-Security: max-age=31536000（确认全站已 HTTPS 后再加 includeSubDomains）。")
+        else:
+            add("hsts", "HSTS", "ok", h["strict-transport-security"][:80])
+    miss = [n for n, k in (("X-Content-Type-Options", "x-content-type-options"), ("Referrer-Policy", "referrer-policy"))
+            if k not in h]
+    if "x-frame-options" not in h and "frame-ancestors" not in h.get("content-security-policy", ""):
+        miss.append("X-Frame-Options / frame-ancestors")
+    if miss:
+        add("headers", "HTTP 安全响应头", "info", "缺少：" + "、".join(miss), "在 Web 服务器上补充这些响应头，防止点击劫持和 MIME 嗅探。")
+    else:
+        add("headers", "HTTP 安全响应头", "ok", "常用安全响应头齐全")
+    if "content-security-policy" not in h:
+        add("csp", "内容安全策略（CSP）", "info", "未设置 Content-Security-Policy", "可选：按网站实际资源来源配置 CSP。")
+    return f
+
+
+def host_findings(ip, ports, ssh_port=None, expected=()):
+    f = []
+
+    def add(i, title, lv, detail, advice=""):
+        f.append({"id": i, "title": title, "lv": lv, "detail": detail, "advice": advice})
+
+    for p in ports:
+        if p in PORT_RISK and p not in expected:
+            lv, name = PORT_RISK[p]
+            add("port_%d" % p, "公网开放端口 %d" % p, lv, "%s 可从公网访问" % name,
+                "在安全组 / 防火墙中关闭，或只允许指定来源 IP；数据库和缓存应只监听内网。")
+    add("ports", "公网开放端口", "info", "、".join(str(p) for p in ports) or "无（在探测的常见端口中）",
+        "核对每个端口是否必要。注意：探测只覆盖常见端口。")
+    if ssh_port and ssh_port in ports:
+        a = ssh_audit(ip, ssh_port)
+        if a:
+            if a.get("algos"):
+                weak = {k: [x for x in a["algos"].get(k, []) if x in v] for k, v in WEAK_SSH.items()}
+                weak = {k: v for k, v in weak.items() if v}
+                if weak:
+                    add("ssh_algo", "SSH 弱加密算法", "warn",
+                        "；".join("%s：%s" % (k, "、".join(v)) for k, v in weak.items())[:300],
+                        "在 sshd_config 中用 KexAlgorithms / Ciphers / MACs 去掉这些算法（改前备份，用 sshd -t 校验）。")
+                else:
+                    add("ssh_algo", "SSH 加密算法", "ok", "未发现弱算法")
+            add("ssh_banner", "SSH 版本标识", "info", a.get("banner", "")[:80],
+                "版本号仅供参考：发行版常把安全补丁回补到旧版本号上，以漏洞扫描结果为准。")
+    return f
+
+
+def exposure_run():
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+        servers = mdb.list_servers(conn, enabled_only=True)
+        site_rows = [dict(r) for r in conn.execute("SELECT id, name, url FROM sites WHERE enabled=1")]
+    finally:
+        conn.close()
+    targets = {}                                   # host -> {servers, ssh_port, expected}
+    for s in servers:
+        host = cfg["local_public"] if s["conn_type"] == "local" else s["host"]
+        if not host:
+            continue
+        t = targets.setdefault(host, {"servers": [], "ssh_port": None, "expected": set()})
+        t["servers"].append(s["id"])
+        if s["conn_type"] in ("ssh", "local", "windows"):
+            t["ssh_port"] = int(s["port"] or 22)
+            t["expected"].add(t["ssh_port"])
+    hosts = []
+    for host, t in sorted(targets.items()):
+        ip, why = _public_ip(host)
+        if not ip:
+            hosts.append({"host": host, "ip": "", "skipped": why, "servers": t["servers"], "ports": [], "findings": []})
+            continue
+        ports = port_scan(ip, sorted(set(SCAN_PORTS) | ({t["ssh_port"]} if t["ssh_port"] else set())))
+        hosts.append({"host": host, "ip": ip, "skipped": "", "servers": t["servers"], "ports": ports,
+                      "findings": host_findings(ip, ports, t["ssh_port"], t["expected"])})
+    sites_out = []
+    for r in site_rows:
+        sites_out.append({"id": r["id"], "name": r["name"], "url": r["url"], "findings": site_findings(r["url"])})
+    res = {"ts": int(time.time()), "ok": 1, "hosts": hosts, "sites": sites_out}
+    _save_meta("exposure", res)
+    for h in hosts:
+        for sid in h["servers"]:
+            after_scan(sid)
+    for x in sites_out:
+        after_scan("site:%d" % x["id"])
+    return res
+
+
+# ------------------------------------------------------------------ assets, issues, states, history
+def _states(conn, asset=None):
+    q = "SELECT * FROM sec_state" + (" WHERE asset=?" if asset else "")
+    rows = conn.execute(q, (asset,) if asset else ()).fetchall()
+    now = time.time()
+    out = {}
+    for r in rows:
+        d = dict(r)
+        if d["state"] == "accept" and d["until"] and d["until"] < now:
+            continue                                     # acceptance expired: open again
+        out[(d["asset"], d["key"])] = d
+    return out
+
+
+def asset_issues(conn, asset, server=None, exposure=None, kev_map=None):
+    """Unified, scored list for one asset. Each issue: key, src, lv, title, detail, advice (+ cve fields)."""
+    issues = []
+    if not asset.startswith("site:"):
+        b = baseline.last(conn, asset)
+        if b and b.get("ok"):
+            for x in b.get("findings") or []:
+                issues.append(dict(x, key="b:" + x["id"], src="baseline"))
+        ly = _meta_json(conn, "lynis:" + asset)
+        if ly and ly.get("ok"):
+            for w in ly.get("warnings") or []:
+                issues.append({"key": "l:" + w["id"], "src": "lynis", "lv": "warn", "id": w["id"], "title": w["text"],
+                               "detail": w.get("details") or w["id"], "advice": w.get("solution") or ""})
+        vu = _meta_json(conn, "vuln:" + asset)
+        if vu and vu.get("ok"):
+            for v in vu.get("vulns") or []:
+                if v.get("kev"):
+                    issues.append({"key": "v:%s:%s" % (v["id"], v["pkg"]), "src": "vuln", "lv": "crit", "id": v["id"],
+                                   "title": "%s（%s）已被在野利用" % (v["id"], v["pkg"]),
+                                   "detail": "%s · 已装 %s%s" % (v["sev"], v["installed"],
+                                                                "，修复版本 " + v["fixed"] if v["fixed"] else "，暂无修复版本"),
+                                   "advice": "列入 CISA 已被利用漏洞清单，优先处理：升级该软件包或采取缓解措施。",
+                                   "cve": v["id"], "pkg": v["pkg"], "fixed": v["fixed"]})
+            crit_fix = [v for v in vu.get("vulns") or [] if v["sev"] == "CRITICAL" and v["fixed"] and not v["kev"]]
+            high_fix = [v for v in vu.get("vulns") or [] if v["sev"] == "HIGH" and v["fixed"] and not v["kev"]]
+            if crit_fix:
+                issues.append({"key": "v:critical", "src": "vuln", "lv": "warn", "title": "严重漏洞（有修复版本）",
+                               "detail": "%d 个，涉及 %s" % (len(crit_fix), "、".join(sorted({v["pkg"] for v in crit_fix})[:8])),
+                               "advice": "按维护窗口升级相关软件包，升级后重启相关服务并复查。"})
+            if high_fix:
+                issues.append({"key": "v:high", "src": "vuln", "lv": "info", "title": "高危漏洞（有修复版本）",
+                               "detail": "%d 个" % len(high_fix), "advice": "随常规更新一并处理。"})
+            if vu.get("eosl"):
+                issues.append({"key": "v:eosl", "src": "vuln", "lv": "info", "title": "漏洞库判定系统已停止支持",
+                               "detail": "大量漏洞将不再有官方修复（共 %d 个，%d 个无修复版本）" % (
+                                   vu.get("total", 0), vu.get("total", 0) - vu.get("fixable", 0)),
+                               "advice": "见“系统生命周期”。"})
+    exp = exposure if exposure is not None else (_meta_json(conn, "exposure") or {})
+    if asset.startswith("site:"):
+        for x in exp.get("sites") or []:
+            if "site:%d" % x["id"] == asset:
+                for f in x["findings"]:
+                    issues.append(dict(f, key="x:" + f["id"], src="exposure"))
+    else:
+        for h in exp.get("hosts") or []:
+            if asset in h.get("servers", []):
+                for f in h["findings"]:
+                    issues.append(dict(f, key="x:" + f["id"], src="exposure"))
+    st = _states(conn, asset)
+    for it in issues:
+        s = st.get((asset, it["key"]))
+        it["state"] = s["state"] if s and s["state"] in ("plan", "accept") else ""
+        if s and s["state"] == "accept":
+            it["state_note"], it["state_by"], it["state_until"] = s["note"], s["by_user"], s["until"]
+        elif s and s["state"] == "plan":
+            it["state_by"], it["state_at"] = s["by_user"], s["at"]
+    return issues
+
+
+def score_of(issues):
+    open_ = [i for i in issues if i["lv"] in ("crit", "warn") and i.get("state") != "accept"]
+    crit = sum(1 for i in open_ if i["lv"] == "crit")
+    warn = sum(1 for i in open_ if i["lv"] == "warn")
+    return max(0, 100 - 20 * crit - 6 * min(warn, 10) - max(0, warn - 10)), crit, warn
+
+
+def after_scan(asset):
+    """Record today's score and mark planned fixes that no longer show up as fixed."""
+    conn = mdb.connect()
+    try:
+        ensure_schema(conn)
+        issues = asset_issues(conn, asset)
+        sc, crit, warn = score_of(issues)
+        day = time.strftime("%Y-%m-%d")
+        conn.execute("INSERT OR REPLACE INTO sec_history(asset, day, score, crit, warn) VALUES(?,?,?,?,?)",
+                     (asset, day, sc, crit, warn))
+        live = {i["key"] for i in issues if i["lv"] in ("crit", "warn")}
+        now = int(time.time())
+        for r in conn.execute("SELECT key FROM sec_state WHERE asset=? AND state='plan' AND at<=?", (asset, now)).fetchall():
+            if r["key"] not in live and _covered(conn, asset, r["key"]):
+                conn.execute("UPDATE sec_state SET state='fixed', at=? WHERE asset=? AND key=?", (now, asset, r["key"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _covered(conn, asset, key):
+    """Only call a planned item fixed when the scan that produces it actually ran successfully."""
+    src = {"b": "baseline:", "l": "lynis:", "v": "vuln:"}.get(key[:1])
+    if src:
+        res = _meta_json(conn, src + asset)
+        return bool(res and res.get("ok"))
+    return bool(_meta_json(conn, "exposure"))
+
+
+def set_state(asset, key, state, note, user, title="", days=0):
+    if state not in ("", "plan", "accept"):
+        raise mdb.ValidationError("未知的处置状态")
+    note = str(note or "").strip()[:500]
+    if state == "accept" and len(note) < 4:
+        raise mdb.ValidationError("接受风险须填写理由（至少 4 个字）")
+    conn = mdb.connect()
+    try:
+        ensure_schema(conn)
+        if not state:
+            conn.execute("DELETE FROM sec_state WHERE asset=? AND key=?", (asset, key))
+        else:
+            until = int(time.time() + int(days) * DAY) if state == "accept" and days else 0
+            conn.execute("INSERT OR REPLACE INTO sec_state(asset, key, state, note, title, by_user, at, until) "
+                         "VALUES(?,?,?,?,?,?,?,?)", (asset, key, state, note, str(title)[:200], user, int(time.time()), until))
+        conn.commit()
+    finally:
+        conn.close()
+    after_scan(asset)
+
+
+def assets(conn):
+    """All scannable assets with their state for the security page."""
+    ensure_schema(conn)
+    exp = _meta_json(conn, "exposure") or {}
+    out = []
+    for s in mdb.list_servers(conn, enabled_only=True):
+        if s["conn_type"] not in baseline.SUPPORTED:
+            continue
+        issues = asset_issues(conn, s["id"], exposure=exp)
+        sc, crit, warn = score_of(issues)
+        b = baseline.last(conn, s["id"]) or {}
+        ly = _meta_json(conn, "lynis:" + s["id"]) or {}
+        vu = _meta_json(conn, "vuln:" + s["id"]) or {}
+        out.append({"id": s["id"], "name": s["name"], "kind": s["conn_type"], "group_id": s.get("group_id"),
+                    "score": sc, "crit": crit, "warn": warn,
+                    "plan": sum(1 for i in issues if i.get("state") == "plan"),
+                    "accepted": sum(1 for i in issues if i.get("state") == "accept"),
+                    "baseline": {"ts": b.get("ts"), "ok": b.get("ok"), "error": b.get("error", "")} if b else None,
+                    "lynis": {"ts": ly.get("ts"), "ok": ly.get("ok"), "error": ly.get("error", ""), "index": ly.get("index"),
+                              "warnings": len(ly.get("warnings") or [])} if ly else None,
+                    "vuln": {"ts": vu.get("ts"), "ok": vu.get("ok"), "error": vu.get("error", ""), "counts": vu.get("counts"), "eosl": vu.get("eosl"),
+                             "kev": vu.get("kev"), "total": vu.get("total"), "fixable": vu.get("fixable")} if vu else None})
+    for r in conn.execute("SELECT id, name, url, group_id FROM sites WHERE enabled=1"):
+        aid = "site:%d" % r["id"]
+        issues = asset_issues(conn, aid, exposure=exp)
+        sc, crit, warn = score_of(issues)
+        out.append({"id": aid, "name": r["name"], "kind": "site", "url": r["url"], "group_id": r["group_id"],
+                    "score": sc, "crit": crit, "warn": warn,
+                    "plan": sum(1 for i in issues if i.get("state") == "plan"),
+                    "accepted": sum(1 for i in issues if i.get("state") == "accept")})
+    return out
+
+
+def history(conn, asset, days=60):
+    ensure_schema(conn)
+    since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * DAY))
+    return [dict(r) for r in conn.execute("SELECT day, score, crit, warn FROM sec_history WHERE asset=? AND day>=? "
+                                          "ORDER BY day", (asset, since))]
+
+
+def fixed_log(conn, asset=None, limit=50):
+    ensure_schema(conn)
+    q = "SELECT asset, key, title, by_user, at FROM sec_state WHERE state='fixed'" + (" AND asset=?" if asset else "")
+    return [dict(r) for r in conn.execute(q + " ORDER BY at DESC LIMIT %d" % limit, (asset,) if asset else ())]
+
+
+def decisions(conn):
+    ensure_schema(conn)
+    now = time.time()
+    return [dict(r) for r in conn.execute("SELECT asset, key, state, note, title, by_user, at, until FROM sec_state "
+                                          "WHERE state IN ('plan','accept') ORDER BY at DESC LIMIT 300")
+            if not (r["state"] == "accept" and r["until"] and r["until"] < now)]
+
+
+def detail(conn, asset):
+    ensure_schema(conn)
+    exp = _meta_json(conn, "exposure") or {}
+    d = {"id": asset, "issues": asset_issues(conn, asset, exposure=exp), "history": history(conn, asset),
+         "fixed": fixed_log(conn, asset, 20)}
+    if not asset.startswith("site:"):
+        d["baseline"] = baseline.last(conn, asset)
+        d["lynis"] = _meta_json(conn, "lynis:" + asset)
+        d["vuln"] = _meta_json(conn, "vuln:" + asset)
+        d["exposure"] = [h for h in exp.get("hosts") or [] if asset in h.get("servers", [])]
+    else:
+        d["exposure"] = [x for x in exp.get("sites") or [] if "site:%d" % x["id"] == asset]
+    d["score"] = score_of(d["issues"])[0]
+    return d
+
+
+def vuln_summary(conn, limit=300):
+    """CVEs across all servers: one row per CVE with the servers it affects."""
+    rows = {}
+    for s in mdb.list_servers(conn, enabled_only=True):
+        vu = _meta_json(conn, "vuln:" + s["id"])
+        if not vu or not vu.get("ok"):
+            continue
+        for v in vu.get("vulns") or []:
+            r = rows.setdefault(v["id"], {"id": v["id"], "sev": v["sev"], "kev": v["kev"], "ransomware": v.get("ransomware"),
+                                          "title": v["title"], "url": v["url"], "pkgs": set(), "servers": [], "fixable": False})
+            r["pkgs"].add(v["pkg"])
+            if s["id"] not in r["servers"]:
+                r["servers"].append(s["id"])
+            r["fixable"] = r["fixable"] or bool(v["fixed"])
+    out = sorted(rows.values(), key=lambda x: (not x["kev"], SEV_ORDER.get(x["sev"], 9), -len(x["servers"]), x["id"]))
+    for r in out:
+        r["pkgs"] = sorted(r["pkgs"])[:6]
+    return out[:limit], len(out)
+
+
+# ------------------------------------------------------------------ scheduling (collector thread)
+def _in_window(cfg, now=None):
+    h = time.localtime(now or time.time()).tm_hour
+    return cfg["window_start"] <= h < cfg["window_end"]
+
+
+def run_due(now=None, force_window=False):
+    """Automatic checks by schedule (v2.15.2): baseline / exposure / Lynis / CVE scan, each only inside its own time
+    window and frequency, outside blackout dates and maintenance windows, honouring per-server / per-group policy.
+    Heavy work stays one server at a time; Lynis and the CVE scan of the same server are never run back to back.
+    force_window=True (tests) treats every schedule as open."""
+    now = now or time.time()
+    conn = mdb.connect()
+    try:
+        ensure_schema(conn)
+        cfg = load_settings(conn)
+        if force_window:
+            cfg = dict(cfg, schedule={k: dict(v, mode="daily" if v["mode"] != "manual" else "manual", start=0, end=24,
+                                              days=secsched.ALL_DAYS) for k, v in cfg["schedule"].items()},
+                       blackout=[])
+        servers = mdb.list_servers(conn, enabled_only=True)
+        policy = secsched.load_policy(conn)
+        try:
+            groups_by_id = {g["id"]: dict(g) for g in conn.execute("SELECT id, parent_id FROM groups")}
+        except Exception:
+            groups_by_id = {}
+        maint = secsched.maint_targets(conn, now)
+        exp = _meta_json(conn, "exposure")
+        last = {}
+        for s in servers:
+            for k in ("lynis", "vuln"):
+                last[(k, s["id"])] = _meta_json(conn, "%s:%s" % (k, s["id"]))
+            last[("baseline", s["id"])] = baseline.last(conn, s["id"])
+        last_db = int(mdb.get_meta(conn, "trivy_db_try") or 0)
+        conn.commit()
+    finally:
+        conn.close()
+    done = []
+    if cfg["kev_auto"]:
+        refresh_kev()
+    # baseline: light, several at a time
+    due_b = [s for s in servers if s["conn_type"] in baseline.SUPPORTED and
+             secsched.due("baseline", s, last.get(("baseline", s["id"])), cfg, policy, groups_by_id, now, maint)]
+    if due_b:
+        from concurrent.futures import ThreadPoolExecutor as _Pool
+        def one(s):
+            baseline.run(s)
+            after_scan(s["id"])
+        with _Pool(max_workers=4) as pool:
+            list(pool.map(one, due_b))
+        done += ["baseline:" + s["id"] for s in due_b]
+    if secsched.due("exposure", None, exp, cfg, policy, groups_by_id, now, set()):
+        exposure_run()
+        done.append("exposure")
+    vuln_open = secsched.slot_open(cfg["schedule"]["vuln"], now) and not secsched.in_blackout(cfg["blackout"], now)
+    if vuln_open and cfg["auto_db"] and now - last_db >= DAY:
+        _save_meta_raw("trivy_db_try", str(int(now)))
+        update_db()
+    for s in servers:
+        if s["conn_type"] not in ("ssh", "local"):
+            continue
+        todo = [k for k in ("vuln", "lynis")
+                if secsched.due(k, s, last.get((k, s["id"])), cfg, policy, groups_by_id, now, maint)]
+        if not todo:
+            continue
+        kind = todo[0]                                   # one heavy check per server per pass
+        other = last.get(("lynis" if kind == "vuln" else "vuln", s["id"])) or {}
+        if other.get("ok") and not other.get("error") and not other.get("reused") and \
+                now - other.get("ts", 0) < secsched.GAP_SAME_SERVER:
+            continue                                     # the other heavy check just ran on this server
+        try:
+            if kind == "vuln":
+                vuln_run(s, force=False)
+            else:
+                lynis_run(s)
+            done.append("%s:%s" % (kind, s["id"]))
+        except Exception as e:
+            _store_failure(kind, s["id"], "%s: %s" % (type(e).__name__, e))
+    return done
+
+
+def schedule_preview(cfg, now=None):
+    now = now or time.time()
+    return {k: secsched.next_slot(cfg["schedule"][k], cfg["blackout"], now) for k in secsched.KINDS}
+
+
+def _save_meta_raw(key, value):
+    conn = mdb.connect()
+    try:
+        mdb.set_meta(conn, key, value)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ one entry point for manual / AI rescans
+def scan(server_or_site, kind):
+    """kind: baseline | lynis | vuln | exposure | all. Returns {kind: short result}."""
+    out = {}
+    s = server_or_site
+    kinds = ["baseline", "lynis", "vuln", "exposure"] if kind == "all" else [kind]
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+    finally:
+        conn.close()
+    for k in kinds:
+        if k == "baseline" and s:
+            r = baseline.run(s)
+            after_scan(s["id"])
+            out[k] = {"ok": r.get("ok"), "error": r.get("error"), "summary": r.get("summary")}
+        elif k == "lynis" and s and s["conn_type"] in ("ssh", "local") and (cfg["lynis"] or kind == "lynis"):
+            r = lynis_run(s)
+            out[k] = {"ok": r.get("ok"), "error": r.get("error"), "index": r.get("index"),
+                      "warnings": len(r.get("warnings") or [])}
+        elif k == "vuln" and s and s["conn_type"] in ("ssh", "local"):
+            r = vuln_run(s)
+            out[k] = {"ok": r.get("ok"), "error": r.get("error"), "counts": r.get("counts"), "kev": r.get("kev")}
+        elif k == "exposure":
+            r = exposure_run()
+            out[k] = {"ok": 1, "hosts": len(r["hosts"]), "sites": len(r["sites"])}
+    return out
