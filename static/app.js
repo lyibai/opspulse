@@ -337,13 +337,35 @@ function applyBranding(b){
 }
 try{ const c = JSON.parse(localStorage.getItem('brand') || 'null'); if(c) BRAND.b = c; }catch(e){}
 
+/* 界面风格：深色（默认）/ 浅色玻璃。账号上的选择优先，其次是平台默认（品牌与外观里设置）。 */
+const THEMES = {dark: '深色', light: '浅色玻璃'};
+const SUN = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>';
+const MOON = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 9.8A5.6 5.6 0 016.2 2.5a5.6 5.6 0 107.3 7.3z"/></svg>';
+function themeDefault(){ return (BRAND.b && BRAND.b.theme_default) || 'dark'; }
+function themeEffective(){ return (ME.username && ME.theme) || (ME.username ? themeDefault() : '') || storedTheme() || themeDefault(); }
+function storedTheme(){ try{ const t = localStorage.getItem('ui_theme'); return THEMES[t] ? t : ''; }catch(e){ return ''; } }
+function applyTheme(t, keep){           // keep=false：只显示，不记到浏览器（登录前跟随平台默认）
+  t = THEMES[t] ? t : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  if(keep !== false){ try{ localStorage.setItem('ui_theme', t); }catch(e){} }
+  const mc = document.querySelector('meta[name="theme-color"]'); if(mc) mc.content = t === 'light' ? '#f4f8fd' : '#0b0f14';
+  const b = $('themeBtn');
+  if(b){ b.innerHTML = t === 'light' ? MOON : SUN;
+    b.title = t === 'light' ? '切换到深色界面' : '切换到浅色玻璃界面'; b.setAttribute('aria-label', b.title); }
+}
+async function setMyTheme(t){            // t: '' = 跟随平台默认
+  ME.theme = t; applyTheme(themeEffective());
+  try{ await api('/api/me/theme', {theme: t}); }catch(e){ if(e instanceof AuthError) handleError(e); else toast(e.message, 'err'); }
+}
+
 function enterApp(user, version, term, aiOn, lic, brand){
   if(brand) applyBranding(brand);
+  ME.theme = user.theme || '';
   const L = window.I18N;
   if(L && user.lang && user.lang !== L.lang){ L.set(user.lang, false); return; }   // 账号上保存的语言优先（换了浏览器）
   if(version){ BRAND.version = version; BRAND.lic = lic ? lic.label : ''; brandTagline(); }
   if(lic && lic.warn) setTimeout(()=>toast(lic.warn, 'err'), 800);
-  ME.username = user.username; ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
+  ME.username = user.username; applyTheme(themeEffective()); ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
   setAi(aiOn);
   ME.mfa = !!user.mfa; ME.mfa_policy = user.mfa_policy || ''; ME.totp = !!user.totp; ME.passkeys = user.passkeys || 0;
   $('meName').textContent = user.username;
@@ -1573,7 +1595,7 @@ window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, to
               pushLayer, popLayer, openService, recoveryHtml, copyCodes,
               passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
               handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH,
-              applyBranding, brand:()=>BRAND.b};
+              applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault};
 buildSegs();
 initOverviewControls();
 $('loginForm').addEventListener('submit', doLogin);
@@ -1691,7 +1713,9 @@ document.addEventListener('keydown', e=>{
 $('navMask').addEventListener('click', ()=>document.body.classList.remove('nav-open'));
 document.addEventListener('DOMContentLoaded', async ()=>{
   applyBranding();                                         // 先用上次缓存的品牌，避免闪烁
-  api('/api/branding').then(applyBranding).catch(()=>{});
+  applyTheme(storedTheme() || themeDefault(), false);
+  $('themeBtn').addEventListener('click', ()=>setMyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
+  api('/api/branding').then(b=>{ applyBranding(b); if(!ME.username && !storedTheme()) applyTheme(themeDefault(), false); }).catch(()=>{});
   try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
   showLogin('');
 });

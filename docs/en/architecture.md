@@ -1,6 +1,6 @@
 # Architecture and Code Guide
 
-Applies to OpsPulse 1.1. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
+Applies to OpsPulse 1.2. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
 Installation: [installation.md](installation.md) · Features: [user-guide.md](user-guide.md) · AI integration: [ai-integration.md](ai-integration.md) · Licensing: [licensing.md](licensing.md).
 
 ## 1. Overview
@@ -56,7 +56,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `agentapi.py` | External AI access: tokens, MCP / REST tools, fix and operations requests (confirmation, execution, reports) |
 | `configsync.py` | Export / import of monitored objects between installations (no secrets) |
 | `mfa.py` / `qr.py` / `webauthn.py` | TOTP and recovery codes, QR codes, passkeys |
-| `static/` | Front end in plain JavaScript (no build step): `index.html`, `app.js` (core, routing, overview, sign-in, branding), `admin.js` (administration pages, licence, branding), `devices.js`, `groups.js`, `security.js`, `terminal.js`, `ai.js`, `upload.js`, `agent.js`, `i18n.js`, `style.css`; bundled xterm.js (MIT) |
+| `static/` | Front end in plain JavaScript (no build step): `index.html`, `app.js` (core, routing, overview, sign-in, branding), `admin.js` (administration pages, licence, branding), `devices.js`, `groups.js`, `security.js`, `terminal.js`, `ai.js`, `upload.js`, `agent.js`, `i18n.js`, `style.css` (dark, base styles), `theme-light.css` (Light glass, applied only under `<html data-theme="light">`, colours and effects only), `theme-boot.js` (applies the last style before the page renders); bundled xterm.js (MIT) |
 | `i18n/en.tsv` | English dictionary source (`中文 => English`, `%s` / `%d` patterns) → `tools/build_i18n.py` → `static/lang-en.js` |
 | `tools/` | `build_i18n.py`, `mfa_reset.py`, `password_reset.py`, `config_sync.py`, `license_tool.py` (vendor licence issuing) |
 | `deploy/install.sh` | Install / upgrade / certificate / uninstall / `--instance` |

@@ -1,6 +1,6 @@
 # 架构与代码说明
 
-适用版本：OpsPulse 1.1。面向维护和二次开发：系统由哪些部分组成、每个文件做什么、数据放在哪里、改代码要注意什么。
+适用版本：OpsPulse 1.2。面向维护和二次开发：系统由哪些部分组成、每个文件做什么、数据放在哪里、改代码要注意什么。
 部署见 [installation.md](installation.md)，功能见 [user-guide.md](user-guide.md)，AI 接入见 [ai-integration.md](ai-integration.md)，许可证见 [licensing.md](licensing.md)。
 
 ## 1. 总体结构
@@ -61,7 +61,7 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `licensing.py` | 许可证解析与 RSA 签名校验（只含公钥）、版本数量限制 |
 | `configsync.py` | 在两套平台之间导出 / 导入监控对象（不含任何密钥） |
 | `mfa.py` / `qr.py` / `webauthn.py` | 二次验证（TOTP、恢复码）、二维码生成、通行密钥 |
-| `static/` | 前端（原生 JavaScript，无构建步骤）：`index.html`、`app.js`（核心、路由、总览、登录、品牌）、`admin.js`（管理页面、许可证、品牌）、`devices.js`、`groups.js`、`security.js`、`terminal.js`、`ai.js`、`upload.js`、`agent.js`、`i18n.js`、`style.css`；xterm.js 自托管（MIT） |
+| `static/` | 前端（原生 JavaScript，无构建步骤）：`index.html`、`app.js`（核心、路由、总览、登录、品牌）、`admin.js`（管理页面、许可证、品牌）、`devices.js`、`groups.js`、`security.js`、`terminal.js`、`ai.js`、`upload.js`、`agent.js`、`i18n.js`、`style.css`（深色，基础样式）、`theme-light.css`（浅色玻璃，只在 `<html data-theme="light">` 时叠加，只改颜色与效果）、`theme-boot.js`（页面加载前套用上次的风格）；xterm.js 自托管（MIT） |
 | `i18n/en.tsv` | 英文词典源文件（`中文 => English`，支持 `%s` / `%d`），`tools/build_i18n.py` 生成 `static/lang-en.js` |
 | `tools/` | `build_i18n.py`、`mfa_reset.py`（清除二次验证）、`password_reset.py`（重设密码）、`config_sync.py`（配置同步）、`license_tool.py`（厂商签发许可证） |
 | `deploy/install.sh` | 一键安装 / 升级 / 签证书 / 卸载 / `--instance` |

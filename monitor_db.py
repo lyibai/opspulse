@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -187,7 +187,7 @@ def init_db():
     for col, ddl in (("totp_secret", "TEXT NOT NULL DEFAULT ''"), ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
                      ("totp_last", "INTEGER NOT NULL DEFAULT 0"), ("totp_pending", "TEXT NOT NULL DEFAULT ''"),
                      ("totp_recovery", "TEXT NOT NULL DEFAULT '[]'"), ("lang", "TEXT NOT NULL DEFAULT ''"),
-                     ("all_groups", "INTEGER NOT NULL DEFAULT 1")):
+                     ("all_groups", "INTEGER NOT NULL DEFAULT 1"), ("ui_theme", "TEXT NOT NULL DEFAULT ''")):
         if col not in ucols:                                   # v2.3: two-step verification; v2.6: lang; v2.13: scope
             c.execute("ALTER TABLE users ADD COLUMN %s %s" % (col, ddl))
     # v2.13: groups (hierarchical) and who may see / manage them

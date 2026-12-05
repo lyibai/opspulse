@@ -164,7 +164,15 @@ The "Branding" section on the settings page applies your own brand (white label)
 - **Neutral sign-in page**: hides the product name and feature list and uses "Secure Sign-in" as the default title. Recommended when the console is reachable from the internet — and keep the system's purpose, internal names, domains and IP addresses out of the sign-in text and logo.
 - "Restore defaults" resets everything. Changes are recorded in the audit log.
 
-### 4.12 Accounts and audit log (administrators)
+### 4.12 Interface style
+
+Two interface styles: **Dark** (default) and **Light glass** (a bright frosted-glass look with an engineering grid, gradient accents and monospaced figures). Only the appearance differs; features and layout are the same.
+
+- Everyone chooses their own under "My account → Interface style", or with the sun / moon button at the bottom of the sidebar. The choice is saved on the account and follows you to any device.
+- Platform default: administrators set it under "Branding → Default interface style"; it applies to the sign-in page and to accounts that have not chosen.
+- The web terminal stays dark in both styles.
+
+### 4.13 Accounts and audit log (administrators)
 
 - Accounts: add, role, enable / disable, reset password, reset MFA, delete.
 - Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked.

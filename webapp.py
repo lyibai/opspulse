@@ -155,7 +155,7 @@ def read_token(token):
         if now - ses["last_seen"] >= 60:
             conn.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now, sid))
             conn.commit()
-        row = conn.execute("SELECT username, role, enabled, session_ver, totp_enabled, lang, "
+        row = conn.execute("SELECT username, role, enabled, session_ver, totp_enabled, lang, ui_theme, "
                            "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
                            "FROM users WHERE username=?", (username,)).fetchone()
         policy = mfa.load_policy(conn)["mfa"] if row else ""
@@ -591,7 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"auth": bool(u), "version": mdb.VERSION, "terminal": term, "ai": ai_on, "branding": brand, "license": lic,
                                    "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
                                             "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
-                                            "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "scope": sc} if u else None})
+                                            "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "theme": u.get("ui_theme") or "",
+                                            "scope": sc} if u else None})
         if path == "/api/logout":
             return self.logout()
 
@@ -906,6 +907,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.change_own_password()
         if path == "/api/terminal/ticket":
             return self.terminal_ticket()
+        if path == "/api/me/theme":                         # per-user interface style ("" = platform default)
+            u = self.require()
+            theme = str(self.body().get("theme", ""))
+            if theme not in branding.THEMES and theme != "":
+                raise HttpError(400, "界面风格无效")
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE users SET ui_theme=? WHERE username=?", (theme, u["username"]))
+                conn.commit()
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True, "theme": theme})
         if path == "/api/me/lang":
             u = self.require()
             lang = str(self.body().get("lang", ""))

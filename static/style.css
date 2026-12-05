@@ -783,3 +783,21 @@ label.chk input{margin-right:6px;vertical-align:middle}
 .agent-batch .chk{padding:6px 0;border-bottom:1px solid var(--border)}
 .agent-batch .chk:last-child{border-bottom:0}
 .agent-batch .dim{display:block;margin-left:22px;font-size:12px}
+
+/* v2.16.5 界面风格选择 */
+.side-foot{gap:6px;padding:12px 10px 12px 12px}
+.side-foot .who{min-width:52px}
+.side-foot .btn.sm{padding:4px 6px}
+.side-foot .theme-btn{width:26px;padding:4px 0;color:var(--muted)}
+.side-foot .theme-btn:hover{color:var(--accent)}
+.theme-btn svg{display:block;margin:auto}
+.theme-pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.theme-opt{display:flex;flex-direction:column;gap:8px;border:1px solid var(--border2);border-radius:10px;padding:10px;cursor:pointer;background:var(--bg2);position:relative}
+.theme-opt:hover{border-color:var(--accent)}
+.theme-opt:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 2px rgba(76,157,255,.25)}
+.theme-opt input{position:absolute;top:10px;right:10px;accent-color:var(--accent)}
+.theme-opt b{display:block;font-size:13px}
+.theme-opt small{display:block;color:var(--muted);font-size:11.5px;line-height:1.5}
+.theme-sw{display:block;height:54px;border-radius:7px;border:1px solid var(--border)}
+.theme-sw-dark{background:linear-gradient(90deg,#0f151d 0 26%,transparent 26%),linear-gradient(180deg,#0b0f14 0 30%,#141a22 30% 62%,#0b0f14 62%)}
+.theme-sw-light{background:linear-gradient(90deg,rgba(255,255,255,.85) 0 26%,transparent 26%),radial-gradient(120px 60px at 80% 0,rgba(172,148,255,.35),transparent 70%),linear-gradient(180deg,#eef4fc 0 30%,#fff 30% 62%,#f1f8f6 62%)}

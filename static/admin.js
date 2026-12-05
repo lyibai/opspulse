@@ -693,6 +693,9 @@ async function brandingSection(){
       ${BRAND_FIELDS.map(f=>`<div class="field"><label>${f[1]}</label><div class="row2">
           <div>${field(f[0], d[f[0]] || "（不显示）", f[3])}<span class="dim">${f[2]}</span></div>
           <div>${field(f[0] + '_en', 'English (optional)', f[3])}</div></div></div>`).join('')}
+      <div class="field"><label for="br_theme">默认界面风格</label>
+        <select class="input" id="br_theme" style="max-width:240px">${Object.keys(M.THEMES).map(k=>`<option value="${k}" ${b.theme_default === k ? 'selected' : ''}>${M.THEMES[k]}</option>`).join('')}</select>
+        <span class="dim">没有自己选择风格的账号和登录页使用这个风格；每个人可以在“个人设置”里改成自己喜欢的</span></div>
       <div class="field"><label for="br_notify_tag">通知标签</label>
         <input class="input" id="br_notify_tag" maxlength="${L.notify_tag}" value="${esc(b.notify_tag)}" placeholder="${esc(d.notify_tag)}" data-i18n-skip style="max-width:240px">
         <span class="dim">告警、周报、测试通知等标题开头【】里的文字</span></div>
@@ -732,11 +735,12 @@ async function brandingSection(){
     };
     rd.readAsDataURL(f);
   });
-  const done = res => { M.applyBranding(Object.assign({}, res.branding, {defaults: d})); M.toast('已保存'); brandingSection(); };
+  const done = res => { M.applyBranding(Object.assign({}, res.branding, {defaults: d})); M.applyTheme(M.ME.theme || res.branding.theme_default); M.toast('已保存'); brandingSection(); };
   host.querySelector('#brSave').addEventListener('click', async e=>{
     const body = {}; err.textContent = '';
     Object.keys(L).forEach(k=>{ const x = host.querySelector('#br_' + k); if(x) body[k] = x.value; });
     if(logo !== null) body.logo = logo;
+    body.theme_default = host.querySelector('#br_theme').value;
     body.login_neutral = host.querySelector('#br_neutral').checked;
     const btn = e.currentTarget; btn.disabled = true;
     try{ done(await M.api('/api/admin/branding', body)); }
@@ -1266,6 +1270,14 @@ M.views.account = {
       <div class="panel panel-pad" style="margin-bottom:18px"><dl class="kv" style="margin:0">
         <dt>用户名</dt><dd>${esc(M.ME.username)}</dd><dt>角色</dt><dd>${M.ME.role==='admin' ? '管理员' : '只读'}</dd>
         <dt>会话有效期</dt><dd>登录后 12 小时</dd></dl></div>
+      <div class="section-head"><h2>界面风格</h2></div>
+      <div class="panel panel-pad" id="themePanel" style="margin-bottom:18px">
+        <div class="theme-pick">
+          ${[['', '跟随平台默认', '当前默认：' + M.THEMES[M.themeDefault()]], ['dark', '深色', '深色背景，适合长时间值守和暗光环境'], ['light', '浅色玻璃', '明亮通透的浅色磨砂玻璃风格']].map(o=>`
+          <label class="theme-opt"><input type="radio" name="uiTheme" value="${o[0]}" ${(M.ME.theme || '') === o[0] ? 'checked' : ''}>
+            <span class="theme-sw theme-sw-${o[0] || M.themeDefault()}"></span><span><b>${o[1]}</b><small>${o[2]}</small></span></label>`).join('')}
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:10px">只影响你自己的账号，在任何设备上登录都会保持；侧边栏底部的按钮也可以快速切换。</p></div>
       <div class="section-head"><h2>二次验证与通行密钥</h2></div>
       <div class="panel panel-pad" id="mfaPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
       <div class="section-head"><h2>登录设备</h2></div>
@@ -1281,6 +1293,7 @@ M.views.account = {
       </form></div>`;
     renderMfa(el.querySelector('#mfaPanel'));
     renderSessions(el.querySelector('#sesPanel'));
+    el.querySelectorAll('input[name=uiTheme]').forEach(r=>r.addEventListener('change', async ()=>{ await M.setMyTheme(r.value); M.toast('界面风格已更新'); }));
     el.querySelector('#pwForm').addEventListener('submit', async e=>{
       e.preventDefault();
       const q = sel => el.querySelector(sel), err = q('#a_err'), btn = e.submitter || q('button[type=submit]');

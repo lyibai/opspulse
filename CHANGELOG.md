@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 — 05/12/2026
+
+- Interface styles: Dark (default) and Light glass, with an engineering grid, gradient accents, monospaced figures and status glows.
+- Each user picks a style under "My account" or with the sidebar button; the choice is saved on the account. Administrators set the platform default under "Branding".
+- Database: new column `users.ui_theme`, migrated automatically.
+
 ## 1.1.0 — 05/12/2026
 
 - Branding (white label): platform name, sidebar subtitle, sign-in page title / subtitle / notice, notification tag and logo, each with an optional English version.

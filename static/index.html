@@ -8,6 +8,8 @@
 <title>OpsPulse</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/theme-light.css">
+<script src="/static/theme-boot.js"></script>
 <script src="/static/lang-en.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/app-desc.js" defer></script>
@@ -169,6 +171,7 @@
     <div class="side-foot">
       <div class="avatar" id="meAvatar">?</div>
       <div class="who"><b id="meName">-</b><span id="meRole">-</span></div>
+      <button class="btn sm ghost theme-btn" type="button" id="themeBtn" title="切换界面风格" aria-label="切换界面风格"></button>
       <button class="btn sm ghost lang-btn-side" type="button" data-lang-toggle data-i18n-skip title="Language / 语言"></button>
       <button class="btn sm ghost" type="button" id="logoutBtn" title="退出登录">退出</button>
     </div>

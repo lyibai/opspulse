@@ -25,6 +25,7 @@ DEFAULTS = {                       # what the console shows when a field is blan
     "login_note": "",
     "notify_tag": "OpsPulse",
 }
+THEMES = ("dark", "light")          # 界面风格：深色（默认）/ 浅色玻璃
 TEXT_LIMITS = {"name": 40, "name_en": 40, "tagline": 60, "tagline_en": 60, "login_title": 40, "login_title_en": 40,
                "login_sub": 80, "login_sub_en": 80,
                "login_note": 300, "login_note_en": 300, "notify_tag": 20}
@@ -44,11 +45,12 @@ def load(conn):
     out = {k: str(b.get(k) or "") for k in TEXT_LIMITS}
     out["logo"] = b.get("logo") or ""
     out["login_neutral"] = bool(b.get("login_neutral"))
+    out["theme_default"] = b.get("theme_default") if b.get("theme_default") in THEMES else "dark"
     out["updated"] = int(b.get("updated") or 0)
     return out
 
 
-PUBLIC = ("login_title", "login_title_en", "login_sub", "login_sub_en", "login_note", "login_note_en", "logo", "login_neutral")
+PUBLIC = ("login_title", "login_title_en", "login_sub", "login_sub_en", "login_note", "login_note_en", "logo", "login_neutral", "theme_default")
 
 
 def public(conn):
@@ -105,6 +107,7 @@ def save(conn, data, now):
         new = {k: "" for k in TEXT_LIMITS}
         new["logo"] = ""
         new["login_neutral"] = False
+        new["theme_default"] = "dark"
     else:
         new = {k: (_text(k, data[k]) if k in data else old[k]) for k in TEXT_LIMITS}
         if "logo" not in data or data["logo"] is None:
@@ -114,7 +117,11 @@ def save(conn, data, now):
         else:
             new["logo"] = check_logo(data["logo"])
         new["login_neutral"] = bool(data["login_neutral"]) if "login_neutral" in data else old["login_neutral"]
-    changed = [k for k in list(TEXT_LIMITS) + ["logo", "login_neutral"] if new[k] != old[k]]
+        td = data.get("theme_default", old["theme_default"])
+        if td not in THEMES:
+            raise mdb.ValidationError("界面风格无效")
+        new["theme_default"] = td
+    changed = [k for k in list(TEXT_LIMITS) + ["logo", "login_neutral", "theme_default"] if new[k] != old[k]]
     new["updated"] = now
     mdb.set_meta(conn, KEY, json.dumps(new, ensure_ascii=False))
     conn.commit()
