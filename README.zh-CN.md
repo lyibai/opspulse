@@ -31,6 +31,8 @@ git clone https://github.com/lyibai/opspulse.git && cd opspulse
 sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.com
 ```
 
+以后升级：`sudo bash deploy/install.sh --upgrade`（保留数据、自动备份旧代码并打印回退命令）；同一台服务器再装一套独立平台：加 `--instance <名称>`。
+
 安装脚本自动识别系统（RHEL 系、Debian / Ubuntu）、宝塔或系统 Nginx、firewalld / ufw、SELinux，签发 Let's Encrypt 证书，创建 systemd 服务，并把第一个管理员的密码写入 `/etc/opspulse/initial-admin.txt`（屏幕不显示）。加 `--dry-run` 可先预览。
 
 打开 `https://monitor.example.com`，登录、绑定二次验证，然后添加第一台服务器。
@@ -49,12 +51,28 @@ sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.c
 
 | | 中文 | English |
 |---|---|---|
-| 部署、升级、备份 | [docs/zh/installation.md](docs/zh/installation.md) | [docs/en/installation.md](docs/en/installation.md) |
+| 部署、升级、回退、备份、重设密码 | [docs/zh/installation.md](docs/zh/installation.md) | [docs/en/installation.md](docs/en/installation.md) |
 | 使用说明 | [docs/zh/user-guide.md](docs/zh/user-guide.md) | [docs/en/user-guide.md](docs/en/user-guide.md) |
 | AI 接入（MCP / REST / Skill） | [docs/zh/ai-integration.md](docs/zh/ai-integration.md) | [docs/en/ai-integration.md](docs/en/ai-integration.md) |
 | 许可证 | [docs/zh/licensing.md](docs/zh/licensing.md) | [docs/en/licensing.md](docs/en/licensing.md) |
+| 架构与代码说明 | [docs/zh/architecture.md](docs/zh/architecture.md) | [docs/en/architecture.md](docs/en/architecture.md) |
+| 更新日志 | [CHANGELOG.md](CHANGELOG.md) | |
 | 安全策略 | [SECURITY.md](SECURITY.md) | |
 | 测试 | [tests/README.md](tests/README.md) | |
+
+## 目录结构
+
+```
+webapp.py, collector.py     Web 服务与采集器（两个 systemd 服务）
+*.py                        各模块：数据库、告警、安全、AI、AI 接入、许可证、品牌……（见 docs/zh/architecture.md）
+static/                     前端（原生 JavaScript，内置 xterm.js 是唯一的第三方库）
+i18n/en.tsv                 英文词典 → tools/build_i18n.py → static/lang-en.js
+deploy/install.sh           安装 / 升级 / 卸载 / 多实例
+integrations/opspulse-skill 给 AI 助手的 Skill 包
+tools/                      维护工具：重设密码、清除二次验证、配置同步、许可证签发、生成词典
+tests/                      沙盒测试
+docs/                       文档（zh、en）
+```
 
 ## 运行要求
 

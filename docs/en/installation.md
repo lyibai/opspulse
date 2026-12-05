@@ -63,7 +63,7 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
 1. **Sign in**: `cat /etc/opspulse/initial-admin.txt`, open `https://<domain>`, and enrol an authenticator app at first sign-in (save the recovery codes). Then store the password in a password manager and delete the file.
 2. **Import a licence (optional)**: the Free edition monitors 5 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "Settings → Licence"; no restart is needed. See [licensing.md](licensing.md).
 3. **Add servers**: "Servers → Add". Enter the target account's password once and the monitoring key is deployed automatically; or add `/root/.ssh/opspulse_ed25519.pub` to the target's `authorized_keys` yourself.
-4. **Notifications**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications".
+4. **Notifications and branding**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications"; "Branding" on the same page applies your own name and logo. If the console is reachable from the internet, tick "Neutral sign-in page".
 5. **(Optional) security tools**:
    - **Lynis** (deep audit): download the official release and extract it to `<install folder>/sectools/lynis/`; under "Security → Tools & settings → Automatic schedule" set the deep audit to weekly.
    - **Trivy** (vulnerability scan): the vulnerability database is about 2 GB, so **do not run it on a server with less than 2 GB RAM**. Put it on a larger Linux server (scan node) at `/opt/opspulse-sectools/trivy`, run
@@ -82,7 +82,27 @@ sudo bash deploy/install.sh --uninstall --domain <domain>          # remove serv
 sudo bash deploy/install.sh --uninstall --purge --domain <domain>  # also delete program and data (cannot be undone)
 ```
 
-An upgrade prints a one-line rollback command (restore the backup and restart the services). `--upgrade` does not touch systemd units, Nginx or certificates unless `--rewrite-units` / `--reconfigure-web` is given.
+An upgrade prints a one-line rollback command (restore the backup and restart the services) — keep it. `--upgrade` does not touch systemd units, Nginx or certificates unless `--rewrite-units` / `--reconfigure-web` is given. The database is migrated automatically; 1.0 → 1.1 needs no extra steps.
+
+#### Upgrading from a release archive (no git on the server)
+
+```bash
+# On a machine with the repository: export a version (keep LF line endings)
+git -c core.autocrlf=false archive --format=tar.gz -o opspulse-<version>.tar.gz <tag or commit>
+# Upload, check the MD5, extract to a new empty folder, preview, then upgrade
+mkdir -p /root/opspulse-src && tar -xzf /tmp/opspulse-<version>.tar.gz -C /root/opspulse-src
+sudo bash /root/opspulse-src/deploy/install.sh --upgrade --dry-run   # expect only "back up / copy code / restart both services"
+sudo bash /root/opspulse-src/deploy/install.sh --upgrade
+curl -s https://<domain>/api/version
+```
+
+#### Rollback
+
+```bash
+tar -xzf <install folder>/backups/code-<time>.tar.gz -C <install folder> && systemctl restart opspulse-webapp opspulse-collector
+```
+
+Older versions ignore tables and columns added by newer ones, so restoring the code is enough; data is kept.
 
 ### A second copy on the same server (`--instance`)
 
@@ -132,7 +152,11 @@ After importing:
 | Certificate not issued | Check the A record and that port 80 is open; `tail -50 /var/log/opspulse-install.log`; then `--renew-cert` |
 | 502 when opening the site | `systemctl status opspulse-webapp`, `journalctl -u opspulse-webapp -n 50` |
 | Web terminal does not connect | The Nginx site needs Upgrade forwarding for `/api/terminal/ws` and `Host $host` (already in the generated configuration; copy it if you configure Nginx yourself) |
-| MFA lost | On the server: `cd <install folder> && python3 tools/mfa_reset.py <account>` |
+| Forgotten password / MFA lost | See section 10 |
+| Page still looks old after an upgrade | Press Ctrl+F5 to force a refresh |
+| "Too many attempts" at sign-in | 5 failures within 15 minutes for one account or IP lock it for 15 minutes; wait |
+| Service logs | `journalctl -u opspulse-webapp -n 100`, `journalctl -u opspulse-collector -n 100` |
+| Health check | `systemctl is-active opspulse-webapp opspulse-collector`, `curl -s https://<domain>/api/version` |
 | Install log | `/var/log/opspulse-install.log` |
 | Own web server | `--web none`, then reverse-proxy the domain to `http://127.0.0.1:8899` (use the generated Nginx configuration as a reference) |
 
@@ -212,3 +236,17 @@ What the script does, for environments where it cannot run:
 ## 9. Uninstall and data
 
 `--uninstall` removes the services and the Nginx site but keeps the install folder and `/etc/opspulse/`; only `--purge` deletes program and data (cannot be undone). Remove the monitoring public key from `authorized_keys` on monitored servers yourself.
+
+## 10. Forgotten password or lost MFA
+
+On the server, go to the install folder, load the environment and run (for a second copy use `/etc/opspulse-<name>`):
+
+```bash
+cd <install folder> && set -a && . /etc/opspulse/monitor.env && set +a
+python3 tools/mfa_reset.py --status                 # roles and MFA state of every account (read-only)
+python3 tools/password_reset.py <account>           # type a new password (hidden, not kept in shell history)
+python3 tools/password_reset.py <account> --temp    # generate a random temporary password, shown once; change it after signing in
+python3 tools/mfa_reset.py <account>                 # phone and recovery codes both lost: clear the account's MFA
+```
+
+If another administrator exists, reset it under "Accounts" in the console instead. A password reset signs out the account's other sessions; both tools write to the audit log.

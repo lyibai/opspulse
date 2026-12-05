@@ -6,6 +6,8 @@
 - Redesigned sign-in page: two-panel layout with product overview; responsive on mobile.
 - Neutral sign-in page option for consoles reachable from the internet: no product name or feature list, generic security mark.
 - The platform name is only sent after sign-in; the public branding endpoint returns sign-in page fields only.
+- `tools/password_reset.py`: reset a forgotten password on the server (interactive or one-time temporary password).
+- Documentation: architecture and code guide (EN / 中文); upgrade from a release archive, rollback and password reset in the installation guide.
 
 ## 1.0.0 — 04/12/2026
 

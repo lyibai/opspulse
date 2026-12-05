@@ -61,13 +61,13 @@ sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.c
 1. **登录**：`cat /etc/opspulse/initial-admin.txt` 查看初始密码，浏览器打开 `https://<域名>`，首次登录按提示绑定验证器 App（Microsoft Authenticator 等）并保存恢复码。之后把密码存入密码管理器，删除该文件。
 2. **导入许可证（可选）**：免费版可监控 5 台服务器 / 设备，全部功能可用；购买专业版 / 企业版后，在“设置 → 许可证”粘贴许可证文本即可生效，无需重启。详见 [licensing.md](licensing.md)。
 3. **添加服务器**：控制台“服务器管理” → 添加，输入目标服务器的密码即可自动部署监控公钥；或手动把 `/root/.ssh/opspulse_ed25519.pub` 加到目标服务器 `authorized_keys`。
-4. **告警通知**：“告警与通知”里配置企业微信 / 钉钉 / 飞书 / Webhook / 邮件。
+4. **告警通知与品牌**：“告警与通知”里配置企业微信 / 钉钉 / 飞书 / Webhook / 邮件；同一页的“品牌与外观”可换成你自己的名称和 Logo。控制台对外网开放时，建议勾选“中性登录页”。
 5. **（可选）安全检查工具**：
    - **Lynis**（深度审计）：下载官方发布包，解压到 `<安装目录>/sectools/lynis/`；在“安全检查 → 工具与设置 → 自动检查计划”把深度审计设为每周一次。
    - **Trivy**（漏洞扫描）：漏洞库约 2 GB，**内存 2 GB 以下的服务器不要放在本机**。放到一台内存更大的 Linux 服务器（扫描节点）的 `/opt/opspulse-sectools/trivy`，在该服务器上执行
      `/opt/opspulse-sectools/trivy image --download-db-only --cache-dir /opt/opspulse-sectools/trivy-cache`，
      然后在“工具与设置”里把“漏洞扫描节点”选为这台服务器。扫描时被检查的服务器只提供软件包清单，不安装任何东西。
-6. **备份**：需要备份的只有安装目录下的 `monitor.db`、`secret.key` 和 `/etc/opspulse/`。
+6. **备份**：见第 8 节。
 
 ## 4. 升级、证书、卸载
 
@@ -80,7 +80,27 @@ sudo bash deploy/install.sh --uninstall --domain <域名>          # 删除服�
 sudo bash deploy/install.sh --uninstall --purge --domain <域名>  # 连同程序与数据一起删除（不可恢复）
 ```
 
-升级完成时会打印一行回退命令（解压备份并重启服务）。
+升级完成时会打印一行回退命令（解压备份并重启服务），请原样记下。升级会自动迁移数据库，不需要手动改库；1.0 → 1.1 无需任何额外操作。
+
+#### 服务器上没有 git 时：用代码包升级
+
+```bash
+# 在有仓库的电脑上导出指定版本（换行符保持 LF）
+git -c core.autocrlf=false archive --format=tar.gz -o opspulse-<版本>.tar.gz <标签或提交>
+# 上传到服务器，核对 MD5 后解压到新的空目录，先预览再升级
+mkdir -p /root/opspulse-src && tar -xzf /tmp/opspulse-<版本>.tar.gz -C /root/opspulse-src
+sudo bash /root/opspulse-src/deploy/install.sh --upgrade --dry-run   # 只应有“备份 / 复制代码 / 重启两个服务”
+sudo bash /root/opspulse-src/deploy/install.sh --upgrade
+curl -s https://<域名>/api/version
+```
+
+#### 回退
+
+```bash
+tar -xzf <安装目录>/backups/code-<时间>.tar.gz -C <安装目录> && systemctl restart opspulse-webapp opspulse-collector
+```
+
+新版本增加的表和字段旧版本会忽略，回退代码即可，数据保留。
 
 ### 同一台服务器再装一套（`--instance`）
 
@@ -132,7 +152,11 @@ python3 tools/config_sync.py pull --url https://源平台域名 --token-file /et
 | 证书签发失败 | 确认域名 A 记录指向本机、云安全组放行 80；`tail -50 /var/log/opspulse-install.log`；修好后 `--renew-cert` |
 | 打开网站 502 | `systemctl status opspulse-webapp`、`journalctl -u opspulse-webapp -n 50` |
 | 网页终端连接失败 | Nginx 站点需要 `/api/terminal/ws` 的 Upgrade 转发和 `Host $host`（脚本生成的配置已包含；自行配置时照抄） |
-| 忘记二次验证 | 服务器上 `cd <安装目录> && python3 tools/mfa_reset.py <账号>` |
+| 忘记密码 / 二次验证 | 见第 10 节 |
+| 升级后页面还是旧样式 | 浏览器按 Ctrl+F5 强制刷新 |
+| 登录提示“尝试次数过多” | 同一账号或 IP 15 分钟内失败 5 次被锁，等 15 分钟 |
+| 运行日志 | `journalctl -u opspulse-webapp -n 100`、`journalctl -u opspulse-collector -n 100` |
+| 健康检查 | `systemctl is-active opspulse-webapp opspulse-collector`、`curl -s https://<域名>/api/version` |
 | 安装日志 | `/var/log/opspulse-install.log` |
 | 只想要服务、自己配 Web | `--web none`，然后把域名反向代理到 `http://127.0.0.1:8899`（参考脚本生成的 Nginx 配置） |
 
@@ -212,3 +236,17 @@ Cisco:   ip access-list standard SNMP-RO / permit <平台IP> / deny any
 ## 9. 卸载与数据
 
 `--uninstall` 只删除服务和 Nginx 站点，保留安装目录和 `/etc/opspulse/`；`--purge` 才会删除程序与数据（不可恢复）。被监控服务器上的 `authorized_keys` 里的监控公钥需要自行删除。
+
+## 10. 忘记密码 / 二次验证
+
+在服务器上进入安装目录，加载环境变量后执行（第二套把 `/etc/opspulse` 换成 `/etc/opspulse-<名称>`）：
+
+```bash
+cd <安装目录> && set -a && . /etc/opspulse/monitor.env && set +a
+python3 tools/mfa_reset.py --status                 # 所有账号的角色和二次验证状态（只读）
+python3 tools/password_reset.py <账号>              # 交互输入新密码（不显示、不留在命令历史）
+python3 tools/password_reset.py <账号> --temp       # 生成随机临时密码并只显示一次；登录后立即在“个人设置”中修改
+python3 tools/mfa_reset.py <账号>                    # 手机和恢复码都丢失时，清除该账号的二次验证
+```
+
+还有其他管理员时，优先在控制台“账号管理”里重置。重设密码会让该账号的其他会话下线；两个工具的操作都写入操作日志。

@@ -31,6 +31,8 @@ git clone https://github.com/lyibai/opspulse.git && cd opspulse
 sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.com
 ```
 
+Upgrade later with `sudo bash deploy/install.sh --upgrade` (data kept, old code backed up, rollback command printed); a second independent copy on the same server: `--instance <name>`.
+
 The installer detects the OS (RHEL family, Debian / Ubuntu), BT panel or distribution Nginx, firewalld / ufw and SELinux, issues a Let's Encrypt certificate, creates the systemd services and generates the first administrator password into `/etc/opspulse/initial-admin.txt` (never printed). Add `--dry-run` to preview.
 
 Open `https://monitor.example.com`, sign in, enrol MFA and add your first server.
@@ -49,10 +51,12 @@ Websites are unlimited in every edition. A licence is a signed text file importe
 
 | | English | 中文 |
 |---|---|---|
-| Installation, upgrade, backup | [docs/en/installation.md](docs/en/installation.md) | [docs/zh/installation.md](docs/zh/installation.md) |
+| Installation, upgrade, rollback, backup, password reset | [docs/en/installation.md](docs/en/installation.md) | [docs/zh/installation.md](docs/zh/installation.md) |
 | User guide | [docs/en/user-guide.md](docs/en/user-guide.md) | [docs/zh/user-guide.md](docs/zh/user-guide.md) |
 | AI integration (MCP / REST / skill) | [docs/en/ai-integration.md](docs/en/ai-integration.md) | [docs/zh/ai-integration.md](docs/zh/ai-integration.md) |
 | Licensing | [docs/en/licensing.md](docs/en/licensing.md) | [docs/zh/licensing.md](docs/zh/licensing.md) |
+| Architecture and code guide | [docs/en/architecture.md](docs/en/architecture.md) | [docs/zh/architecture.md](docs/zh/architecture.md) |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) | |
 | Security policy | [SECURITY.md](SECURITY.md) | |
 | Tests | [tests/README.md](tests/README.md) | |
 
@@ -65,7 +69,7 @@ static/                     front end (plain JavaScript; xterm.js is the only bu
 i18n/en.tsv                 English translations → tools/build_i18n.py → static/lang-en.js
 deploy/install.sh           installer / upgrader / uninstaller
 integrations/opspulse-skill skill package for AI assistants
-tools/                      maintenance tools: MFA reset, config sync, licence tool, i18n build
+tools/                      maintenance tools: password reset, MFA reset, config sync, licence tool, i18n build
 tests/                      sandbox test suites
 docs/                       documentation (en, zh)
 ```
