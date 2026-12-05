@@ -218,13 +218,13 @@ async function copyCodes(codes, btn){
 function showLogin(msg){
   stopRefresh(); closeAllLayers(); hideTip();
   LG.token = ''; LG.done = null; LG.methods = null; setRecoveryMode(false); loginStep('pw');
-  $('shell').hidden = true; $('login').hidden = false;
+  $('shell').hidden = true; $('login').hidden = false; document.title = brandLoginTitle();
   $('loginErr').textContent = msg || ''; $('p').value = '';
   setTimeout(()=>($('u').value ? $('p') : $('u')).focus(), 0);
 }
 async function finishLogin(res){
   const ses = await api('/api/session').catch(()=>null);
-  enterApp((ses && ses.user) || res.user, ses && ses.version, ses && ses.terminal, ses && ses.ai, ses && ses.license);
+  enterApp((ses && ses.user) || res.user, ses && ses.version, ses && ses.terminal, ses && ses.ai, ses && ses.license, ses && ses.branding);
   if(res.recovery_left != null) toast(`已使用恢复码登录，还剩 ${res.recovery_left} 个。请在“个人设置”中重新生成恢复码`, res.recovery_left < 3 ? 'err' : '');
 }
 async function doLogin(e){
@@ -281,10 +281,67 @@ function handleError(e){
   renderStatus();
   return false;
 }
-function enterApp(user, version, term, aiOn, lic){
+/* 品牌与外观（OpsPulse 1.1）：管理员可自定义名称、副标题、登录页文字、通知标签和 Logo（白标）。
+   平台名称只在登录后由 /api/session 下发；“中性登录页”打开时，登录页不显示产品名称和功能介绍。
+   留空的项用默认文字；自定义的文字原样显示，英文界面优先用“英文”栏。 */
+const BRAND = {b: {}, version: '', lic: '', page: ''};
+const BRAND_PUBLIC = ['login_title','login_title_en','login_sub','login_sub_en','login_note','login_note_en','logo','login_neutral'];
+const NEUTRAL = {login_title: '安全登录', login_sub: '仅限授权用户访问'};
+function brandText(k){
+  const b = BRAND.b || {}, en = window.I18N && window.I18N.lang === 'en';
+  return (en && b[k + '_en']) || b[k] || '';
+}
+function brandDef(k){
+  if(BRAND.b.login_neutral && NEUTRAL[k]) return NEUTRAL[k];
+  return ((BRAND.b || {}).defaults || {})[k] || '';
+}
+function brandName(){ return brandText('name') || brandDef('name') || 'OpsPulse'; }
+function brandLoginTitle(){ return brandText('login_title') || brandDef('login_title') || 'OpsPulse'; }
+function setBrandText(el, text, fallback, translate){
+  if(!el) return;
+  if(text || !translate){ el.setAttribute('data-i18n-skip', ''); el.textContent = text || fallback || ''; }
+  else { el.removeAttribute('data-i18n-skip'); if(el.textContent !== fallback) el.textContent = fallback || ''; }
+}
+function brandTagline(){
+  const el = document.querySelector('.brand span'); if(!el) return;
+  const t = brandText('tagline'), v = BRAND.version ? 'v' + BRAND.version : '';
+  el.setAttribute('data-i18n-skip', '');
+  el.textContent = [t, v, BRAND.lic].filter(Boolean).join(' · ');
+}
+function applyBranding(b){
+  if(b && typeof b === 'object'){
+    const defs = Object.assign({}, BRAND.b.defaults || {}, b.defaults || {});
+    BRAND.b = Object.assign({}, BRAND.b, b, {defaults: defs});
+    try{ const c = {defaults: {login_title: defs.login_title, login_sub: defs.login_sub}};
+      BRAND_PUBLIC.forEach(k=>{ c[k] = BRAND.b[k] || ''; }); localStorage.setItem('brand', JSON.stringify(c)); }catch(e){}
+  }
+  const neutral = !!BRAND.b.login_neutral;
+  // 产品名称不翻译；中性默认文字和副标题随界面语言翻译
+  const titleFallback = brandDef('login_title') || 'OpsPulse';
+  setBrandText($('loginTitle'), brandText('login_title'), titleFallback, neutral);
+  setBrandText($('loginTitleM'), brandText('login_title'), titleFallback, neutral);
+  setBrandText($('loginSub'), brandText('login_sub'), brandDef('login_sub'), true);
+  const note = $('loginNote'); if(note){ const t = brandText('login_note'); note.textContent = t; note.hidden = !t; }
+  if($('heroProduct')){ $('heroProduct').hidden = neutral; $('heroNeutral').hidden = !neutral;
+    const f = $('heroFoot'), ft = neutral ? '未经授权的访问将被记录并追究责任' : '自托管部署 · 数据只保存在你自己的服务器上';
+    if(f.dataset.src !== ft){ f.dataset.src = ft; f.textContent = ft; } }
+  setBrandText($('brandName'), brandText('name'), brandDef('name') || 'OpsPulse', false);
+  brandTagline();
+  const logo = BRAND.b.logo || '';
+  document.querySelectorAll('img.logo').forEach(i=>{
+    const def = (neutral && $('login').contains(i)) ? '/static/mark.svg' : (i.dataset.def || '/static/favicon.svg');
+    const src = logo || def; if(i.getAttribute('src') !== src) i.src = src; });
+  const ic = document.querySelector('link[rel="icon"]');
+  if(ic){ ic.type = logo ? logo.slice(5, logo.indexOf(';')) : 'image/svg+xml'; ic.href = logo || (neutral ? '/static/mark.svg' : '/static/favicon.svg'); }
+  document.title = $('shell').hidden ? brandLoginTitle() : (BRAND.page ? BRAND.page + ' · ' : '') + brandName();
+}
+try{ const c = JSON.parse(localStorage.getItem('brand') || 'null'); if(c) BRAND.b = c; }catch(e){}
+
+function enterApp(user, version, term, aiOn, lic, brand){
+  if(brand) applyBranding(brand);
   const L = window.I18N;
   if(L && user.lang && user.lang !== L.lang){ L.set(user.lang, false); return; }   // 账号上保存的语言优先（换了浏览器）
-  if(version){ const v = document.querySelector('.brand span'); if(v) v.textContent = 'v' + version + (lic ? ' · ' + lic.label : ''); }
+  if(version){ BRAND.version = version; BRAND.lic = lic ? lic.label : ''; brandTagline(); }
   if(lic && lic.warn) setTimeout(()=>toast(lic.warn, 'err'), 800);
   ME.username = user.username; ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
   setAi(aiOn);
@@ -322,7 +379,8 @@ function route(){
   document.querySelectorAll('#tabbar a[data-tab]').forEach(a=>a.classList.toggle('active', a.dataset.tab === r));
   $('tabMore').classList.toggle('active', !['overview','history','ai','terminal'].includes(r));
   $('pageTitle').textContent = ROUTES[r].title;
-  document.title = ROUTES[r].title + ' · OpsPulse';
+  BRAND.page = ROUTES[r].title;
+  document.title = ROUTES[r].title + ' · ' + brandName();
   document.body.classList.remove('nav-open');
   if(r !== 'overview' && views[r]) views[r].enter($('view-'+r), new URLSearchParams(qs || ''));
   window.scrollTo(0, 0);
@@ -1514,7 +1572,8 @@ window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, to
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes,
               passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
-              handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH};
+              handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH,
+              applyBranding, brand:()=>BRAND.b};
 buildSegs();
 initOverviewControls();
 $('loginForm').addEventListener('submit', doLogin);
@@ -1631,7 +1690,9 @@ document.addEventListener('keydown', e=>{
 });
 $('navMask').addEventListener('click', ()=>document.body.classList.remove('nav-open'));
 document.addEventListener('DOMContentLoaded', async ()=>{
-  try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license); return; } }catch(e){}
+  applyBranding();                                         // 先用上次缓存的品牌，避免闪烁
+  api('/api/branding').then(applyBranding).catch(()=>{});
+  try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
   showLogin('');
 });
 })();

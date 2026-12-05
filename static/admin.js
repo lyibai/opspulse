@@ -408,7 +408,7 @@ M.views.settings = {
     if(!r) return;
     T.cfg = r;
     render();
-    storageSection(); licenseSection();
+    storageSection(); brandingSection(); licenseSection();
   }
 };
 function render(){
@@ -570,7 +570,7 @@ async function save(btn){
   try{
     await M.api('/api/admin/settings', collectSettings());
     M.toast('设置已保存');
-    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); licenseSection(); M.refresh();
+    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); brandingSection(); licenseSection(); M.refresh();
     const ses = await M.api('/api/session').catch(()=>null);
     if(ses) M.setTerm(ses.terminal || '');
   }catch(e){ if(!authFail(e)) err.textContent = e.message; }
@@ -669,6 +669,86 @@ const STO_FIELDS = [['snapshot_days','监控数据保留','天','趋势图可查
   ['ai_days','AI 对话保留','天','进行中的对话不会被删除'],
   ['term_days','终端录像保留','天',''], ['term_mb','终端录像总量上限','MB','超过时从最早的录像开始删除'],
   ['min_free_pct','磁盘剩余空间下限','%','低于此值（或少于 1 GB）时自动收紧保留期限']];
+/* 品牌与外观（白标） */
+const BRAND_FIELDS = [['name', '平台名称', '登录后侧边栏和浏览器标签上的名称（登录页不显示）'],
+  ['tagline', '侧边栏副标题', '名称下方的小字，后面自动加版本号'],
+  ['login_title', '登录页标题', '登录页的大标题和浏览器标签名'],
+  ['login_sub', '登录页副标题', '登录页标题下方的一行字'],
+  ['login_note', '登录页提示', '可选，显示在登录框上方，例如维护通知', true]];
+async function brandingSection(){
+  let host = T.el.querySelector('#brandSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'brandSec'; T.el.appendChild(host); }
+  const r = await guard(()=>M.api('/api/admin/branding')); if(!r) return;
+  const b = r.branding, d = r.defaults, L = r.limits;
+  let logo = null;                                   // null = 不变，'' = 恢复默认，data: = 新图片
+  const field = (k, ph, multi) => multi
+    ? `<textarea class="input" id="br_${k}" rows="3" maxlength="${L[k]}" placeholder="${esc(ph)}" data-i18n-skip>${esc(b[k])}</textarea>`
+    : `<input class="input" id="br_${k}" maxlength="${L[k]}" value="${esc(b[k])}" placeholder="${esc(ph)}" data-i18n-skip>`;
+  host.innerHTML = `<div class="section-head"><h2>品牌与外观</h2>
+      <div class="tools"><button class="btn" type="button" id="brReset">恢复默认</button></div></div>
+    <div class="panel panel-pad brand-form">
+      <p class="dim" style="margin-top:0">留空的项使用默认文字（随界面语言自动翻译）；填写的文字原样显示。英文栏可选，英文界面优先显示英文栏的内容。</p>
+      <label class="chk"><input type="checkbox" id="br_neutral" ${b.login_neutral ? 'checked' : ''}> 中性登录页：登录页不显示产品名称和功能介绍，默认标题改为“安全登录”（控制台对外网开放时建议开启）</label>
+      <div class="dim" style="margin:4px 0 12px">登录页和 Logo 对外公开可见；平台名称只在登录后显示。</div>
+      ${BRAND_FIELDS.map(f=>`<div class="field"><label>${f[1]}</label><div class="row2">
+          <div>${field(f[0], d[f[0]] || "（不显示）", f[3])}<span class="dim">${f[2]}</span></div>
+          <div>${field(f[0] + '_en', 'English (optional)', f[3])}</div></div></div>`).join('')}
+      <div class="field"><label for="br_notify_tag">通知标签</label>
+        <input class="input" id="br_notify_tag" maxlength="${L.notify_tag}" value="${esc(b.notify_tag)}" placeholder="${esc(d.notify_tag)}" data-i18n-skip style="max-width:240px">
+        <span class="dim">告警、周报、测试通知等标题开头【】里的文字</span></div>
+      <div class="field"><label>Logo</label>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <img class="brand-logo-prev" id="brLogoPrev" alt="" src="${b.logo || '/static/favicon.svg'}">
+          <input type="file" id="brLogoFile" accept="image/png,image/jpeg,image/webp" hidden>
+          <button class="btn" type="button" id="brLogoPick">选择图片…</button>
+          <button class="btn ghost" type="button" id="brLogoDef" ${b.logo ? '' : 'hidden'}>用默认 Logo</button>
+          <span class="dim">PNG / JPG / WebP；建议正方形、透明背景；较大的图片会自动缩小到 256 像素。同时用作浏览器标签图标。</span></div></div>
+      <div class="err" id="brErr"></div>
+      <div><button class="btn primary" type="button" id="brSave">保存品牌设置</button></div>
+    </div>`;
+  const prev = host.querySelector('#brLogoPrev'), err = host.querySelector('#brErr');
+  host.querySelector('#brLogoPick').addEventListener('click', ()=>host.querySelector('#brLogoFile').click());
+  host.querySelector('#brLogoDef').addEventListener('click', e=>{ logo = ''; prev.src = '/static/favicon.svg'; e.currentTarget.hidden = true; });
+  host.querySelector('#brLogoFile').addEventListener('change', e=>{
+    const f = e.target.files[0]; e.target.value = ''; err.textContent = '';
+    if(!f) return;
+    if(!/^image\/(png|jpeg|webp)$/.test(f.type)){ err.textContent = 'Logo 只支持 PNG、JPG、WebP 图片'; return; }
+    const rd = new FileReader();
+    rd.onload = ()=>{
+      const img = new Image();
+      img.onload = ()=>{
+        let url = rd.result;
+        if(f.size > r.logo_max || img.width > 512 || img.height > 512){   // 缩小到 256 像素以内，保留透明背景
+          const k = Math.min(1, 256 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+          url = c.toDataURL('image/png');
+        }
+        if(url.length * 0.75 > r.logo_max){ err.textContent = 'Logo 图片不能超过 200 KB'; return; }
+        logo = url; prev.src = url; host.querySelector('#brLogoDef').hidden = false;
+      };
+      img.onerror = ()=>{ err.textContent = '无法读取这张图片'; };
+      img.src = rd.result;
+    };
+    rd.readAsDataURL(f);
+  });
+  const done = res => { M.applyBranding(Object.assign({}, res.branding, {defaults: d})); M.toast('已保存'); brandingSection(); };
+  host.querySelector('#brSave').addEventListener('click', async e=>{
+    const body = {}; err.textContent = '';
+    Object.keys(L).forEach(k=>{ const x = host.querySelector('#br_' + k); if(x) body[k] = x.value; });
+    if(logo !== null) body.logo = logo;
+    body.login_neutral = host.querySelector('#br_neutral').checked;
+    const btn = e.currentTarget; btn.disabled = true;
+    try{ done(await M.api('/api/admin/branding', body)); }
+    catch(ex){ if(ex instanceof M.AuthError){ M.handleError(ex); return; } err.textContent = ex.message; }
+    finally{ btn.disabled = false; }
+  });
+  host.querySelector('#brReset').addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('恢复默认', '名称、副标题、登录页文字、通知标签和 Logo 都恢复为默认。确定？', '恢复默认', true)) return;
+    const res = await guard(()=>M.api('/api/admin/branding', {reset: true})); if(res) done(res);
+  });
+}
+
 /* 许可证（OpsPulse 1.0） */
 const dmy = s => String(s).split('-').reverse().join('/');
 async function licenseSection(){
@@ -1012,6 +1092,7 @@ function resetDialog(u){
 
 /* ============================== 操作日志 ============================== */
 const ACTIONS = {
+  branding_update:'修改品牌与外观',
   license_install:'导入许可证', license_remove:'移除许可证', config_import:'导入监控配置', agent_config_import:'AI 导入监控配置', agent_config_export:'AI 导出监控配置',
   agent_token_create:'新建 AI 访问令牌', agent_token_revoke:'吊销 AI 访问令牌', agent_fix_request:'AI 提交修复申请', agent_ops_request:'AI 提交运维申请',
   agent_fix_approve:'确认 AI 变更申请', agent_fix_reject:'拒绝 AI 变更申请', agent_fix_cancel:'AI 撤回变更申请', agent_fix_done:'AI 变更执行完成',

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 — 05/12/2026
+
+- Branding (white label): platform name, sidebar subtitle, sign-in page title / subtitle / notice, notification tag and logo, each with an optional English version.
+- Redesigned sign-in page: two-panel layout with product overview; responsive on mobile.
+- Neutral sign-in page option for consoles reachable from the internet: no product name or feature list, generic security mark.
+- The platform name is only sent after sign-in; the public branding endpoint returns sign-in page fields only.
+
 ## 1.0.0 — 04/12/2026
 
 First commercial release of OpsPulse.

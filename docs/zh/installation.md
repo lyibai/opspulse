@@ -1,6 +1,6 @@
 # OpsPulse 部署指南
 
-适用版本：OpsPulse 1.0。一键脚本：`deploy/install.sh`。下面的命令都在仓库目录里以 root 执行（或 `sudo bash ...`）。
+适用版本：OpsPulse 1.0 及以上。一键脚本：`deploy/install.sh`。下面的命令都在仓库目录里以 root 执行（或 `sudo bash ...`）。
 
 ## 1. 准备
 

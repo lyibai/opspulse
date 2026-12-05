@@ -62,12 +62,52 @@ a{color:var(--accent);text-decoration:none}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
 
 /* ---------- 登录 ---------- */
-#login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
-  background:radial-gradient(1200px 600px at 20% -10%,rgba(47,129,247,.14),transparent 60%),var(--bg)}
-.login-card{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:36px;box-shadow:var(--shadow)}
-.login-brand{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.login-brand h1{font-size:20px;font-weight:600}
+#login{min-height:100vh;display:flex;align-items:stretch;justify-content:center;background:var(--bg)}
+.login-wrap{flex:1;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(400px,.85fr);min-height:100vh}
+/* 左侧：品牌 / 技术感背景（v2.16.4） */
+.login-hero{position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;padding:44px 56px;
+  color:var(--text);border-right:1px solid var(--border);
+  background:radial-gradient(900px 520px at 15% 10%,rgba(47,129,247,.22),transparent 60%),
+    radial-gradient(700px 500px at 90% 95%,rgba(163,113,247,.12),transparent 60%),
+    linear-gradient(180deg,#0d131c,#0a0e14)}
+.login-hero::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:linear-gradient(rgba(76,157,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(76,157,255,.07) 1px,transparent 1px);
+  background-size:40px 40px;-webkit-mask-image:radial-gradient(ellipse at 40% 40%,#000 30%,transparent 75%);mask-image:radial-gradient(ellipse at 40% 40%,#000 30%,transparent 75%)}
+.login-hero::after{content:"";position:absolute;left:0;right:0;height:120px;top:-120px;pointer-events:none;
+  background:linear-gradient(180deg,transparent,rgba(76,157,255,.07),transparent);animation:heroScan 9s linear infinite}
+@keyframes heroScan{to{transform:translateY(calc(100vh + 240px))}}
+.hero-net{position:absolute;right:-60px;bottom:-40px;width:min(640px,80%);height:auto;color:#4c9dff;opacity:.28;pointer-events:none}
+.hero-top,.hero-mid,.hero-foot{position:relative;z-index:1}
+.hero-logo{width:44px;height:44px;object-fit:contain}
+.hero-title{font-size:34px;line-height:1.2;font-weight:650;letter-spacing:.2px;max-width:560px}
+.hero-sub{margin-top:12px;color:var(--text2);font-size:15px;max-width:520px}
+.hero-points{list-style:none;display:flex;flex-wrap:wrap;gap:10px;margin-top:32px}
+.hero-points li{display:flex;align-items:center;gap:10px;padding:8px 14px 8px 8px;border:1px solid var(--border2);border-radius:8px;
+  background:rgba(20,26,34,.6);backdrop-filter:blur(4px);font-size:12.5px;color:var(--text2)}
+.hero-points b{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;letter-spacing:.8px;color:var(--accent);
+  background:rgba(76,157,255,.12);border-radius:5px;padding:3px 6px}
+.hero-foot{font-size:12px;color:var(--muted);letter-spacing:.2px}
+/* 右侧：登录框 */
+.login-card{width:100%;max-width:400px;margin:auto;background:transparent;border:0;padding:40px 32px}
+.login-wrap>.login-card{align-self:center;justify-self:center}
+.login-brand{display:none;align-items:center;gap:10px;margin-bottom:28px}
+.login-brand .logo{width:32px;height:32px;object-fit:contain}
+.login-brand-t{font-size:16px;font-weight:600}
+.login-h{font-size:24px;font-weight:650;margin-bottom:4px}
+@media (max-width:900px){
+  .login-wrap{grid-template-columns:1fr}
+  .login-hero{display:none}
+  #login{align-items:center;padding:20px;background:radial-gradient(1000px 520px at 20% -10%,rgba(47,129,247,.16),transparent 60%),var(--bg)}
+  .login-card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:32px 28px}
+  .login-brand{display:flex}
+}
+@media (prefers-reduced-motion:reduce){.login-hero::after{animation:none;display:none}}
 .login-card p.sub{color:var(--muted);font-size:13px;margin-bottom:24px}
+.login-card p.login-note{margin:-12px 0 20px;padding:8px 10px;border-left:3px solid var(--accent);background:var(--panel-2,rgba(255,255,255,.03));
+  color:var(--text);font-size:12.5px;white-space:pre-line;border-radius:4px}
+.brand-logo-prev{width:56px;height:56px;object-fit:contain;border:1px solid var(--border);border-radius:8px;padding:6px;background:var(--bg)}
+.brand-form .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:700px){.brand-form .row2{grid-template-columns:1fr}}
 .login-card .btn.primary{width:100%;padding:11px;font-size:14px;margin-top:8px}
 .logo{width:28px;height:28px;flex-shrink:0}
 

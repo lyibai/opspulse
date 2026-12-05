@@ -147,7 +147,24 @@ The "Licence" section at the bottom of the settings page shows the edition, lice
 - Over the limit: no further servers / devices can be added or enabled, enabled objects beyond the limit are not collected, and the page shows a warning. Websites are not counted.
 - After expiry OpsPulse runs as the Free edition (5 objects); no data is lost. Administrators see a reminder from 30 days before expiry.
 
-### 4.11 Accounts and audit log (administrators)
+### 4.11 Branding (administrators)
+
+The "Branding" section on the settings page applies your own brand (white label):
+
+| Item | Where it appears |
+|---|---|
+| Platform name | Sidebar and browser tab after sign-in (not on the sign-in page) |
+| Sidebar subtitle | Small text under the name; the version is added automatically |
+| Sign-in title / subtitle | Main heading of the sign-in page and its browser tab |
+| Sign-in notice | Above the sign-in form, e.g. a maintenance notice |
+| Notification tag | The text in 【】 at the start of alert, weekly report and test notification titles |
+| Logo | Sign-in page, sidebar and browser tab icon (PNG / JPG / WebP, up to 200 KB; large images are scaled down) |
+
+- Every text item has an optional English version, used in the English interface; blank fields use the defaults.
+- **Neutral sign-in page**: hides the product name and feature list and uses "Secure Sign-in" as the default title. Recommended when the console is reachable from the internet — and keep the system's purpose, internal names, domains and IP addresses out of the sign-in text and logo.
+- "Restore defaults" resets everything. Changes are recorded in the audit log.
+
+### 4.12 Accounts and audit log (administrators)
 
 - Accounts: add, role, enable / disable, reset password, reset MFA, delete.
 - Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked.

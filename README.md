@@ -21,6 +21,7 @@ The back end uses only the Python 3.6+ standard library and the front end has no
 | Operations | Web terminal with recording, chunked file upload to many servers, service control |
 | Access control | Roles (administrator, group administrator, read-only), nested groups, MFA (TOTP) and passkeys, session management, full audit log |
 | Data | SQLite, automatic retention and clean-up, disk-space guard; copy monitored objects between OpsPulse installations |
+| Branding | White label: your name, logo, sign-in page text and notification tag; optional neutral sign-in page for internet-facing consoles |
 | Languages | Chinese and English, switchable in the console |
 
 ## Quick start

@@ -26,10 +26,41 @@
 
 <!-- ============ 登录 ============ -->
 <div id="login" hidden>
+ <div class="login-wrap">
+  <section class="login-hero" aria-hidden="true">
+    <svg class="hero-net" viewBox="0 0 600 600" preserveAspectRatio="xMidYMid slice">
+      <g stroke="currentColor" stroke-width="1" fill="none" opacity=".55">
+        <path d="M60 120 210 70 360 150 520 90M210 70 250 260 360 150 470 300 520 90M60 120 120 330 250 260 400 420 470 300M120 330 90 500 260 540 400 420 560 480 470 300M260 540 250 260"/>
+      </g>
+      <g fill="currentColor">
+        <circle cx="60" cy="120" r="3"/><circle cx="210" cy="70" r="4"/><circle cx="360" cy="150" r="3"/><circle cx="520" cy="90" r="3"/>
+        <circle cx="250" cy="260" r="5"/><circle cx="470" cy="300" r="4"/><circle cx="120" cy="330" r="3"/><circle cx="400" cy="420" r="4"/>
+        <circle cx="90" cy="500" r="3"/><circle cx="260" cy="540" r="3"/><circle cx="560" cy="480" r="3"/>
+      </g>
+    </svg>
+    <div class="hero-top"><img class="logo hero-logo" data-def="/static/favicon.svg" src="/static/favicon.svg" alt=""></div>
+    <div class="hero-mid">
+      <h1 class="hero-title" id="loginTitle" data-i18n-skip>OpsPulse</h1>
+      <p class="hero-sub" id="loginSub">服务器监控 · 安全检查 · AI 运维</p>
+      <ul class="hero-points" id="heroProduct">
+        <li><b>MONITOR</b><span>服务器、网络设备与网站</span></li>
+        <li><b>SECURITY</b><span>漏洞扫描与安全基线</span></li>
+        <li><b>AI OPS</b><span>管理员一次确认，自动执行并出报告</span></li>
+      </ul>
+      <ul class="hero-points" id="heroNeutral" hidden>
+        <li><b>TLS</b><span>全程加密连接</span></li>
+        <li><b>MFA</b><span>多因素身份验证</span></li>
+        <li><b>AUDIT</b><span>所有操作均有记录</span></li>
+      </ul>
+    </div>
+    <div class="hero-foot" id="heroFoot">自托管部署 · 数据只保存在你自己的服务器上</div>
+  </section>
   <form class="login-card" id="loginForm" novalidate>
     <button type="button" class="lang-btn" data-lang-toggle data-i18n-skip title="Language / 语言"></button>
-    <div class="login-brand"><img class="logo" src="/static/favicon.svg" alt=""><h1>OpsPulse</h1></div>
-    <p class="sub">Server monitoring · Security · AI operations</p>
+    <div class="login-brand"><img class="logo" data-def="/static/favicon.svg" src="/static/favicon.svg" alt=""><span class="login-brand-t" id="loginTitleM" data-i18n-skip>OpsPulse</span></div>
+    <h2 class="login-h">登录</h2>
+    <p class="sub">请使用你的账号登录</p>
+    <p class="login-note" id="loginNote" hidden data-i18n-skip></p>
     <div id="stepPw">
       <div class="field"><label for="u">用户名</label>
         <input class="input" id="u" name="username" autocomplete="username" autocapitalize="off" spellcheck="false"></div>
@@ -74,12 +105,13 @@
     <button type="button" class="btn passkey-btn wide" id="pkLogin" hidden>使用通行密钥登录</button>
     <button type="button" class="link-btn center" id="loginBack" hidden>返回重新登录</button>
   </form>
+ </div>
 </div>
 
 <!-- ============ 控制台外壳 ============ -->
 <div id="shell" hidden>
   <aside class="sidebar" id="sidebar" aria-label="导航">
-    <div class="brand"><img class="logo" src="/static/favicon.svg" alt=""><div class="brand-txt"><b>OpsPulse</b><span>Monitoring Console</span></div>
+    <div class="brand"><img class="logo" data-def="/static/favicon.svg" src="/static/favicon.svg" alt=""><div class="brand-txt"><b id="brandName" data-i18n-skip>OpsPulse</b><span>Monitoring Console</span></div>
       <button class="side-toggle" type="button" id="sideToggle" aria-label="收起侧边栏" title="收起侧边栏（Ctrl+B）">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/><path d="M10.5 6.5L9 8l1.5 1.5"/></svg></button></div>
     <nav class="nav" id="nav">

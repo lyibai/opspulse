@@ -25,6 +25,7 @@ from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
+import branding
 import monitor_db as mdb
 
 STALE_AFTER = 15 * 60
@@ -505,6 +506,7 @@ def watchdog_check(now=None):
 def send(ncfg, title, lines, stamp, only=None):
     """Send to enabled channels (or `only` channel for tests). Returns [{channel, ok, message}]."""
     results = []
+    title = branding.tag_title(title)                      # v2.16.4: custom notification tag
     body_lines = lines + ["", "时间：" + stamp] + (["查看：" + ncfg["site_url"]] if ncfg.get("site_url") else [])
     if (only in (None, "email")) and (ncfg["email"]["enabled"] or only == "email"):
         results.append(_try("email", lambda: send_email(ncfg["email"], title, "\n".join(body_lines))))

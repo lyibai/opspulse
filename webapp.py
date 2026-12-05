@@ -34,6 +34,7 @@ import licensing
 import ai
 import alerts
 import baseline
+import branding
 import secscan
 import secsched
 import storage
@@ -59,6 +60,7 @@ PORT = int(os.environ.get("MONITOR_PORT", "8899"))
 SESSION_COOKIE = "monitor_session"
 SESSION_TTL = 12 * 3600
 MAX_BODY = 64 * 1024
+BRANDING_MAX_BODY = 320 * 1024          # logo (200 KB) as base64 in JSON
 AGENT_MAX_BODY = 1900 * 1024          # v2.17: import_config carries a whole configuration (Nginx allows 2 MB)
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
@@ -466,12 +468,12 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(403, "只能放在你管理的分组中")
         return True, gid
 
-    def body(self):
+    def body(self, limit=MAX_BODY):
         # CSRF defence: JSON body + custom header (cannot be sent cross-site without CORS) + SameSite=Strict cookie
         if self.headers.get("X-Requested-With") != "monitor":
             raise HttpError(403, "请求来源无效")
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
+        if length > limit:
             raise HttpError(413, "请求过大")
         raw = self.rfile.read(length).decode("utf-8") if length else "{}"
         try:
@@ -554,6 +556,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/version":
             return self.send(200, {"version": mdb.VERSION})
+        if path == "/api/branding":                          # public: the sign-in page needs it
+            conn = mdb.connect()
+            try:
+                b = branding.public(conn)
+            finally:
+                conn.close()
+            return self.send(200, b)
         if path == "/mcp":                                   # v2.16: Streamable HTTP without a server-sent stream
             return self.send(405, {"error": "use POST"}, headers={"Allow": "POST"})
         if path == "/api/agent/v1/tools":
@@ -564,10 +573,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"tools": agentapi.tools_for(ctx), "account": ctx["account"], "scopes": ctx["scopes"]})
         if path in ("/api/session", "/api/login"):
             u = self.current_user()
-            term, ai_on, sc, lic = "", False, None, None
+            term, ai_on, sc, lic, brand = "", False, None, None, None
             if u:
                 conn = mdb.connect()
                 try:
+                    brand = branding.private(conn)
                     term = terminal.mode_for(terminal.load_settings(conn), u["role"])
                     ai_on = ai.available_for(ai.load_settings(conn), u["role"])
                     st = licensing.status(conn)
@@ -578,7 +588,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
                 sc = self.scope(u).summary()
-            return self.send(200, {"auth": bool(u), "version": mdb.VERSION, "terminal": term, "ai": ai_on, "license": lic,
+            return self.send(200, {"auth": bool(u), "version": mdb.VERSION, "terminal": term, "ai": ai_on, "branding": brand, "license": lic,
                                    "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
                                             "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
                                             "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "scope": sc} if u else None})
@@ -818,6 +828,14 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
                 d["policy"] = {k: dict(zip(("value", "source"), secsched.effective(pol, srv, gby, k))) for k in secsched.POLICY_KINDS}
             return self.send(200, d)
+        if path == "/api/admin/branding":
+            conn = mdb.connect()
+            try:
+                b = branding.load(conn)
+            finally:
+                conn.close()
+            return self.send(200, {"branding": b, "defaults": branding.DEFAULTS, "limits": branding.TEXT_LIMITS,
+                                   "logo_max": branding.LOGO_MAX})
         if path == "/api/admin/storage":
             conn = mdb.connect()
             try:
@@ -907,7 +925,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
-        data = self.body()
+        data = self.body(BRANDING_MAX_BODY if path == "/api/admin/branding" and u["role"] == "admin" else MAX_BODY)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
         if path == "/api/admin/license":
@@ -1006,6 +1024,17 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/admin/baseline/([a-z0-9-]+)/run$", path)
         if m:
             return self.baseline_run(u, m.group(1))
+        if path == "/api/admin/branding":
+            conn = mdb.connect()
+            try:
+                changed = branding.save(conn, data, int(time.time()))
+                b = branding.load(conn)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "branding_update", "", {"reset": True} if data.get("reset") else {"changed": changed})
+            return self.send(200, {"ok": True, "branding": b})
         if path == "/api/admin/storage":
             try:
                 cfg = storage.clean_settings(data)

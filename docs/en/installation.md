@@ -1,6 +1,6 @@
 # OpsPulse Installation Guide
 
-Applies to OpsPulse 1.0. Everything is done by one script, `deploy/install.sh`. Run the commands below as root (or with `sudo bash ...`) from the repository folder.
+Applies to OpsPulse 1.0 and later. Everything is done by one script, `deploy/install.sh`. Run the commands below as root (or with `sudo bash ...`) from the repository folder.
 
 ## 1. Requirements
 

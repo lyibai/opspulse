@@ -6,6 +6,7 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 
 | Suite | Covers | Needs |
 |---|---|---|
+| `branding_test.py` | Branding settings, public vs signed-in data, sign-in page (product and neutral), logo validation | Playwright + Chrome |
 | `license_test.py` | Licence signing / verification, tampering, expiry, Free edition limit (add / enable / collector), console endpoints | — |
 | `agent_test.py` | AI access: tokens, scopes, MCP and REST, fix and operations requests, batch confirmation, kernels, reports | sandbox sshd |
 | `sync_test.py` | Configuration export / import / pull between two installations | — |
