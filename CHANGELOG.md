@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2 — 05/12/2026
+
+- AI assistant layout: chat header, a fixed input box that grows with the text, send / stop button inside the box, and typing is no longer cleared while an answer is refreshing.
+- Phones: chat list in a slide-out drawer, Enter adds a line and the arrow sends, the bottom navigation hides while typing and the input stays above the keyboard.
+
 ## 1.2.1 — 05/12/2026
 
 - Phones: a style switch button in the top bar (the sidebar button sits inside the "More" drawer on phones).

@@ -2621,3 +2621,9 @@ Logo 文件内容与图片格式不符 => The logo file content does not match i
 默认界面风格 => Default interface style
 没有自己选择风格的账号和登录页使用这个风格；每个人可以在“个人设置”里改成自己喜欢的 => Used on the sign-in page and by accounts that have not chosen a style; anyone can pick their own under "My account"
 界面风格无效 => Invalid interface style
+# v2.16.7 AI 助手布局
+对话列表 => Chats
+新对话 => New chat
+输入问题… => Ask a question…
+只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据）会发送给所选模型服务商。 => Read-only commands run automatically; commands that change a server need an administrator's confirmation one by one; every command is logged. The conversation (including server data) is sent to the selected model provider.
+只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据）会发送给所选模型服务商。 · 本对话用量 %d tokens => Read-only commands run automatically; commands that change a server need an administrator's confirmation one by one; every command is logged. The conversation (including server data) is sent to the selected model provider. · %d tokens in this chat

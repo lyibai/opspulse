@@ -404,6 +404,7 @@ function route(){
   BRAND.page = ROUTES[r].title;
   document.title = ROUTES[r].title + ' · ' + brandName();
   document.body.classList.remove('nav-open');
+  document.body.dataset.page = r;
   if(r !== 'overview' && views[r]) views[r].enter($('view-'+r), new URLSearchParams(qs || ''));
   window.scrollTo(0, 0);
 }

@@ -254,3 +254,19 @@ html[data-theme="light"] .login-wrap>.login-card{position:relative}
   html[data-theme="light"] .nav-mask{background:rgba(30,45,72,.28)}
   html[data-theme="light"] .theme-top{background:rgba(255,255,255,.78);border-color:var(--border2);box-shadow:0 2px 8px rgba(72,104,162,.1)}
 }
+/* AI 助手（v2.16.7） */
+html[data-theme="light"] .ai-composer{background:rgba(255,255,255,.7)}
+html[data-theme="light"] .ai-box{background:rgba(255,255,255,.92);border-color:var(--border2);box-shadow:0 2px 10px rgba(72,104,162,.08)}
+html[data-theme="light"] .ai-box:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,109,246,.14),0 6px 18px rgba(72,104,162,.12)}
+html[data-theme="light"] .ai-send{background:rgba(118,145,190,.16)}
+html[data-theme="light"] .ai-send.ready{background:linear-gradient(135deg,var(--tech-1),var(--tech-2));box-shadow:0 6px 16px rgba(47,109,246,.3)}
+html[data-theme="light"] .ai-send.stop{background:#e5484d}
+html[data-theme="light"] .ai-chip{background:rgba(255,255,255,.75);box-shadow:0 2px 8px rgba(72,104,162,.06)}
+html[data-theme="light"] .ai-chip:hover{box-shadow:0 0 0 1px rgba(22,184,216,.35),0 8px 20px rgba(47,109,246,.12)}
+html[data-theme="light"] .ai-orb::after{background:#fff}
+html[data-theme="light"] .ai-msg.bot .bubble{background:rgba(255,255,255,.88)}
+html[data-theme="light"] .ai-model{font-family:var(--tech-mono);background:rgba(255,255,255,.6)}
+@media (max-width:820px){
+  html[data-theme="light"] .ai-side{background:linear-gradient(180deg,rgba(250,252,255,.99),rgba(243,247,253,.99))}
+  html[data-theme="light"] .ai-wrap.list-open .ai-side-mask{background:rgba(30,45,72,.28)}
+}

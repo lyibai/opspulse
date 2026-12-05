@@ -82,7 +82,7 @@ M.views.ai = {
     if(pre && A.enabled){
       history.replaceState(null, '', '#/ai');
       newChat();
-      const ta = el.querySelector('#aiText'); if(ta){ ta.value = pre; ta.focus(); }
+      const ta = el.querySelector('#aiText'); if(ta){ ta.value = pre; autoGrow(ta); ta.focus(); }
     }else if(ctx && A.enabled){
       history.replaceState(null, '', '#/ai');
       newChat();
@@ -120,6 +120,7 @@ function build(el){
         <button type="button" class="btn sm" data-settings hidden>⚙ 模型设置</button>
       </div>
     </aside>
+    <div class="ai-side-mask"></div>
     <section class="ai-main panel" id="aiMain"></section>
   </div>`;
   el.addEventListener('click', onClick);
@@ -166,37 +167,90 @@ async function refreshChat(scroll){
   if(A.data.status === 'running') schedule();
   else { const c = A.chats.find(x=>x.id === A.cur); if(c && c.status !== A.data.status){ c.status = A.data.status; renderList(); } }
 }
-function schedule(){ stopPoll(); A.timer = setTimeout(()=>{ if(!A.el || A.el.hidden || A.mode !== 'chat') return; refreshChat(true); }, 1200); }
+function schedule(){ stopPoll(); A.timer = setTimeout(()=>{ if(!A.el || A.el.hidden || A.mode !== 'chat') return; refreshChat('poll'); }, 1200); }
 function stopPoll(){ if(A.timer){ clearTimeout(A.timer); A.timer = null; } }
 
+/* v2.16.7 布局：顶部标题栏 + 消息区 + 固定输入框。输入框只建一次，轮询刷新只更新消息区，正在输入的文字不会被冲掉。
+   手机上对话列表收进左侧抽屉（标题栏左边的按钮打开），输入框自动增高，键盘弹出时页面跟着可见区域缩放。 */
+const SEND_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16V4M4.5 9.5L10 4l5.5 5.5"/></svg>';
+const STOP_SVG = '<svg viewBox="0 0 20 20" width="16" height="16"><rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor"/></svg>';
+const LIST_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8"/></svg>';
+const NEW_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>';
+const TOUCH = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
+function autoGrow(ta){ ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; }
+function setListOpen(on){ const w = A.el && A.el.querySelector('.ai-wrap'); if(w) w.classList.toggle('list-open', !!on); document.body.classList.toggle('ai-list-open', !!on); }
+function chatShell(){
+  const main = $('aiMain');
+  if(main.dataset.shell === 'chat') return main;
+  main.dataset.shell = 'chat';
+  main.innerHTML = `<div class="ai-head">
+      <button type="button" class="ai-hbtn ai-list-btn" data-list aria-label="对话列表" title="对话列表">${LIST_SVG}</button>
+      <b class="ai-title" id="aiTitle"></b>
+      <span class="ai-model" id="aiModelChip"></span>
+      <button type="button" class="ai-hbtn" data-new aria-label="新对话" title="新对话">${NEW_SVG}</button></div>
+    <div class="ai-msgs" id="aiMsgs"></div>
+    <form class="ai-composer" id="aiForm" autocomplete="off">
+      <div class="ai-box">
+        <textarea id="aiText" rows="1" maxlength="4000" enterkeyhint="${TOUCH ? 'enter' : 'send'}"
+          placeholder="${esc(TOUCH ? tt('输入问题…', 'Ask a question…') : tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"></textarea>
+        <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
+      </div>
+      <div class="ai-note" id="aiNote"></div>
+    </form>`;
+  const ta = $('aiText');
+  $('aiForm').addEventListener('submit', e=>{ e.preventDefault();
+    if($('aiSend').dataset.stop){ stopChat(); return; } send(); });
+  ta.addEventListener('keydown', e=>{
+    if(e.key === 'Enter' && !e.shiftKey && !e.isComposing && !TOUCH){ e.preventDefault(); if(!$('aiSend').dataset.stop) send(); } });
+  ta.addEventListener('input', ()=>{ autoGrow(ta); $('aiSend').classList.toggle('ready', !!ta.value.trim()); });
+  ta.addEventListener('focus', ()=>{ document.body.classList.add('ai-typing'); setTimeout(()=>{ const b = $('aiMsgs'); if(b && nearBottom(b, 200)) b.scrollTop = b.scrollHeight; }, 250); });
+  // 键盘收起稍后再恢复底部导航，避免点击发送按钮时布局跳动导致点不中
+  ta.addEventListener('blur', ()=>setTimeout(()=>{ if(document.activeElement !== ta) document.body.classList.remove('ai-typing'); }, 200));
+  $('aiSend').addEventListener('mousedown', e=>e.preventDefault());   // 点发送时不让输入框失去焦点
+  return main;
+}
+/* 手机键盘弹出时，用可见区域高度排版，输入框始终在键盘上方 */
+if(window.visualViewport){
+  const fit = ()=>{ document.documentElement.style.setProperty('--ai-vh', Math.round(visualViewport.height) + 'px');
+    if(document.body.dataset.page === 'ai' && document.body.classList.contains('ai-typing')) window.scrollTo(0, 0); };
+  visualViewport.addEventListener('resize', fit); fit();
+}
+function nearBottom(box, px){ return box.scrollHeight - box.scrollTop - box.clientHeight < (px || 80); }
+async function stopChat(){
+  try{ await M.api(`/api/ai/chats/${A.cur}/stop`, {}); }catch(err){ M.toast(err.message, 'err'); }
+  setTimeout(()=>refreshChat(true), 400);
+}
 function renderMain(scroll){
   const main = $('aiMain'); if(!main) return;
   if(!A.enabled){
+    main.dataset.shell = '';
     main.innerHTML = `<div class="ai-off"><h3>AI 助手未开启</h3>
       <p class="muted">${M.isAdmin() ? '在“模型设置”中添加模型（DeepSeek、小米 MiMo、智谱 GLM、OpenAI 或本地部署的模型），测试连接后开启。'
         : '请联系管理员开启 AI 助手。'}</p>
       ${M.isAdmin() ? '<button type="button" class="btn primary" data-settings>⚙ 模型设置</button>' : ''}</div>`;
     return;
   }
+  chatShell();
   const d = A.data, busy = d && (d.status === 'running' || d.status === 'waiting');
-  const items = d ? d.items.map(itemHtml).join('') : `<div class="ai-hello"><h3>有什么可以帮你？</h3>
+  const box = $('aiMsgs'), stick = scroll === true || nearBottom(box);
+  const items = d ? d.items.map(itemHtml).join('') : `<div class="ai-hello"><div class="ai-orb" aria-hidden="true"></div><h3>有什么可以帮你？</h3>
       <p class="muted">我可以查看监控数据、在服务器上执行只读命令排查问题，并给出结论和建议。修改服务器的命令会先请${M.isAdmin() ? '你' : '管理员'}确认。</p>
-      <div class="ai-quick">${QUICK.map((q,i)=>`<button type="button" class="btn" data-quick="${i}">${esc(tt(q.zh, q.en))}</button>`).join('')}</div></div>`;
-  main.innerHTML = `<div class="ai-msgs" id="aiMsgs">${items}
-      ${d && d.status === 'running' ? '<div class="ai-thinking"><span class="spin"></span>思考中…</div>' : ''}
-      ${d && d.status === 'error' ? `<div class="callout danger">出错了：${esc(d.error)}</div>` : ''}
-      ${d && d.status === 'waiting' ? `<div class="callout warn">等待确认上面的操作${M.isAdmin() ? '' : '（需要管理员）'}。</div>` : ''}</div>
-    <form class="ai-input" id="aiForm" autocomplete="off">
-      <textarea class="input" id="aiText" rows="2" maxlength="4000" placeholder="${esc(tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}" ${busy ? 'disabled' : ''}></textarea>
-      ${busy ? '<button type="button" class="btn" data-stop>停止</button>' : '<button type="submit" class="btn primary">发送</button>'}
-    </form>
-    <div class="hint ai-note">只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据）会原样发送给所选模型服务商${d && d.usage && d.usage.total_tokens ? ` · 本对话用量 ${d.usage.total_tokens} tokens` : ''}。</div>`;
-  const ta = $('aiText');
-  $('aiForm').addEventListener('submit', e=>{ e.preventDefault(); send(); });
-  ta.addEventListener('keydown', e=>{ if(e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); send(); } });
-  const box = $('aiMsgs');
-  if(scroll !== false) box.scrollTop = box.scrollHeight;
-  if(!busy) ta.focus();
+      <div class="ai-quick">${QUICK.map((q,i)=>`<button type="button" class="ai-chip" data-quick="${i}">${esc(tt(q.zh, q.en))}</button>`).join('')}</div></div>`;
+  box.innerHTML = items +
+    (d && d.status === 'running' ? '<div class="ai-thinking"><span class="ai-dots"><i></i><i></i><i></i></span>思考中…</div>' : '') +
+    (d && d.status === 'error' ? `<div class="callout danger">出错了：${esc(d.error)}</div>` : '') +
+    (d && d.status === 'waiting' ? `<div class="callout warn">等待确认上面的操作${M.isAdmin() ? '' : '（需要管理员）'}。</div>` : '');
+  const cur = A.chats.find(c=>c.id === A.cur);
+  $('aiTitle').textContent = cur ? cur.title || '…' : tt('新对话', 'New chat');
+  $('aiModelChip').textContent = A.model || '';
+  const send = $('aiSend'), ta = $('aiText');
+  if(busy){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
+  else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
+  ta.disabled = false;
+  $('aiNote').textContent = '只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据）会发送给所选模型服务商。' +
+    (d && d.usage && d.usage.total_tokens ? ` · 本对话用量 ${d.usage.total_tokens} tokens` : '');
+  if(scroll !== false && stick) box.scrollTop = box.scrollHeight;
+  if(!busy && !TOUCH && document.activeElement !== ta) ta.focus();
 }
 
 const TOOL_LABEL = {discover_device:'探测设备', snmp_walk:'SNMP 遍历', http_fetch:'HTTP 读取', modbus_read:'Modbus 读取', get_config:'读取平台配置', list_servers:'读取服务器列表', server_status:'读取服务器详情', alert_history:'读取告警历史', list_sites:'读取网站与证书',
@@ -296,13 +350,14 @@ async function ask(text, ctx){
     const r = await M.api('/api/ai/ask', {chat_id: A.cur || '', message: text, ctx: ctx || '', lang: L()});
     const isNew = !A.cur;
     A.cur = r.chat_id;
+    if(ta){ ta.value = ''; autoGrow(ta); $('aiSend').classList.remove('ready'); }
     history.replaceState(null, '', '#/ai?c=' + r.chat_id);
     if(isNew) await loadList();
     await refreshChat(true);
     renderList();
   }catch(e){
     if(e instanceof M.AuthError){ M.handleError(e); return; }
-    M.toast(e.message, 'err'); if(ta){ ta.disabled = false; ta.value = text; ta.focus(); }
+    M.toast(e.message, 'err'); if(ta){ ta.disabled = false; ta.value = text; autoGrow(ta); ta.focus(); }
   }
 }
 
@@ -365,7 +420,9 @@ async function decide(id, approve, btn){
 async function onClick(e){
   const t = e.target;
   let b;
-  if(t.closest('[data-new]')){ newChat(); history.replaceState(null, '', '#/ai'); return; }
+  if(t.closest('[data-list]')){ setListOpen(!A.el.querySelector('.ai-wrap').classList.contains('list-open')); return; }
+  if(t.closest('.ai-side-mask')){ setListOpen(false); return; }
+  if(t.closest('[data-new]')){ setListOpen(false); newChat(); history.replaceState(null, '', '#/ai'); return; }
   if((b = t.closest('[data-del]'))){
     e.stopPropagation();
     if(!await M.confirmDlg('删除对话', '删除这个对话？', '删除', true)) return;
@@ -374,15 +431,12 @@ async function onClick(e){
     await loadList(); if(A.mode === 'chat') renderMain();
     return;
   }
-  if((b = t.closest('[data-open]'))){ openChat(b.dataset.open); return; }
+  if((b = t.closest('[data-open]'))){ setListOpen(false); openChat(b.dataset.open); return; }
   if((b = t.closest('[data-quick]'))){ const q = QUICK[+b.dataset.quick]; ask(tt(q.zh, q.en), ''); return; }
-  if(t.closest('[data-stop]')){
-    try{ await M.api(`/api/ai/chats/${A.cur}/stop`, {}); }catch(err){ M.toast(err.message, 'err'); }
-    setTimeout(()=>refreshChat(true), 400); return;
-  }
+  if(t.closest('[data-stop]')){ stopChat(); return; }
   if((b = t.closest('[data-approve]'))){ decide(+b.dataset.approve, true, b); return; }
   if((b = t.closest('[data-reject]'))){ decide(+b.dataset.reject, false, b); return; }
-  if(t.closest('[data-settings]')){ showSettings(); return; }
+  if(t.closest('[data-settings]')){ setListOpen(false); showSettings(); return; }
   if(t.closest('[data-back]')){ A.mode = 'chat'; await loadList(); A.cur ? openChat(A.cur) : newChat(); return; }
 }
 
@@ -391,6 +445,7 @@ const KIND_LABEL = {deepseek:'DeepSeek', mimo:'小米 MiMo', glm:'智谱 GLM', o
 async function showSettings(){
   stopPoll(); A.mode = 'settings'; renderList();
   const main = $('aiMain');
+  main.dataset.shell = '';
   main.innerHTML = '<div class="empty">加载中…</div>';
   try{ const r = await M.api('/api/admin/settings'); A.cfg = JSON.parse(JSON.stringify(r.ai)); A.presets = r.ai_presets; }
   catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } main.innerHTML = `<div class="callout danger">${esc(e.message)}</div>`; return; }

@@ -47,6 +47,8 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 ### 3.3 AI assistant
 
 - An administrator first enters an OpenAI-compatible endpoint under "Model settings" (DeepSeek, GLM, OpenAI, a local model, etc.).
+- The input box sits at the bottom and grows with your text. On a computer, Enter sends and Shift+Enter adds a line; on a phone, Enter adds a line and the arrow button sends. While the assistant answers, the arrow becomes a stop button.
+- On a phone, the list button at the left of the chat header opens previous chats and + starts a new one; the bottom navigation hides while you type so the input stays above the keyboard.
 - Ask questions such as "Why is CPU high on web-01?" or "Which alerts fired most last week?". The assistant reads monitoring data and, where needed, runs **read-only** commands on the server.
 - For changes (adding a device, generating a template, scheduling maintenance, fixing a security finding) the assistant only creates a **confirmation card**; an administrator confirms with a password or one-time code before anything runs. Every action is recorded in the audit log.
 - Read-only accounts receive advice only.
