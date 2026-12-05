@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3 — 05/12/2026
+
+- Phones and tablets (both styles): lists such as servers, users, security assets, templates and sessions show as cards with the label on the left and the value next to it; empty cells are hidden and long addresses, keys and paths wrap instead of stretching the page.
+- Dialogs fit the screen width on phones, with full-width buttons at the bottom.
+- Section headers and button rows wrap on narrow screens.
+
 ## 1.2.2 — 05/12/2026
 
 - AI assistant layout: chat header, a fixed input box that grows with the text, send / stop button inside the box, and typing is no longer cleared while an answer is refreshing.

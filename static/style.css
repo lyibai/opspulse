@@ -364,12 +364,41 @@ button.app-name.link:hover,button.app-name.link:focus-visible{color:var(--accent
   .seg button{flex:1 0 auto;padding:7px 9px}
   .trend-meta{text-align:left}
   /* 管理表格在手机上改为卡片式 */
+  /* v2.16.8：标签固定在左列，内容在右侧自然从左往右排，不再两端拉开；空单元格不显示 */
+  .tbl.stack,.tbl.stack tbody{display:block;width:100%}
   .tbl.stack thead{display:none}
-  .tbl.stack tr{display:block;border-bottom:1px solid var(--border);padding:8px 0}
-  .tbl.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:4px 12px;text-align:right}
-  .tbl.stack td::before{content:attr(data-l);color:var(--muted);font-size:12px;text-align:left;flex-shrink:0}
-  .tbl.stack td.actions{justify-content:flex-end;flex-wrap:wrap;white-space:normal}
+  .tbl.stack tr{display:block;border:0;border-bottom:1px solid var(--border);padding:10px 0 8px}
+  .tbl.stack tr:last-child{border-bottom:0}
+  .tbl.stack td{display:block;position:relative;border:0;padding:5px 14px 5px 102px;text-align:left;white-space:normal;
+    min-height:28px;line-height:1.55;overflow-wrap:anywhere;word-break:normal;max-width:none}
+  .tbl.stack td::before{content:attr(data-l);position:absolute;left:14px;top:6px;width:80px;color:var(--muted);font-size:12px;
+    line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tbl.stack td:empty,.tbl.stack td[data-empty]{display:none}
+  .tbl.stack td>*{vertical-align:middle}
+  .tbl.stack td .sub,.tbl.stack td small.sub{display:block;margin-top:2px}
+  .tbl.stack td .mono,.tbl.stack td code{word-break:break-all}
+  .tbl.stack td .nowrap{white-space:normal}
+  .tbl.stack td:first-child{font-size:14.5px}
+  .tbl.stack td.actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;padding:8px 14px 4px;white-space:normal}
   .tbl.stack td.actions::before{content:none}
+  .tbl.stack td.actions .btn{flex:0 0 auto}
+  .tbl.stack td input[type=checkbox]{margin:0}
+  .tbl.stack .ses-current{margin-right:8px}
+  .tbl.stack td.empty,.tbl.stack td[colspan]{padding:18px 14px;text-align:center;color:var(--muted)}
+  .tbl.stack td.empty::before,.tbl.stack td[colspan]::before{content:none}
+  /* 手机通用：长文本、代码、按钮行自动换行，弹窗贴合屏幕 */
+  .main{overflow-wrap:anywhere}
+  .section-head{flex-wrap:wrap;row-gap:6px}
+  .section-head .tools,.section-head>div:last-child{flex-wrap:wrap}
+  .modal-mask{padding:10px;align-items:flex-end}
+  .modal,.modal.wide{max-width:100%;width:100%;max-height:calc(100dvh - 20px);border-radius:16px}
+  .modal-head{padding:12px 14px}
+  .modal-body{padding:14px}
+  .modal-foot{padding:10px 14px}
+  .modal-foot .btn{flex:1 1 auto}
+  .modal.term-win{width:100%;height:calc(100dvh - 20px)}
+  .modal .tbl:not(.stack){display:block;overflow-x:auto;white-space:nowrap}
+  .modal .grid2,.modal .grid3,.form-grid,.grid2,.grid3{grid-template-columns:1fr!important}
   .toasts{left:12px;right:12px;bottom:12px;max-width:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

@@ -270,3 +270,10 @@ html[data-theme="light"] .ai-model{font-family:var(--tech-mono);background:rgba(
   html[data-theme="light"] .ai-side{background:linear-gradient(180deg,rgba(250,252,255,.99),rgba(243,247,253,.99))}
   html[data-theme="light"] .ai-wrap.list-open .ai-side-mask{background:rgba(30,45,72,.28)}
 }
+
+/* v2.16.8 手机卡片式表格：单元格内不画分隔线，只在卡片之间分隔 */
+@media (max-width:900px){
+  html[data-theme="light"] .tbl.stack td{border-bottom:0}
+  html[data-theme="light"] .tbl.stack tr{border-bottom:1px solid var(--border)}
+  html[data-theme="light"] .tbl.stack tr:last-child{border-bottom:0}
+}
