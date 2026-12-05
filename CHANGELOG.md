@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 — 05/12/2026
+
+- Phones: a style switch button in the top bar (the sidebar button sits inside the "More" drawer on phones).
+- Light glass on phones: opaque navigation drawer and a lighter backdrop.
+
 ## 1.2.0 — 05/12/2026
 
 - Interface styles: Dark (default) and Light glass, with an engineering grid, gradient accents, monospaced figures and status glows.

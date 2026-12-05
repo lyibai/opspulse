@@ -168,7 +168,7 @@ The "Branding" section on the settings page applies your own brand (white label)
 
 Two interface styles: **Dark** (default) and **Light glass** (a bright frosted-glass look with an engineering grid, gradient accents and monospaced figures). Only the appearance differs; features and layout are the same.
 
-- Everyone chooses their own under "My account → Interface style", or with the sun / moon button at the bottom of the sidebar. The choice is saved on the account and follows you to any device.
+- Everyone chooses their own under "My account → Interface style", or with the sun / moon button at the bottom of the sidebar (on phones, next to the search button in the top bar). The choice is saved on the account and follows you to any device.
 - Platform default: administrators set it under "Branding → Default interface style"; it applies to the sign-in page and to accounts that have not chosen.
 - The web terminal stays dark in both styles.
 

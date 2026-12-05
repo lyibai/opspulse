@@ -248,3 +248,9 @@ html[data-theme="light"] .hero-foot{font-family:var(--tech-mono);font-size:11.5p
 html[data-theme="light"] .login-wrap>.login-card::before{content:"";position:absolute;left:24px;right:24px;top:0;height:2px;border-radius:2px;background:var(--tech-line);opacity:.8}
 html[data-theme="light"] .login-wrap>.login-card{position:relative}
 @media (prefers-reduced-motion:reduce){html[data-theme="light"] .kpi::after{animation:none}}
+/* 手机：导航抽屉用不透明的浅色底，遮罩改浅；顶栏切换按钮 */
+@media (max-width:900px){
+  html[data-theme="light"] .sidebar{background:linear-gradient(180deg,rgba(250,252,255,.98),rgba(243,247,253,.98))}
+  html[data-theme="light"] .nav-mask{background:rgba(30,45,72,.28)}
+  html[data-theme="light"] .theme-top{background:rgba(255,255,255,.78);border-color:var(--border2);box-shadow:0 2px 8px rgba(72,104,162,.1)}
+}

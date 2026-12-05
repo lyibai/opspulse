@@ -801,3 +801,7 @@ label.chk input{margin-right:6px;vertical-align:middle}
 .theme-sw{display:block;height:54px;border-radius:7px;border:1px solid var(--border)}
 .theme-sw-dark{background:linear-gradient(90deg,#0f151d 0 26%,transparent 26%),linear-gradient(180deg,#0b0f14 0 30%,#141a22 30% 62%,#0b0f14 62%)}
 .theme-sw-light{background:linear-gradient(90deg,rgba(255,255,255,.85) 0 26%,transparent 26%),radial-gradient(120px 60px at 80% 0,rgba(172,148,255,.35),transparent 70%),linear-gradient(180deg,#eef4fc 0 30%,#fff 30% 62%,#f1f8f6 62%)}
+/* 手机：顶栏直接提供风格切换按钮（侧边栏底部的按钮在手机上藏在“更多”里） */
+.theme-top{display:none;background:none;border:1px solid var(--border2);border-radius:8px;width:36px;height:36px;color:var(--text2);cursor:pointer;flex-shrink:0;align-items:center;justify-content:center}
+.theme-top svg{width:17px;height:17px}
+@media (max-width:900px){.theme-top{display:inline-flex}.topbar .palette-btn{margin-left:auto}.topbar .palette-btn+.theme-top{margin-left:-4px}}

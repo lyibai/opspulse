@@ -349,9 +349,9 @@ function applyTheme(t, keep){           // keep=false：只显示，不记到浏
   document.documentElement.setAttribute('data-theme', t);
   if(keep !== false){ try{ localStorage.setItem('ui_theme', t); }catch(e){} }
   const mc = document.querySelector('meta[name="theme-color"]'); if(mc) mc.content = t === 'light' ? '#f4f8fd' : '#0b0f14';
-  const b = $('themeBtn');
-  if(b){ b.innerHTML = t === 'light' ? MOON : SUN;
-    b.title = t === 'light' ? '切换到深色界面' : '切换到浅色玻璃界面'; b.setAttribute('aria-label', b.title); }
+  ['themeBtn', 'themeBtnTop'].forEach(id=>{ const b = $(id); if(!b) return;
+    b.innerHTML = t === 'light' ? MOON : SUN;
+    b.title = t === 'light' ? '切换到深色界面' : '切换到浅色玻璃界面'; b.setAttribute('aria-label', b.title); });
 }
 async function setMyTheme(t){            // t: '' = 跟随平台默认
   ME.theme = t; applyTheme(themeEffective());
@@ -1714,7 +1714,7 @@ $('navMask').addEventListener('click', ()=>document.body.classList.remove('nav-o
 document.addEventListener('DOMContentLoaded', async ()=>{
   applyBranding();                                         // 先用上次缓存的品牌，避免闪烁
   applyTheme(storedTheme() || themeDefault(), false);
-  $('themeBtn').addEventListener('click', ()=>setMyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
+  ['themeBtn', 'themeBtnTop'].forEach(id=>$(id).addEventListener('click', ()=>setMyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light')));
   api('/api/branding').then(b=>{ applyBranding(b); if(!ME.username && !storedTheme()) applyTheme(themeDefault(), false); }).catch(()=>{});
   try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
   showLogin('');
