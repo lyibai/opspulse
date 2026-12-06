@@ -475,5 +475,8 @@ def loop():
 
 if __name__ == "__main__":
     mdb.init_db()
+    import demo
+    if demo.DEMO:                                       # 1.4.1: demo installation, simulated data only
+        demo.loop()
     print("collector started, interval=%ds" % INTERVAL, flush=True)
     loop()

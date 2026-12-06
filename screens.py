@@ -221,7 +221,8 @@ def clean_screen(data, logo_check=None):
            "accent": data.get("accent") if RE_COLOR.match(str(data.get("accent") or "")) else "",
            "refresh": _int(data.get("refresh"), 10, 600, 30),
            "ticker": bool(data.get("ticker", True)),
-           "rows": _int(data.get("rows"), ROWS_MIN, ROWS_MAX, ROWS_DEFAULT)}
+           "rows": _int(data.get("rows"), ROWS_MIN, ROWS_MAX, ROWS_DEFAULT),
+           "group": _int(data.get("group"), 0, 10 ** 9, 0)}                   # 1.4.1: 0 = everything the viewer sees
     logo = str(data.get("logo") or "")
     if logo and logo_check:
         logo_check(logo)
@@ -287,7 +288,7 @@ SCHEMA_HELP = ("大屏为 24 列 × rows 行（默认 20，范围 %d–%d）的�
                "x+w ≤ 24、y+h ≤ rows，组件之间不能重叠，空白处会留空。title 为空时用组件默认名称。"
                "屏幕字段：name（名称，必填）、title（大标题，空=IT 信息系统运行状态监控中心）、subtitle（空=品牌名称·大屏名称）、"
                "theme（auto 跟随品牌与外观 / cyan / violet / emerald / amber / glacier 浅色玻璃）、accent（主色 #RRGGBB，空=色系默认）、"
-               "refresh（刷新秒数 10–600）、ticker（底部滚动播报）、rows、widgets。" % (ROWS_MIN, ROWS_MAX))
+               "refresh（刷新秒数 10–600）、ticker（底部滚动播报）、rows、group（只显示某个分组及其子分组的数据，0 = 全部）、widgets。" % (ROWS_MIN, ROWS_MAX))
 
 
 # ------------------------------------------------------------------ storage
@@ -484,6 +485,41 @@ def register(**funcs):
     PROVIDERS.update(funcs)
 
 
+class Within(object):
+    """Limits a viewer's scope to one group and its sub-groups (a site / region screen)."""
+    def __init__(self, base, gids):
+        self.base, self.gids, self.everything, self.strict = base, set(gids), False, True
+        self.username = getattr(base, "username", "")
+
+    def sees(self, obj):
+        return (self.base is None or self.base.sees(obj)) and (obj.get("group_id") or 0) in self.gids
+
+
+def group_scope(conn, base, gid):
+    if not gid:
+        return base
+    ids, todo = set(), [int(gid)]
+    rows = [(r["id"], r["parent_id"]) for r in conn.execute("SELECT id, parent_id FROM groups")]
+    while todo:
+        g = todo.pop()
+        if g in ids:
+            continue
+        ids.add(g)
+        todo += [i for i, p in rows if p == g]
+    if base is not None and getattr(base, "everything", False):
+        base = None
+    return Within(base, ids)
+
+
+def groups_list(conn):
+    rows = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, parent_id FROM groups ORDER BY sort, id")}
+
+    def path(g, depth=0):
+        p = rows.get(g["parent_id"]) if g["parent_id"] else None
+        return (path(p, depth + 1) + " / " if p and depth < 8 else "") + g["name"]
+    return [{"id": g["id"], "name": path(g)} for g in rows.values()]
+
+
 def sources_of(cfgs):
     need = set()
     for cfg in cfgs:
@@ -659,7 +695,7 @@ def _alert_trend(conn, visible, now):
     return {"start": start, "crit": crit, "warn": warn}
 
 
-def _events(conn, visible, names, now, public, tickets_mod):
+def _events(conn, visible, names, now, public, tickets_mod, strict=False):
     out = []
     for r in conn.execute("SELECT ts, server_id, key, level, kind, message FROM alert_events WHERE ts>=? "
                           "ORDER BY ts DESC LIMIT 200", (now - 7 * 86400,)):
@@ -676,7 +712,7 @@ def _events(conn, visible, names, now, public, tickets_mod):
         if len(out) >= 60:
             break
     if tickets_mod is not None:
-        out += tickets_mod.recent_events(conn, now - 7 * 86400, 40, public)
+        out += tickets_mod.recent_events(conn, now - 7 * 86400, 40, public, visible, strict)
     out.sort(key=lambda e: -e["ts"])
     return out[:60]
 
@@ -767,7 +803,7 @@ def _collect(scope, need, public, show_contact):
         names = {s["id"]: s["name"] for s in servers}
         names.update({"site:%d" % st["id"]: "网站 " + st["name"] for st in sites.get("sites") or []})
         if "events" in need:
-            out["events"] = _events(conn, visible, names, now, public, tk)
+            out["events"] = _events(conn, visible, names, now, public, tk, getattr(scope, "strict", False))
             lt = time.localtime(now)
             start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
             out["alerts_today"] = conn.execute("SELECT COUNT(*) FROM alert_events WHERE kind='fire' AND ts>=?" +

@@ -1423,6 +1423,12 @@ def _tool_call(conn, cfg, chat, tc, username, role, audit):
             msg["content"] = json.dumps({"error": type(e).__name__})
         msg["_meta"] = {"state": "done"}
         return msg
+    import demo
+    if demo.DEMO:                                       # 1.4.1: the demo has no real servers
+        msg["content"] = json.dumps({"error": "this is a demo installation with simulated data; commands are not run. "
+                                     "Answer from the monitoring data instead."})
+        msg["_meta"] = {"state": "denied", "output": "演示环境不执行命令，AI 会根据监控数据回答"}
+        return msg
     sid, command = str(args.get("server_id") or ""), str(args.get("command") or "").strip()
     reason = str(args.get("reason") or "")[:500]
     server = mdb.get_server(conn, sid)

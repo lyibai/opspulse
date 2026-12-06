@@ -123,6 +123,26 @@ sudo bash deploy/install.sh --upgrade --instance b        # use the same --insta
 
 Each copy has its own domain, accounts, data, alerts and licence; the existing copy is not changed.
 
+### Demo installation (sales showroom)
+
+A demo installation shows the product with a simulated company (泛宸能源科技 / Fanchen Energy: Brisbane head office, Sydney, Beijing,
+Shenzhen, Luoyang plant, Houston, Munich and public cloud — about 80 servers, network devices and generic devices, 11 websites,
+30 days of history, tickets, on-call and five big screens). Nothing real is contacted: addresses are documentation ranges.
+
+1. Install a separate copy, e.g. `bash deploy/install.sh --instance demo --domain demo.example.com --email you@example.com`.
+2. Add to `/etc/opspulse-demo/monitor.env`: `MONITOR_DEMO=1` and `MONITOR_DEMO_USERS=demo` (and optionally `MONITOR_DEMO_RESET_HOUR=3`),
+   then `systemctl restart opspulse-demo-webapp opspulse-demo-collector`.
+3. Build the data (and install a licence): `set -a; . /etc/opspulse-demo/monitor.env; set +a; python3 /opt/opspulse-demo/tools/demo_reset.py --licence demo.lic`.
+4. Schedule `tools/demo_reset.py` nightly (systemd timer). Each run recreates every demo object, all history and the `demo` account,
+   and keeps your own accounts and platform settings (licence, AI model, branding, sign-in methods, notification channels, audit log).
+
+In demo mode the collector only simulates: snapshots every five minutes with daily load curves and scripted incidents that start
+and recover, website checks, alerts, alert tickets picked up by the on-duty engineer. The `demo` account is an administrator for
+viewing and may change objects, thresholds, maintenance, groups, templates, screens, tickets and on-call; it cannot use the
+terminal, upload files, run commands, send notifications, call other systems, or change sign-in, accounts, passwords, MFA,
+branding, the licence or the AI model. Failed sign-ins never lock it, and it sees masked IP addresses and only its own session.
+The demo password is generated once and shown on the sign-in page.
+
 ### Copy monitored objects from one OpsPulse to another
 
 `tools/config_sync.py` copies groups, custom templates, servers / devices, websites and alert thresholds:

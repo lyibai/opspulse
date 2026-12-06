@@ -59,6 +59,7 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
 | `branding.py` | 品牌与外观：名称、副标题、登录页文字、中性登录页、通知标签、Logo |
 | `aifiles.py` | AI 助手附件（1.3.2）：分片接收（每片 600 KB，低于 Nginx 默认请求上限）、按内容识别图片、文本 / Word / Excel / PowerPoint（不用 XML 解析器，防实体攻击和压缩炸弹）/ PDF（有 pdftotext 时用它）转文字、清理 |
+| `demo.py` | 演示模式（1.4.1）：模拟企业与历史数据、代替采集器的模拟（每 5 分钟 `tick()`）、访客允许操作清单、每晚重置 `reset()`（`tools/demo_reset.py`） |
 | `screens.py` | 监控大屏（1.4）：组件目录（22 种）、内置大屏、布局校验（24 列网格、越界、重叠）、大屏与分享链接、每块大屏一次取数（`collect()`，按查看者范围，缓存 10 秒；分享时不含采集错误、网站地址、工单描述和值班电话） |
 | `tickets.py` | 工单与值班（1.4）：工单（编号、状态流转、SLA 期限、处理过程）、值班、告警自动建单与恢复自动解决（由 `alerts.run_notifications` 调用）、外部接收令牌（只存 SHA-256、每分钟 120 次）、推送 Webhook（HMAC-SHA256，接口来的改动不回推） |
 | `sso.py` | 第三方账号登录（1.3）：Google、Microsoft 个人、Microsoft 365 / Entra ID、Apple、微信、支付宝的授权码流程，绑定 / 自动绑定，一次性 state / 票据；Apple ES256 和支付宝 RSA2 签名用标准库实现 |

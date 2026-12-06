@@ -3201,3 +3201,7 @@ SLA 时限 => SLA targets
 推送成功：%s => Push succeeded: %s
 推送失败：%s => Push failed: %s
 已创建 %s => Created %s
+数据范围 => Data scope
+全部（查看者可见的所有对象） => Everything (all objects the viewer can see)
+只看：%s => Only: %s
+保存后按新的数据范围刷新 => Data follows the new scope after saving

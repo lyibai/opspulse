@@ -332,7 +332,7 @@ const W = {
     return [`<div class="list scroll" style="gap:0">${now.map(p => `<div class="oc"><div class="av">${esc(p.name.slice(0, 1))}</div><div class="who"><b>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b>
       <span>${p.ticket ? '处置 ' + esc(p.ticket.no) + ' · ' + esc(p.ticket.title) : (w.props.show_contact && p.contact ? esc(p.contact) : '值班中')}</span></div>
       <span class="stt ${p.ticket ? 'c-danger' : 'c-ok'}"><i class="dot ${p.ticket ? 'crit' : ''}"></i>${p.ticket ? '处理中' : '在岗'}</span></div>`).join('')}
-      ${up.map(p => `<div class="oc" style="opacity:.6"><div class="av">${esc(p.name.slice(0, 1))}</div><div class="who"><b>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b><span>接班 ${esc(new Date(p.start * 1000).toLocaleString())}</span></div><span class="stt c-muted">待命</span></div>`).join('')}</div>`,
+      ${up.map(p => `<div class="oc" style="opacity:.6"><div class="av">${esc(p.name.slice(0, 1))}</div><div class="who"><b>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b><span>接班 ${(d => pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + ' ' + hm(p.start))(new Date(p.start * 1000))}</span></div><span class="stt c-muted">待命</span></div>`).join('')}</div>`,
       now.length + ' 在岗']; }},
   security:{en:'Security Posture', r(w, D, box){
     const x = D.security; if(!x) return ['<div class="empty">尚未进行安全检查</div>'];
@@ -605,6 +605,7 @@ function renderEditor(){
       ${field('色系', `<select id="sTheme">${Object.entries(S.themes).map(([k, n]) => `<option value="${k}" ${c.theme === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`)}
       <label>主色（留空用色系默认）</label><div class="row2"><input type="color" id="sAccent" value="${c.accent || SWATCH[themeOf()] || '#00e5ff'}"><button type="button" class="btn" id="sAccentClr">${c.accent ? '清除主色 ' + esc(c.accent) : '未设置'}</button></div>
       <label>标志（留空用“品牌与外观”的标志；PNG / JPEG / WebP，≤ 200 KB）</label><div class="row2"><input type="file" id="sLogo" accept="image/png,image/jpeg,image/webp"><button type="button" class="btn" id="sLogoClr" ${c.logo ? '' : 'disabled'}>清除标志</button></div>
+      ${field('数据范围', `<select id="sGroup"><option value="0">全部（查看者可见的所有对象）</option>${(S.groups || []).map(g => `<option value="${g.id}" ${+c.group === g.id ? 'selected' : ''}>只看：${esc(g.name)}</option>`).join('')}</select>`)}
       <div class="row2">${field('刷新间隔（秒）', `<input type="number" id="sRefresh" min="10" max="600" value="${c.refresh || 30}">`)}${field('画布行数（8–48）', `<input type="number" id="sRows" min="8" max="48" value="${c.rows || 20}">`)}</div>
       <label class="ck"><input type="checkbox" id="sTicker" ${c.ticker !== false ? 'checked' : ''}>底部滚动播报</label>
       <div class="sec">用 AI 设计</div>
@@ -642,6 +643,7 @@ function bindEditor(ed){
       const rd = new FileReader(); rd.onload = () => { snapshot(); S.cfg.logo = rd.result; markDirty(); shell(); renderEditor(); }; rd.readAsDataURL(f); return; }
     if(t.id === 'sTheme'){ snapshot(); S.cfg.theme = t.value; try{ localStorage.removeItem(themeKey()); }catch(x){} markDirty(); applyTheme(); paint(); return; }
     if(t.id === 'sAccent'){ snapshot(); S.cfg.accent = t.value; markDirty(); applyTheme(); paint(); renderEditor(); return; }
+    if(t.id === 'sGroup'){ snapshot(); S.cfg.group = +t.value || 0; markDirty(); toast('保存后按新的数据范围刷新'); return; }
     if(t.id === 'sTicker'){ snapshot(); S.cfg.ticker = t.checked; markDirty(); status(); return; }
     if(t.id === 'sRows'){ const n = clamp(parseInt(t.value, 10) || 20, 8, 48); if(S.cfg.widgets.some(x => x.y + x.h > n)){ toast('有组件超出 ' + n + ' 行，请先移动或缩小', true); t.value = S.cfg.rows; return; }
       snapshot(); S.cfg.rows = n; markDirty(); grid(); return; }
@@ -701,7 +703,7 @@ async function save(){
   const b = $('#edSave'); if(b) b.disabled = true;
   try{
     const r = await api(`/api/admin/screens/${encodeURIComponent(S.screens[S.idx].id)}/update`, S.cfg);
-    S.cfg = r.cfg; S.screens[S.idx].cfg = r.cfg; S.screens[S.idx].name = r.cfg.name; S.dirty = false; toast('已保存'); grid(); renderEditor();
+    S.cfg = r.cfg; S.screens[S.idx].cfg = r.cfg; S.screens[S.idx].name = r.cfg.name; S.dirty = false; toast('已保存'); grid(); renderEditor(); load();
   }catch(e){ toast('保存失败：' + e.message, true); if(b) b.disabled = false; }
 }
 window.addEventListener('beforeunload', e => { if(S.dirty){ e.preventDefault(); e.returnValue = ''; } });
@@ -719,7 +721,7 @@ async function boot(){
     }else{
       if(!SID){ const r = await api('/api/screens'); if(!r.screens.length) return msg('还没有大屏，请在控制台“监控大屏”里新建。'); location.replace('/screen/' + r.screens[0].id + location.search); return; }
       const r = await api('/api/screens/' + encodeURIComponent(SID));
-      S.br = r.branding || {}; setCat(r.catalog); S.themes = r.themes || {}; S.canEdit = r.can_edit; S.help = r.help || '';
+      S.br = r.branding || {}; setCat(r.catalog); S.themes = r.themes || {}; S.canEdit = r.can_edit; S.help = r.help || ''; S.groups = r.groups || [];
       S.screens = r.tabs.map(t => t.id === r.screen.id ? {id:t.id, name:t.name, cfg:r.screen.cfg} : {id:t.id, name:t.name});
       S.idx = S.screens.findIndex(s => s.id === r.screen.id);
       S.editing = S.canEdit && Q.get('edit') === '1';

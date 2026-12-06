@@ -45,6 +45,7 @@ import history
 import snmp_probe
 import mfa
 import aifiles
+import demo
 import sso
 import saml
 import ldapauth
@@ -440,7 +441,7 @@ class Handler(BaseHTTPRequestHandler):
     def throttle_keys(self, username):
         """Per-username always; per-IP only when the real client IP is known
         (if Nginx does not pass X-Real-IP every visitor looks like 127.0.0.1, and an IP lock would lock out everyone)."""
-        keys = ["user:" + username.lower()]
+        keys = [] if demo.is_demo_user(username) else ["user:" + username.lower()]   # 1.4.1: nobody can lock the shared demo account
         ip = self.client_ip()
         if ip not in ("127.0.0.1", "::1") or os.environ.get("MONITOR_TRUST_LOCAL_IP") == "1":
             keys.append("ip:" + ip)
@@ -693,6 +694,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.logout()
 
         u = self.require()
+        msg = demo.get_denied(u["username"], path)
+        if msg:
+            raise HttpError(403, msg)
         sc = self.scope(u)
         if path == "/api/me/identities":                    # v2.17
             conn = mdb.connect()
@@ -772,7 +776,10 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         if path == "/api/me/sessions":
-            return self.send(200, {"sessions": self.list_sessions(u["username"], u["sid"])})
+            items = self.list_sessions(u["username"], u["sid"])
+            if demo.is_demo_user(u["username"]):                   # other visitors' devices and addresses stay private
+                items = [x for x in items if x.get("current")]
+            return self.send(200, {"sessions": items})
         if path == "/api/terminal/ws":
             return self.terminal_ws(u, q)
         if path == "/api/ai/chats":
@@ -996,6 +1003,9 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT ts, username, ip, action, target, detail FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))]
             finally:
                 conn.close()
+            if demo.is_demo_user(u["username"]):
+                for r in rows:
+                    r["ip"] = demo.mask_ip(r["ip"])
             return self.send(200, {"items": rows})
         raise HttpError(404, "not found")
 
@@ -1032,6 +1042,11 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/login/passkey/(begin|finish)$", path)
         if m:
             return self.login_passkey(m.group(1))
+        if demo.DEMO:                                                  # 1.4.1: visitors' allow-list (data checks follow later)
+            cu = self.current_user()
+            msg = cu and demo.post_denied(cu["username"], path, None)
+            if msg:
+                raise HttpError(403, msg)
         if path == "/api/me/stepup/begin":
             return self.stepup_begin()
         if path == "/api/me/sessions/revoke-others":
@@ -1117,6 +1132,9 @@ class Handler(BaseHTTPRequestHandler):
         u = self.require()
         data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
                                                path.startswith("/api/admin/screens")) and u["role"] == "admin" else MAX_BODY)
+        msg = demo.post_denied(u["username"], path, data)               # 1.4.1: demo visitors
+        if msg:
+            raise HttpError(403, msg)
         if path.startswith("/api/tickets"):
             return self.tickets_post(u, path, data)
         if path.startswith("/api/admin/agent/"):
@@ -1147,6 +1165,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.admin_post(u, path, data)
 
     def admin_post(self, u, path, data):
+        msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
+        if msg:
+            raise HttpError(403, msg)
         if path.startswith("/api/admin/screens"):
             return self.screens_admin_post(u, path, data)
         if path.startswith("/api/admin/tickets") or path.startswith("/api/admin/oncall"):
@@ -1366,10 +1387,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"screen": s, "branding": self.screen_branding(conn), "catalog": screens.catalog(),
                                        "themes": screens.THEME_LABEL, "can_edit": u["role"] == "admin", "cols": screens.COLS,
                                        "tabs": [{"id": x["id"], "name": x["name"]} for x in screens.list_screens(conn)],
-                                       "help": screens.SCHEMA_HELP, "user": u["username"]})
+                                       "help": screens.SCHEMA_HELP, "user": u["username"], "groups": screens.groups_list(conn)})
         finally:
             conn.close()
-        data = screens.collect(None if sc.everything else sc, screens.sources_of(cfgs), cache_key="u:" + u["username"])
+        gid = cfgs[0].get("group") or 0
+        if gid:
+            conn = mdb.connect()
+            try:
+                sc2 = screens.group_scope(conn, None if sc.everything else sc, gid)
+            finally:
+                conn.close()
+        else:
+            sc2 = None if sc.everything else sc
+        data = screens.collect(sc2, screens.sources_of(cfgs), cache_key="u:%s:g%s" % (u["username"], gid))
         return self.send(200, data)
 
     def screens_admin_get(self, u, path):
@@ -1502,10 +1532,11 @@ class Handler(BaseHTTPRequestHandler):
             if not s:
                 raise HttpError(404, "这个分享链接不包含该大屏")
             sc = grp.scope_for(conn, {"username": owner["username"], "role": owner["role"]})
+            sc = screens.group_scope(conn, None if sc.everything else sc, s["cfg"].get("group") or 0)
         finally:
             conn.close()
-        data = screens.collect(None if sc.everything else sc, screens.sources_of([s["cfg"]]), public=True,
-                               show_contact=bool(r["show_contact"]), cache_key="s:" + r["id"])
+        data = screens.collect(sc, screens.sources_of([s["cfg"]]), public=True,
+                               show_contact=bool(r["show_contact"]), cache_key="s:%s:%s" % (r["id"], s["id"]))
         return self.send(200, data)
 
     def share_unlock(self, token):
@@ -1865,7 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self.audit(u, action, str(site_id), st)
-        if action == "site_create":
+        if action == "site_create" and not demo.DEMO:
             self.check_site_now(site_id)
         return self.send(200, {"ok": True, "id": site_id})
 
@@ -2843,7 +2874,9 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         self.check_probe(s)
-        if s["conn_type"] in mdb.SSH_TYPES:
+        if demo.DEMO:                                                  # 1.4.1: nothing is contacted; the simulator fills in data
+            steps.append({"step": "演示环境：不连接设备，数据由模拟器生成", "ok": True, "message": ""})
+        elif s["conn_type"] in mdb.SSH_TYPES:
             if password:
                 ok, msg = mdb.deploy_key(s, password)
                 steps.append({"step": "部署监控公钥", "ok": ok, "message": msg})

@@ -260,8 +260,10 @@ def get(conn, ref):
 
 def visible(scope, r, servers=None):
     """Scoped accounts see tickets without a target, and tickets about servers / sites they can see."""
-    if scope is None or getattr(scope, "everything", False) or not r["target"]:
+    if scope is None or getattr(scope, "everything", False):
         return True
+    if not r["target"]:
+        return not getattr(scope, "strict", False)                   # group screens: only tickets about their objects
     if servers is None:
         return True
     return r["target"] in servers
@@ -490,12 +492,17 @@ def _brief(r, public):
             "updated_at": r["updated_at"], "overdue": bool(r["status"] in OPEN and r["resolve_due"] and now > r["resolve_due"])}
 
 
-def recent_events(conn, since, limit, public):
+def recent_events(conn, since, limit, public, targets=None, strict=False):
+    """targets: ids the viewer may see (None = everything); strict: leave out tickets without a target."""
     ensure_schema(conn)
     out = []
-    for e in conn.execute("SELECT e.ts, e.kind, e.text, e.username, t.no, t.title, t.priority FROM ticket_events e "
+    for e in conn.execute("SELECT e.ts, e.kind, e.text, e.username, t.no, t.title, t.priority, t.target FROM ticket_events e "
                           "JOIN tickets t ON t.id=e.ticket_id WHERE e.ts>=? AND e.kind IN ('created','status','assign') "
-                          "ORDER BY e.ts DESC LIMIT ?", (since, limit)):
+                          "ORDER BY e.ts DESC LIMIT ?", (since, limit * 5)):
+        if targets is not None and (e["target"] not in targets if (e["target"] or strict) else False):
+            continue
+        if len(out) >= limit:
+            break
         out.append({"ts": e["ts"], "lv": "ticket", "kind": "ticket", "target": e["no"],
                     "t": "%s · %s" % (e["title"][:40], e["text"][:80])})
     return out

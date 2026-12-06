@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 — 06/12/2026
+
+- Demo mode (`MONITOR_DEMO=1`) for public showroom installations: a simulated global company (about 80 servers, network devices, UPS, air conditioning, PDUs, printers, cameras, door controllers, production-line PLCs, solar inverters and meters across seven sites and the cloud), 30 days of history, alerts, tickets, follow-the-sun on-call, security findings and five big screens; the collector simulates instead of connecting, with daily load curves and incidents that start and recover.
+- Visitor accounts (`MONITOR_DEMO_USERS`) can explore and change monitoring objects, thresholds, maintenance, groups, templates, screens, tickets and on-call, but cannot use the terminal, uploads, commands, notifications, integrations, accounts, sign-in, passwords, MFA, branding, the licence or the AI model; they cannot be locked out and see masked IP addresses.
+- Big screens can be limited to one group and its sub-groups ("Data scope" in the editor), e.g. a site or factory screen; share links follow it.
+- `tools/demo_reset.py` rebuilds the demo nightly while keeping the vendor's accounts and platform settings, and can install a licence.
+
 ## 1.4.0 — 06/12/2026
 
 - Big screens ("IT Systems Operations Monitoring Center"): three built-in wall displays (Global overview, Resources & performance, Alert command) built from 22 widgets — KPI cards, traffic and utilisation trends, alert center, event stream, load heatmap, node map by group, service health matrix, top consumers, storage, object table, websites and certificates, ticket queue, incident timeline, tickets & SLA, on-call team, security posture, health radar and free text.
