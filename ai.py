@@ -279,6 +279,12 @@ TOOLS = [
         "description": "Monitored websites: availability, response time, HTTPS certificate expiry, alerts.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
+        "name": "list_tickets",
+        "description": "Tickets (工单) of the built-in ticket system: number, title, priority P1-P4, status, assignee, "
+                       "target, SLA due times; and who is on call now. status: open (default) / all / new / processing / "
+                       "pending / resolved / closed.",
+        "parameters": {"type": "object", "properties": {"status": {"type": "string"}, "q": {"type": "string"}}}}},
+    {"type": "function", "function": {
         "name": "security_baseline",
         "description": "Security overview: score and open critical / warning findings of one server, or of all servers "
                        "if server_id is empty.",
@@ -541,15 +547,59 @@ CONFIG_TOOLS = [
             "username": _S, "auth_source": {"type": "string", "enum": ["local", "ldap", "radius"]}, "ext_name": _S,
             "email": _S, "reason": _S}, "required": ["username", "reason"]}}},
 ]
-CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth"}
+# 1.4.0 big screens and tickets (administrators; save / create / update need approval)
+_WIDGET = {"type": "object", "properties": {"id": _S, "type": _S, "x": {"type": "integer"}, "y": {"type": "integer"},
+                                            "w": {"type": "integer"}, "h": {"type": "integer"}, "title": _S,
+                                            "props": {"type": "object"}}, "required": ["type", "x", "y", "w", "h"]}
+CONFIG_TOOLS += [
+    {"type": "function", "function": {
+        "name": "get_screens",
+        "description": "Big screens (大屏, wall displays): list of screens, the widget catalogue (types, default / minimum "
+                       "size, props with options) and the layout rules. Call before designing or changing a screen.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_screen",
+        "description": "Full layout JSON of one big screen (to modify it with save_screen).",
+        "parameters": {"type": "object", "properties": {"id": _S}, "required": ["id"]}}},
+    {"type": "function", "function": {
+        "name": "save_screen",
+        "description": "Propose creating (no id or a new id) or replacing (existing id) a big screen. Grid: 24 columns x rows "
+                       "(default 20); x+w <= 24, y+h <= rows, widgets must not overlap; fill the whole canvas. theme: auto / "
+                       "cyan / violet / emerald / amber / glacier (light glass blue). Give the COMPLETE widgets list.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "existing screen id to replace, or a new id (lowercase, digits, hyphens)"},
+            "name": _S, "title": _S, "subtitle": _S, "theme": _S, "accent": {"type": "string", "description": "#RRGGBB or empty"},
+            "refresh": {"type": "integer"}, "ticker": {"type": "boolean"}, "rows": {"type": "integer"},
+            "widgets": {"type": "array", "items": _WIDGET}, "reason": _S}, "required": ["name", "widgets", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "create_ticket",
+        "description": "Propose opening a ticket (工单) in the built-in ticket system, e.g. for a problem found while "
+                       "investigating. priority P1 (urgent) .. P4 (low); category incident / request / change / problem; "
+                       "target: server id or site:<id>.",
+        "parameters": {"type": "object", "properties": {
+            "title": _S, "descr": _S, "priority": {"type": "string", "enum": ["P1", "P2", "P3", "P4"]},
+            "category": {"type": "string", "enum": ["incident", "request", "change", "problem"]}, "target": _S,
+            "assignee": _S, "reason": _S}, "required": ["title", "priority", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "update_ticket",
+        "description": "Propose changing a ticket: status (new / processing / pending / resolved / closed), priority, "
+                       "assignee, resolution, and / or add a comment.",
+        "parameters": {"type": "object", "properties": {
+            "no": {"type": "string", "description": "ticket number, e.g. INC-20261206-001"},
+            "status": _S, "priority": _S, "assignee": _S, "resolution": _S, "comment": _S, "reason": _S},
+            "required": ["no", "reason"]}}},
+]
+CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth", "get_screens",
+                                                                 "get_screen"}
 CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监控对象", "delete_server": "删除监控对象",
                 "set_watch": "设置监控项", "add_maintenance": "安排维护窗口", "end_maintenance": "结束维护窗口",
                 "add_site": "添加网站检查", "delete_site": "删除网站检查", "set_thresholds": "修改告警阈值",
                 "save_template": "保存监控模板", "delete_template": "删除监控模板",
                 "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
-                "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式"}
+                "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式",
+                "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单"}
 SECRET_KEYS = ("password", "community", "api_key", "secret", "token", "private_key")
-LONG_ARGS = {"items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
+LONG_ARGS = {"widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
 
 
 def tools_for(cfg, role):
@@ -583,6 +633,10 @@ def config_risk(name, args):
         return "映射组的成员首次登录时会自动开通账号"
     if name == "set_user_login":
         return "改变登录方式后该账号的现有会话会被结束"
+    if name == "save_screen":
+        return "替换大屏 %s 的全部布局" % args.get("id") if args.get("id") else ""
+    if name == "update_ticket" and args.get("status") == "closed":
+        return "关闭工单"
     if name == "save_template":
         cmds = [i.get("cmd") for i in args.get("items") or [] if isinstance(i, dict) and i.get("proto") == "command"]
         if cmds:
@@ -699,6 +753,39 @@ def tool_data(name, args, scope=None):
         return PROVIDERS["get_auth_config"]()
     if name == "test_auth":
         return PROVIDERS["test_auth"](args)
+    if name == "list_tickets":
+        import tickets
+        conn = mdb.connect()
+        try:
+            servers = None
+            if scope is not None and not scope.everything:
+                import groups as grp
+                servers = set(grp.visible_server_ids(conn, scope)) | {"site:%d" % i for i in grp.visible_site_ids(conn, scope)}
+            items = tickets.list_tickets(conn, str(args.get("status") or "open"), str(args.get("q") or "")[:60], limit=50,
+                                         scope=scope, servers=servers)
+            return {"tickets": [{k: t[k] for k in ("no", "title", "priority", "status", "category", "assignee", "target",
+                                                   "source", "created_at", "resolve_due", "overdue")} for t in items],
+                    "oncall_now": tickets.oncall_now(conn)["now"]}
+        finally:
+            conn.close()
+    if name == "get_screens":
+        import screens
+        conn = mdb.connect()
+        try:
+            items = screens.list_screens(conn)
+        finally:
+            conn.close()
+        return {"screens": [{"id": x["id"], "name": x["name"], "widgets": len(x["cfg"].get("widgets") or []),
+                             "theme": x["cfg"].get("theme")} for x in items], "rules": screens.SCHEMA_HELP,
+                "catalog": screens.catalog(), "themes": screens.THEME_LABEL}
+    if name == "get_screen":
+        import screens
+        conn = mdb.connect()
+        try:
+            x = screens.get_screen(conn, str(args.get("id") or ""))
+        finally:
+            conn.close()
+        return dict(x["cfg"], id=x["id"]) if x else {"error": "unknown screen id"}
     if name == "list_servers":
         latest = PROVIDERS["latest"](scope)
         return [compact_server(s) for s in sorted(latest.values(), key=lambda x: (x.get("sort", 0), x["id"]))]

@@ -14,6 +14,8 @@ The back end uses only the Python 3.6+ standard library and the front end has no
 |---|---|
 | Monitoring | CPU, memory, disk, load, network, services and containers, ports, processes; 24-hour / 7-day / 30-day trends. Agentless over SSH (Linux, Windows OpenSSH), SNMP v2c (H3C, Huawei, Cisco, Fortinet), Ping / TCP / HTTP / DNS / NTP, Modbus TCP, Redfish, custom commands |
 | Websites | Availability, status code, response time, keyword, certificate expiry |
+| Big screens | Wall displays with 22 widgets, drag & drop editor, AI-designed layouts, five colour schemes (incl. Glacier Blue light glass) following your branding, fill any resolution, password-protected share links with rotation |
+| Tickets & on-call | Built-in tickets with P1–P4 SLA, automatic tickets from alerts, on-call roster, inbound API and signed webhook for external ticket systems |
 | Alerts | Thresholds with per-server overrides, maintenance windows, WeCom / DingTalk / Feishu / webhook / e-mail, weekly availability report |
 | Security | Configuration baselines, Lynis deep audit, Trivy vulnerability scanning with CISA KEV flags, external exposure (ports, TLS, SSH algorithms, HTTP headers), security scores, "Plan fix / Accept risk" decisions with automatic re-checks, scheduling per group or server |
 | AI assistant | Built-in chat on any OpenAI-compatible model: explains alerts, investigates with read-only commands, drafts templates, configures sign-in methods; every change needs confirmation; give the assistant a nickname (platform default plus per user); attach pictures and documents (PDF, Word, Excel, PowerPoint, logs) |

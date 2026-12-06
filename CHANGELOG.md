@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 — 06/12/2026
+
+- Big screens ("IT Systems Operations Monitoring Center"): three built-in wall displays (Global overview, Resources & performance, Alert command) built from 22 widgets — KPI cards, traffic and utilisation trends, alert center, event stream, load heatmap, node map by group, service health matrix, top consumers, storage, object table, websites and certificates, ticket queue, incident timeline, tickets & SLA, on-call team, security posture, health radar and free text.
+- Drag & drop editor on a 24-column grid (move, resize, keyboard shortcuts, undo); layouts can also be designed by the built-in AI assistant (proposals need approval) or by any external AI via a copyable JSON brief or the agent API (`list_screens`, `get_screen`, `save_screen`).
+- Five colour schemes: Deep Space Cyan, Cyber Violet, Matrix Green, Warm Amber and the new Glacier Blue light-glass scheme. By default a screen follows Branding (logo, name, dark / light); title, subtitle, logo, scheme and accent colour can be set per screen.
+- Screens scale to any window — 4K, 1080p, laptops, ultrawide and portrait — and fill it completely, in or out of full screen (press F).
+- Share links `/s/…` open one or several screens without signing in: optional access password (remembered for 30 days, rate-limited), expiry, rotation and fixed scheme. Shared data follows the creating administrator's scope and leaves out collection errors, website addresses, ticket descriptions and (unless allowed) on-call phone numbers.
+- Tickets: built-in ticket system with P1–P4 priorities, SLA response / resolution targets, activity timeline and permissions (reporter, assignee, group administrators, administrators); tickets can be created automatically from alerts (no duplicates, none during maintenance) and resolved when the alert recovers.
+- On-call roster shown on the big screens, with the ticket each person is working on.
+- External ticket systems: inbound REST API with its own token (`/api/ext/v1/tickets`, upsert by `external_id`, incremental sync, on-call roster sync) and an outbound webhook with HMAC-SHA256 signature; changes received through the API are not pushed back.
+
 ## 1.3.2 — 06/12/2026
 
 - AI assistant attachments: paper-clip button, paste or drag and drop; pictures, PDF, Word, Excel, PowerPoint and text files (logs, configuration, CSV, JSON …), up to 5 per question and 10 MB each, uploaded in 600 KB pieces.

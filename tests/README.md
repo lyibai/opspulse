@@ -16,8 +16,10 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 | `v215_test.py` | Security checks: baseline, Lynis, Trivy, exposure, KEV | sandbox sshd |
 | `install_test.py` | `deploy/install.sh` end to end (OS detection, Nginx / BT panel, certificates, upgrade, `--instance`, uninstall) | root, free ports 80 / 443, nginx |
 | `ui214.py`, `ui215.py`, `ui216.py` | Console UI (sidebar, search, mobile, security pages, AI access page, English) | Playwright + Chrome, sandbox sshd |
+| `v218_test.py` | Big screens and tickets backend: layout validation, built-in screen data, group scope, share links (password, unlock cookie, forgery, password change, throttling, disabled, expiry, new address, disabled creator, redaction), ticket permissions and SLA, on-call, tickets from alerts, inbound API, signed webhook without echo, AI and agent tools (98 checks) | — |
+| `ui218.py` | Big screens in five schemes and at 4K / 1366×768 / ultrawide / portrait (fill, no scrolling), drag & drop editor, share-link password page, tickets, on-call, integration settings, English (27 checks) | Playwright + Chrome |
 
-Helpers: `harness.py` (shared environment, HTTP and WebSocket clients, `setup_db`), `mock_llm.py`, `mock_snmp.py`, `stub_trivy.py`.
+Helpers: `harness.py` (shared environment, HTTP and WebSocket clients, `setup_db`), `mock_llm.py`, `mock_snmp.py`, `stub_trivy.py`, `screen_demo.py` (big-screen demo data).
 
 ## Sandbox SSH server
 

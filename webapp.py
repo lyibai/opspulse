@@ -38,6 +38,8 @@ import branding
 import secscan
 import secsched
 import storage
+import screens
+import tickets
 import groups as grp
 import history
 import snmp_probe
@@ -67,6 +69,7 @@ SESSION_TTL = 12 * 3600
 MAX_BODY = 64 * 1024
 BRANDING_MAX_BODY = 320 * 1024          # logo (200 KB) as base64 in JSON
 AI_FILE_MAX_BODY = 900 * 1024          # 1.3.2: one 600 KB piece of an AI attachment as base64 in JSON
+SHARE_TTL = 30 * 86400                 # 1.4.0: a wall display stays unlocked for 30 days after entering the share password
 AGENT_MAX_BODY = 1900 * 1024          # v2.17: import_config carries a whole configuration (Nginx allows 2 MB)
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
@@ -400,6 +403,7 @@ def get_history(hours=72, server_id=None, scope=None):
 
 
 ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 
 
 def server_status_map(conn):
@@ -650,6 +654,14 @@ class Handler(BaseHTTPRequestHandler):
             except AgentReplied:
                 return
             return self.send(200, {"tools": agentapi.tools_for(ctx), "account": ctx["account"], "scopes": ctx["scopes"]})
+        if path in ("/screen", "/screen/") or re.match(r"^/screen/[a-z0-9-]{2,32}$", path) or \
+                re.match(r"^/s/[A-Za-z0-9_-]{20,64}$", path):                    # 1.4.0: big screens (page shell only)
+            return self.serve_static("screen.html")
+        m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})(/data)?$", path)
+        if m:
+            return self.share_get(m.group(1), bool(m.group(2)), q)
+        if path.startswith("/api/ext/v1/"):                                       # 1.4.0: external ticket system
+            return self.ext_api("GET", path, q)
         if path in ("/api/session", "/api/login"):
             u = self.current_user()
             term, ai_on, sc, lic, brand = "", False, None, None, None
@@ -694,6 +706,14 @@ class Handler(BaseHTTPRequestHandler):
                                    "created_at", "last_used")} for b in bound], "auth_source": src})
         if path == "/api/latest":
             return self.send(200, get_latest(None if sc.everything else sc))
+        if path == "/api/screens" or path.startswith("/api/screens/"):
+            return self.screens_get(u, sc, path, q)
+        if path in ("/api/tickets", "/api/oncall") or path.startswith("/api/tickets/"):
+            return self.tickets_get(u, path, q)
+        if path.startswith("/api/admin/screens") or path.startswith("/api/admin/tickets"):
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.screens_admin_get(u, path) if path.startswith("/api/admin/screens") else self.tickets_admin_get(u, path)
         if path == "/api/groups":
             conn = mdb.connect()
             try:
@@ -985,6 +1005,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.mcp_post()
         if path == "/api/agent/v1/call":
             return self.agent_call()
+        m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})/unlock$", path)
+        if m:
+            return self.share_unlock(m.group(1))
+        if path.startswith("/api/ext/v1/"):
+            return self.ext_api("POST", path, {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         if path == "/api/login":
             return self.login()
         m = re.match(r"^/api/sso/callback/([a-z0-9]+)$", path)
@@ -1090,8 +1115,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
-        data = self.body(BRANDING_MAX_BODY if path in ("/api/admin/branding", "/api/admin/auth") and u["role"] == "admin"
-                         else MAX_BODY)
+        data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
+                                               path.startswith("/api/admin/screens")) and u["role"] == "admin" else MAX_BODY)
+        if path.startswith("/api/tickets"):
+            return self.tickets_post(u, path, data)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
         if path == "/api/admin/license":
@@ -1120,6 +1147,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.admin_post(u, path, data)
 
     def admin_post(self, u, path, data):
+        if path.startswith("/api/admin/screens"):
+            return self.screens_admin_post(u, path, data)
+        if path.startswith("/api/admin/tickets") or path.startswith("/api/admin/oncall"):
+            return self.tickets_admin_post(u, path, data)
         if path == "/api/admin/auth":
             return self.auth_save(u, data)
         if path == "/api/admin/auth/test":
@@ -1307,6 +1338,416 @@ class Handler(BaseHTTPRequestHandler):
         raise HttpError(404, "not found")
 
     # ---- service detail (read-only, any signed-in user)
+    # ------------------------------------------------------------------ 1.4.0 big screens
+    def screen_branding(self, conn):
+        b = branding.load(conn)
+        return {"name": b["name"] or branding.DEFAULTS["name"], "name_en": b["name_en"], "tagline": b["tagline"] or branding.DEFAULTS["tagline"],
+                "logo": b["logo"], "theme_default": b["theme_default"]}
+
+    def screens_get(self, u, sc, path, q):
+        conn = mdb.connect()
+        try:
+            if path == "/api/screens":
+                items = screens.list_screens(conn)
+                return self.send(200, {"screens": items, "catalog": screens.catalog(), "themes": screens.THEME_LABEL,
+                                       "branding": self.screen_branding(conn), "can_edit": u["role"] == "admin",
+                                       "cols": screens.COLS, "help": screens.SCHEMA_HELP})
+            if path == "/api/screens/catalog":
+                return self.send(200, {"catalog": screens.catalog(), "help": screens.SCHEMA_HELP, "themes": screens.THEME_LABEL})
+            m = re.match(r"^/api/screens/([a-z0-9-]{2,32})(/data)?$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            s = screens.get_screen(conn, m.group(1))
+            if not s:
+                raise HttpError(404, "大屏不存在")
+            if m.group(2):
+                cfgs = [s["cfg"]]
+            else:
+                return self.send(200, {"screen": s, "branding": self.screen_branding(conn), "catalog": screens.catalog(),
+                                       "themes": screens.THEME_LABEL, "can_edit": u["role"] == "admin", "cols": screens.COLS,
+                                       "tabs": [{"id": x["id"], "name": x["name"]} for x in screens.list_screens(conn)],
+                                       "help": screens.SCHEMA_HELP, "user": u["username"]})
+        finally:
+            conn.close()
+        data = screens.collect(None if sc.everything else sc, screens.sources_of(cfgs), cache_key="u:" + u["username"])
+        return self.send(200, data)
+
+    def screens_admin_get(self, u, path):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/screens/shares":
+                return self.send(200, {"shares": screens.list_shares(conn, self.public_base())})
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def public_base(self):
+        host = self.site_name()
+        return ("https://" + host) if host else ""
+
+    def screens_admin_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/screens":
+                    src = None
+                    if data.get("copy_from"):
+                        src = screens.get_screen(conn, str(data["copy_from"]))
+                        if not src:
+                            raise HttpError(404, "要复制的大屏不存在")
+                    cfg = dict(src["cfg"]) if src else {"widgets": [], "theme": "auto"}
+                    cfg.update({k: v for k, v in data.items() if k in ("name", "title", "subtitle", "logo", "theme", "accent",
+                                                                       "refresh", "ticker", "rows", "widgets")})
+                    cfg = screens.clean_screen(cfg, branding.check_logo)
+                    sid = screens.save_screen(conn, str(data.get("id") or ""), cfg, u["username"])
+                    self.audit(u, "screen_create", sid, "%s（%d 个组件）%s" % (cfg["name"], len(cfg["widgets"]),
+                                                                          "，复制自 " + src["id"] if src else ""))
+                    return self.send(200, {"ok": True, "id": sid})
+                if path == "/api/admin/screens/reorder":
+                    screens.reorder(conn, [str(x) for x in data.get("ids") or []])
+                    return self.send(200, {"ok": True})
+                if path == "/api/admin/screens/shares":
+                    shid = screens.create_share(conn, data, data.get("password"), u["username"])
+                    r = conn.execute("SELECT * FROM screen_shares WHERE id=?", (shid,)).fetchone()
+                    item = screens.public_share(r, self.public_base())
+                    self.audit(u, "screen_share_create", shid, "%s：%s，%s%s" % (item["name"] or "分享", "、".join(item["screens"]),
+                                                                              "有访问密码" if item["password"] else "无密码",
+                                                                              "，有效期至 " + time.strftime("%d/%m/%Y %H:%M", time.localtime(item["expires"])) if item["expires"] else ""))
+                    return self.send(200, {"ok": True, "share": item})
+                m = re.match(r"^/api/admin/screens/shares/([0-9a-f]{12})/(update|delete)$", path)
+                if m:
+                    if m.group(2) == "delete":
+                        if not screens.delete_share(conn, m.group(1)):
+                            raise HttpError(404, "分享链接不存在")
+                        self.audit(u, "screen_share_delete", m.group(1))
+                        return self.send(200, {"ok": True})
+                    screens.update_share(conn, m.group(1), data, data.get("password"), bool(data.get("clear_password")),
+                                         bool(data.get("new_token")))
+                    r = conn.execute("SELECT * FROM screen_shares WHERE id=?", (m.group(1),)).fetchone()
+                    self.audit(u, "screen_share_update", m.group(1), "、".join(k for k in ("screens", "name", "password", "clear_password",
+                                                                                           "new_token", "expires", "enabled", "theme",
+                                                                                           "rotate", "show_contact") if k in data))
+                    return self.send(200, {"ok": True, "share": screens.public_share(r, self.public_base())})
+                m = re.match(r"^/api/admin/screens/([a-z0-9-]{2,32})/(update|delete)$", path)
+                if m:
+                    sid = m.group(1)
+                    old = screens.get_screen(conn, sid)
+                    if not old:
+                        raise HttpError(404, "大屏不存在")
+                    if m.group(2) == "delete":
+                        screens.delete_screen(conn, sid)
+                        self.audit(u, "screen_delete", sid, old["name"])
+                        return self.send(200, {"ok": True})
+                    cfg = dict(old["cfg"])
+                    cfg.update({k: v for k, v in data.items() if k in ("name", "title", "subtitle", "logo", "theme", "accent",
+                                                                       "refresh", "ticker", "rows", "widgets")})
+                    cfg = screens.clean_screen(cfg, branding.check_logo)
+                    screens.save_screen(conn, sid, cfg, u["username"])
+                    self.audit(u, "screen_update", sid, "%s（%d 个组件）" % (cfg["name"], len(cfg["widgets"])))
+                    return self.send(200, {"ok": True, "id": sid, "cfg": cfg})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def share_cookie_name(self, shid):
+        return "msh_" + shid
+
+    def share_sig(self, r, exp):
+        return hmac.new(SECRET.encode(), ("share|%s|%s|%s|%d" % (r["id"], r["token"], r["pw_hash"], exp)).encode(),
+                        hashlib.sha256).hexdigest()
+
+    def share_unlocked(self, r):
+        if not r["pw_hash"]:
+            return True
+        cookies = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                cookies[k] = v
+        v = cookies.get(self.share_cookie_name(r["id"]), "")
+        exp, _, sig = v.partition(".")
+        try:
+            exp = int(exp)
+        except ValueError:
+            return False
+        return exp > time.time() and hmac.compare_digest(sig, self.share_sig(r, exp))
+
+    def share_get(self, token, data_part, q):
+        conn = mdb.connect()
+        try:
+            r = screens.share_by_token(conn, token)
+            if not r:
+                raise HttpError(404, "分享链接无效、已停用或已过期")
+            owner = conn.execute("SELECT username, role FROM users WHERE username=? AND enabled=1", (r["created_by"],)).fetchone()
+            if not owner or owner["role"] != "admin":
+                raise HttpError(410, "创建这个分享链接的管理员账号已停用，链接已失效")
+            br = self.screen_branding(conn)
+            if not self.share_unlocked(r):
+                return self.send(401 if data_part else 200, {"need_password": True, "name": r["name"],
+                                                             "branding": {"logo": br["logo"], "theme_default": br["theme_default"]}})
+            ids = json.loads(r["screens"] or "[]")
+            items = [s for s in (screens.get_screen(conn, i) for i in ids) if s]
+            if not items:
+                raise HttpError(404, "分享的大屏已被删除")
+            if not data_part:
+                conn.execute("UPDATE screen_shares SET views=views+1, last_used=? WHERE id=?", (int(time.time()), r["id"]))
+                conn.commit()
+                return self.send(200, {"share": {"name": r["name"], "rotate": r["rotate"], "theme": r["theme"]},
+                                       "screens": [{"id": s["id"], "name": s["name"], "cfg": s["cfg"]} for s in items],
+                                       "branding": br, "catalog": screens.catalog(), "themes": screens.THEME_LABEL})
+            want = q.get("screen") or items[0]["id"]
+            s = next((x for x in items if x["id"] == want), None)
+            if not s:
+                raise HttpError(404, "这个分享链接不包含该大屏")
+            sc = grp.scope_for(conn, {"username": owner["username"], "role": owner["role"]})
+        finally:
+            conn.close()
+        data = screens.collect(None if sc.everything else sc, screens.sources_of([s["cfg"]]), public=True,
+                               show_contact=bool(r["show_contact"]), cache_key="s:" + r["id"])
+        return self.send(200, data)
+
+    def share_unlock(self, token):
+        data = self.body()
+        keys = ["share:" + token[:12]]
+        ip = self.client_ip()
+        if ip not in ("127.0.0.1", "::1"):
+            keys.append("ip:" + ip)
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        conn = mdb.connect()
+        try:
+            r = screens.share_by_token(conn, token)
+            if not r:
+                raise HttpError(404, "分享链接无效、已停用或已过期")
+            if r["pw_hash"] and not mdb.check_password(str(data.get("password") or ""), r["pw_hash"]):
+                THROTTLE.fail(*keys)
+                mdb.audit("", ip, "screen_share_fail", r["id"], "访问密码错误")
+                raise HttpError(403, "访问密码不正确")
+        finally:
+            conn.close()
+        THROTTLE.reset(*keys)
+        exp = int(time.time()) + SHARE_TTL
+        if r["expires"]:
+            exp = min(exp, int(r["expires"]))
+        cookie = "%s=%d.%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
+            self.share_cookie_name(r["id"]), exp, self.share_sig(r, exp), max(60, exp - int(time.time())))
+        return self.send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+
+    # ------------------------------------------------------------------ 1.4.0 tickets and on-call
+    def ticket_scope_servers(self, u):
+        sc = self.scope(u)
+        if sc.everything:
+            return None
+        conn = mdb.connect()
+        try:
+            return set(grp.visible_server_ids(conn, sc)) | {"site:%d" % i for i in grp.visible_site_ids(conn, sc)}
+        finally:
+            conn.close()
+
+    def tickets_get(self, u, path, q):
+        servers = self.ticket_scope_servers(u)
+        conn = mdb.connect()
+        try:
+            tickets.ensure_schema(conn)
+            if path == "/api/oncall":
+                return self.send(200, {"items": tickets.list_oncall(conn, include_past=q.get("past") == "1"),
+                                       "now": int(time.time())})
+            if path == "/api/tickets":
+                try:
+                    limit = int(q.get("limit") or 200)
+                except ValueError:
+                    limit = 200
+                assignee = u["username"] if q.get("mine") == "1" else None
+                items = tickets.list_tickets(conn, q.get("status", "open"), q.get("q", "")[:60], q.get("priority", ""),
+                                             assignee, limit, scope=self.scope(u), servers=servers)
+                cfg = tickets.load_settings(conn)
+                return self.send(200, {"items": items, "counts": tickets.counts(conn),
+                                       "options": tickets.public_settings(cfg)["options"], "sla": cfg["sla"],
+                                       "can_manage": u["role"] == "admin" or bool(self.scope(u).manage),
+                                       "users": [r[0] for r in conn.execute("SELECT username FROM users WHERE enabled=1 ORDER BY username")],
+                                       "targets": self.ticket_targets(conn, servers)})
+            m = re.match(r"^/api/tickets/([A-Z]{3}-\d{8}-\d{3,5})$", path)
+            if m:
+                r = tickets.get(conn, m.group(1))
+                if not r or not tickets.visible(self.scope(u), r, servers):
+                    raise HttpError(404, "工单不存在")
+                return self.send(200, {"ticket": tickets._row(r), "events": tickets.events_of(conn, r["id"]),
+                                       "can_edit": self.ticket_can_edit(u, r)})
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def ticket_targets(self, conn, servers):
+        out = [{"id": s["id"], "name": s["name"]} for s in mdb.list_servers(conn) if servers is None or s["id"] in servers]
+        out += [{"id": "site:%d" % r["id"], "name": "网站 " + r["name"]} for r in conn.execute("SELECT id, name FROM sites")
+                if servers is None or "site:%d" % r["id"] in servers]
+        return out
+
+    def ticket_can_edit(self, u, r):
+        return u["role"] == "admin" or bool(self.scope(u).manage) or u["username"] in (r["assignee"], r["reporter"])
+
+    def tickets_post(self, u, path, data):
+        servers = self.ticket_scope_servers(u)
+        tickets.SITE[0] = self.site_name() or tickets.SITE[0]
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/tickets":
+                    tgt = str(data.get("target") or "")
+                    if tgt and servers is not None and tgt not in servers:
+                        raise HttpError(403, "不能为你看不到的对象创建工单")
+                    src = "ai" if self.client_ip() == "AI" else "manual"
+                    r = tickets.create(conn, data, u["username"], source=src)
+                    self.audit(u, "ticket_create", r["no"], "%s %s" % (r["priority"], r["title"][:100]))
+                    return self.send(200, {"ok": True, "ticket": tickets._row(r)})
+                m = re.match(r"^/api/tickets/([A-Z]{3}-\d{8}-\d{3,5})/(update|delete)$", path)
+                if m:
+                    r = tickets.get(conn, m.group(1))
+                    if not r or not tickets.visible(self.scope(u), r, servers):
+                        raise HttpError(404, "工单不存在")
+                    if m.group(2) == "delete":
+                        if u["role"] != "admin":
+                            raise HttpError(403, "需要管理员权限")
+                        tickets.delete(conn, r["id"])
+                        self.audit(u, "ticket_delete", r["no"], r["title"][:100])
+                        return self.send(200, {"ok": True})
+                    fields = [k for k in data if k not in ("comment",)]
+                    if fields and not self.ticket_can_edit(u, r):
+                        raise HttpError(403, "只有处理人、提交人、分组管理员或管理员可以修改工单；你可以添加备注")
+                    tgt = data.get("target")
+                    if tgt and servers is not None and tgt not in servers:
+                        raise HttpError(403, "不能关联你看不到的对象")
+                    r2, changes = tickets.update(conn, r["id"], data, u["username"])
+                    if changes or data.get("comment"):
+                        self.audit(u, "ticket_update", r["no"], "、".join(sorted(changes)) + ("（备注）" if data.get("comment") else ""))
+                    return self.send(200, {"ok": True, "ticket": tickets._row(r2), "events": tickets.events_of(conn, r2["id"])})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def tickets_admin_get(self, u, path):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/tickets/settings":
+                return self.send(200, dict(tickets.public_settings(tickets.load_settings(conn)), base=self.public_base()))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def tickets_admin_post(self, u, path, data):
+        tickets.SITE[0] = self.site_name() or tickets.SITE[0]
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/tickets/settings":
+                    cfg = tickets.save_settings(conn, data)
+                    self.audit(u, "ticket_settings", "", "、".join(k for k in ("sla", "auto", "inbound", "outbound") if k in data))
+                    return self.send(200, dict(tickets.public_settings(cfg), ok=True))
+                if path == "/api/admin/tickets/token":
+                    if data.get("action") == "revoke":
+                        tickets.token_action(conn, "revoke")
+                        self.audit(u, "ticket_token_revoke", "")
+                        return self.send(200, {"ok": True})
+                    self.verify_again(u, data)
+                    token = tickets.token_action(conn, "create")
+                    self.audit(u, "ticket_token_create", "", "末四位 " + token[-4:])
+                    return self.send(200, {"ok": True, "token": token})
+                if path == "/api/admin/tickets/test-push":
+                    ok, status = tickets.test_push(conn)
+                    self.audit(u, "ticket_push_test", "", status)
+                    return self.send(200, {"ok": ok, "status": status})
+                if path == "/api/admin/oncall":
+                    sid = tickets.save_shift(conn, None, data)
+                    self.audit(u, "oncall_add", str(sid), "%s %s" % (data.get("name", ""), data.get("role", "")))
+                    return self.send(200, {"ok": True, "id": sid})
+                m = re.match(r"^/api/admin/oncall/(\d+)/(update|delete)$", path)
+                if m:
+                    if m.group(2) == "delete":
+                        if not tickets.delete_shift(conn, m.group(1)):
+                            raise HttpError(404, "值班记录不存在")
+                        self.audit(u, "oncall_delete", m.group(1))
+                        return self.send(200, {"ok": True})
+                    tickets.save_shift(conn, m.group(1), data)
+                    self.audit(u, "oncall_update", m.group(1), "%s %s" % (data.get("name", ""), data.get("role", "")))
+                    return self.send(200, {"ok": True})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def ext_api(self, method, path, q):
+        """Inbound API for an external ticket system (Bearer tkt_… token, JSON, no cookies)."""
+        conn = mdb.connect()
+        try:
+            try:
+                if not tickets.authenticate(conn, self.headers.get("Authorization")):
+                    mdb.audit("api:tickets", self.client_ip(), "ticket_api_denied", path[:80])
+                    raise HttpError(401, "invalid or disabled token")
+            except mdb.ValidationError as e:
+                raise HttpError(429, str(e))
+            data = {}
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MAX_BODY:
+                    raise HttpError(413, "request too large")
+                try:
+                    data = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+                except ValueError:
+                    raise HttpError(400, "invalid JSON")
+                if not isinstance(data, dict):
+                    raise HttpError(400, "JSON object expected")
+            who, ip = "api:tickets", self.client_ip()
+            try:
+                if path == "/api/ext/v1/tickets" and method == "GET":
+                    try:
+                        since, limit = int(q.get("since") or 0), int(q.get("limit") or 100)
+                    except ValueError:
+                        raise HttpError(400, "since / limit must be integers")
+                    items = tickets.list_tickets(conn, q.get("status", "all"), q.get("q", "")[:60], q.get("priority", ""),
+                                                 None, limit, since)
+                    return self.send(200, {"items": [tickets.payload("sync", r, {})["ticket"] for r in items],
+                                           "ts": int(time.time())})
+                if path == "/api/ext/v1/tickets" and method == "POST":
+                    ext = str(data.get("external_id") or "")
+                    r = conn.execute("SELECT * FROM tickets WHERE external_id=? AND external_id<>''", (ext,)).fetchone() if ext else None
+                    if r:
+                        r2, changes = tickets.update(conn, r["id"], {k: v for k, v in data.items() if k != "external_id"}, who, source="api")
+                        mdb.audit(who, ip, "ticket_api_update", r2["no"], "、".join(sorted(changes)))
+                        return self.send(200, {"ok": True, "created": False, "ticket": tickets.payload("sync", r2, {})["ticket"]})
+                    r = tickets.create(conn, data, who, source="api")
+                    mdb.audit(who, ip, "ticket_api_create", r["no"], r["title"][:100])
+                    return self.send(200, {"ok": True, "created": True, "ticket": tickets.payload("sync", r, {})["ticket"]})
+                m = re.match(r"^/api/ext/v1/tickets/([A-Za-z0-9._:#@+-]{1,80})$", path)
+                if m:
+                    ref = m.group(1)
+                    r = tickets.get(conn, ref) if tickets.RE_NO.match(ref) else \
+                        conn.execute("SELECT * FROM tickets WHERE external_id=?", (ref,)).fetchone()
+                    if not r:
+                        raise HttpError(404, "ticket not found")
+                    if method == "GET":
+                        return self.send(200, {"ticket": tickets.payload("sync", r, {})["ticket"],
+                                               "events": tickets.events_of(conn, r["id"])})
+                    r2, changes = tickets.update(conn, r["id"], data, who, source="api")
+                    mdb.audit(who, ip, "ticket_api_update", r2["no"], "、".join(sorted(changes)))
+                    return self.send(200, {"ok": True, "ticket": tickets.payload("sync", r2, {})["ticket"]})
+                if path == "/api/ext/v1/oncall":
+                    if method == "GET":
+                        return self.send(200, {"items": tickets.list_oncall(conn)})
+                    n = tickets.replace_api_roster(conn, data.get("items"))
+                    mdb.audit(who, ip, "oncall_api_sync", "", "%d 条" % n)
+                    return self.send(200, {"ok": True, "count": n})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
     def service_detail(self, u, q):
         conn = mdb.connect()
         try:
@@ -3568,6 +4009,33 @@ def apply_config(username, tool, args, secrets):
         if tool == "add_site":
             h.admin_post(u, "/api/admin/sites", {k: a[k] for k in ("name", "url", "keyword", "cert_warn", "cert_crit") if k in a})
             return True, "已添加网站检查：%s" % a.get("url")
+        if tool == "save_screen":                       # 1.4.0
+            sid = str(a.get("id") or "")
+            body = {k: a[k] for k in ("name", "title", "subtitle", "theme", "accent", "refresh", "ticker", "rows", "widgets") if k in a}
+            conn = mdb.connect()
+            try:
+                exists = bool(sid and screens.get_screen(conn, sid))
+            finally:
+                conn.close()
+            if exists:
+                h.admin_post(u, "/api/admin/screens/%s/update" % sid, body)
+            else:
+                h.admin_post(u, "/api/admin/screens", dict(body, id=sid))
+                sid = h.result[1]["id"]
+            return True, "已%s大屏「%s」（%d 个组件），打开：/screen/%s" % ("更新" if exists else "创建", a.get("name"),
+                                                               len(a.get("widgets") or []), sid)
+        if tool == "create_ticket":
+            h.tickets_post(u, "/api/tickets", {k: a[k] for k in ("title", "descr", "priority", "category", "target", "assignee")
+                                               if k in a})
+            t = h.result[1]["ticket"]
+            return True, "已创建工单 %s（%s）" % (t["no"], t["priority"])
+        if tool == "update_ticket":
+            no = str(a.get("no") or "")
+            if not tickets.RE_NO.match(no):
+                return False, "工单编号格式不对：%s" % no
+            h.tickets_post(u, "/api/tickets/%s/update" % no, {k: a[k] for k in ("status", "priority", "assignee", "resolution",
+                                                                               "comment") if k in a})
+            return True, "已修改工单 %s" % no
         if tool == "delete_site":
             h.admin_post(u, "/api/admin/sites/%d/delete" % int(a.get("site_id") or 0), {})
             return True, "已删除网站检查"

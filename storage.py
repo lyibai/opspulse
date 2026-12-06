@@ -147,7 +147,8 @@ def usage(conn):
     pages = conn.execute("PRAGMA page_count").fetchone()[0]
     free = conn.execute("PRAGMA freelist_count").fetchone()[0]
     counts = {}
-    for t in ("snapshots", "site_checks", "audit_log", "alert_events", "ai_chats", "uploads", "sec_history", "sec_state"):
+    for t in ("snapshots", "site_checks", "audit_log", "alert_events", "ai_chats", "uploads", "sec_history", "sec_state",
+              "tickets"):
         try:
             counts[t] = conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
         except Exception:
@@ -226,6 +227,11 @@ def purge(conn, cfg, now):
         conn.execute("DELETE FROM sec_state WHERE state='fixed' AND at < ?", (now - 365 * DAY,))
     except Exception:
         pass                                         # tables appear with the first security scan
+    try:                                             # 1.4.0: closed tickets and past on-call shifts follow the audit days
+        import tickets
+        n["tickets"] = tickets.cleanup(conn, cfg["audit_days"])
+    except Exception:
+        pass
     return n
 
 

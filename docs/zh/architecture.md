@@ -1,6 +1,6 @@
 # 架构与代码说明
 
-适用版本：OpsPulse 1.2。面向维护和二次开发：系统由哪些部分组成、每个文件做什么、数据放在哪里、改代码要注意什么。
+适用版本：OpsPulse 1.4。面向维护和二次开发：系统由哪些部分组成、每个文件做什么、数据放在哪里、改代码要注意什么。
 部署见 [installation.md](installation.md)，功能见 [user-guide.md](user-guide.md)，AI 接入见 [ai-integration.md](ai-integration.md)，许可证见 [licensing.md](licensing.md)。
 
 ## 1. 总体结构
@@ -59,6 +59,8 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
 | `branding.py` | 品牌与外观：名称、副标题、登录页文字、中性登录页、通知标签、Logo |
 | `aifiles.py` | AI 助手附件（1.3.2）：分片接收（每片 600 KB，低于 Nginx 默认请求上限）、按内容识别图片、文本 / Word / Excel / PowerPoint（不用 XML 解析器，防实体攻击和压缩炸弹）/ PDF（有 pdftotext 时用它）转文字、清理 |
+| `screens.py` | 监控大屏（1.4）：组件目录（22 种）、内置大屏、布局校验（24 列网格、越界、重叠）、大屏与分享链接、每块大屏一次取数（`collect()`，按查看者范围，缓存 10 秒；分享时不含采集错误、网站地址、工单描述和值班电话） |
+| `tickets.py` | 工单与值班（1.4）：工单（编号、状态流转、SLA 期限、处理过程）、值班、告警自动建单与恢复自动解决（由 `alerts.run_notifications` 调用）、外部接收令牌（只存 SHA-256、每分钟 120 次）、推送 Webhook（HMAC-SHA256，接口来的改动不回推） |
 | `sso.py` | 第三方账号登录（1.3）：Google、Microsoft 个人、Microsoft 365 / Entra ID、Apple、微信、支付宝的授权码流程，绑定 / 自动绑定，一次性 state / 票据；Apple ES256 和支付宝 RSA2 签名用标准库实现 |
 | `saml.py` | SAML 2.0 服务提供方（1.3）：AuthnRequest、IdP 元数据、exc-c14n 规范化与签名校验、防签名包装、受众 / 接收方 / 请求编号 / 有效期 / 一次性校验 |
 | `ldapauth.py` | AD / LDAP 登录（1.3）：最小 LDAPv3 客户端（LDAPS、StartTLS、简单绑定、搜索、嵌套组），过滤器按 BER 构造防注入，组映射角色与自动开通 |
@@ -99,6 +101,8 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `groups`、`group_members` | 分组与成员 |
 | `sec_state`、`sec_history` | 安全检查当前结果与历史 |
 | `ai_chats`、`ai_actions` | AI 对话、AI 提出的待确认操作 |
+| `screens`、`screen_shares` | 大屏布局（JSON）、分享链接（地址令牌、密码哈希、有效期、轮播、色系、创建人）（1.4） |
+| `tickets`、`ticket_events`、`oncall` | 工单、处理过程、值班（1.4）；对接设置在 `meta` 的 `tickets` |
 | `api_tokens`、`fix_requests` | AI 接入令牌（只存 SHA-256）、修复 / 运维申请与报告 |
 | `uploads`、`upload_targets` | 文件上传记录 |
 | `audit_log` | 操作日志（180 天） |

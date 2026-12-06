@@ -38,7 +38,7 @@ const ROUTES = {
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  system:{title:'系统设置',admin:true},
+  system:{title:'系统设置',admin:true}, screens:{title:'监控大屏'}, tickets:{title:'工单与值班'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 

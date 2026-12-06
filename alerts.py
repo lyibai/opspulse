@@ -397,6 +397,7 @@ def run_notifications(now=None):
                     continue
                 current[(sid, a["key"])] = a
         events = []
+        fired, resolved = [], []                   # 1.4.0: for alert → ticket
         quiet = silenced_targets(conn, now)        # v2.5: maintenance — record, but do not notify (yet)
         levels = set(ncfg["levels"]) if ncfg["enabled"] else set()   # 总开关关闭时不记“已通知”，开启后会补发当前告警
         repeat = int(ncfg["repeat_minutes"] or 0) * 60
@@ -409,10 +410,13 @@ def run_notifications(now=None):
                              (key[0], key[1], a["lv"], a["t"], now, now if notify_it else 0))
                 conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
                              (now, key[0], key[1], a["lv"], "fire", a["t"], 1 if silenced else 0))
+                fired.append((key[0], key[1], a["lv"], a["t"], silenced))
                 if notify_it:
                     events.append(("fire", key[0], a))
             else:
                 changed = st["level"] != a["lv"]
+                if changed and a["lv"] == "crit":
+                    fired.append((key[0], key[1], a["lv"], a["t"], silenced))   # escalated warn → crit
                 due = st["last_notified"] and repeat and now - st["last_notified"] >= repeat
                 first = not st["last_notified"]
                 if notify_it and (changed or first or due):
@@ -434,12 +438,19 @@ def run_notifications(now=None):
             conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
                          (now, key[0], key[1], st["level"], "resolve", st["message"],
                           1 if is_silenced(quiet, key[0]) else 0))
+            resolved.append((key[0], key[1], st["message"]))
             s = servers.get(key[0])
             if s and s.get("notify", 1) and st["last_notified"] and ncfg["recovery"]:
                 events.append(("resolve", key[0], {"key": key[1], "lv": "ok", "t": st["message"], "since": st["since"]}))
         conn.commit()
     finally:
         conn.close()
+    if fired or resolved:
+        try:
+            import tickets
+            tickets.from_alerts(fired, resolved, {k: v.get("name", k) for k, v in servers.items()})
+        except Exception as e:                     # a ticket problem must never stop alerting
+            print("tickets from alerts:", type(e).__name__, e, flush=True)
     if events and ncfg["enabled"]:
         send(ncfg, *format_events(events, servers, ncfg, now))
     return events

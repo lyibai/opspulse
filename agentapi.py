@@ -1587,6 +1587,39 @@ def ops_report(r):
     return "\n".join(out)
 
 
+# ------------------------------------------------------------------ 1.4.0 big screens and tickets
+def t_screens(ctx, a):
+    import ai
+    return ai.tool_data("get_screens", {}, ctx["scope"])
+
+
+def t_screen(ctx, a):
+    import ai
+    return ai.tool_data("get_screen", {"id": a.get("id")}, ctx["scope"])
+
+
+def t_save_screen(ctx, a):
+    if ctx["scope"] is not None:
+        raise ToolError("只有管理员账号的令牌可以修改大屏")
+    if not isinstance(a.get("widgets"), list):
+        raise ToolError("widgets 必须是完整的组件列表")
+    return _apply(ctx, "save_screen", {k: a[k] for k in ("id", "name", "title", "subtitle", "theme", "accent", "refresh",
+                                                         "ticker", "rows", "widgets") if k in a})
+
+
+def t_tickets(ctx, a):
+    import ai
+    return ai.tool_data("list_tickets", {"status": a.get("status"), "q": a.get("q")}, ctx["scope"])
+
+
+def t_create_ticket(ctx, a):
+    return _apply(ctx, "create_ticket", {k: a[k] for k in ("title", "descr", "priority", "category", "target", "assignee") if k in a})
+
+
+def t_update_ticket(ctx, a):
+    return _apply(ctx, "update_ticket", {k: a[k] for k in ("no", "status", "priority", "assignee", "resolution", "comment") if k in a})
+
+
 # ------------------------------------------------------------------ tool registry
 _S = {"type": "string"}
 _SI = {"type": "string", "description": "服务器 ID（见 get_overview）"}
@@ -1624,6 +1657,27 @@ TOOLS = [
      "返回的 keys 列出需要信任本平台监控公钥的服务器。",
      {"config": {"type": "object"}, "apply": {"type": "boolean"}, "update": {"type": "boolean"},
       "local_map": {"type": "object"}, "skip": {"type": "array", "items": _S}, "thresholds": {"type": "boolean"}}, ["config"]),
+    ("list_screens", "read", t_screens, "大屏（运行状态监控中心）：已有大屏列表、组件目录（类型、默认 / 最小尺寸、属性选项）和布局规则。设计或修改大屏前先调用。",
+     {}, []),
+    ("get_screen", "read", t_screen, "一块大屏的完整布局 JSON（修改后用 save_screen 整体保存）。", {"id": _S}, ["id"]),
+    ("list_tickets", "read", t_tickets, "工单列表（编号、标题、优先级 P1–P4、状态、处理人、关联对象、SLA）和当前值班人员。",
+     {"status": {"type": "string", "enum": ["open", "all", "new", "processing", "pending", "resolved", "closed"]}, "q": _S}, []),
+    ("save_screen", "manage", t_save_screen,
+     "创建或整体替换一块大屏（需管理员账号的令牌）。24 列 × rows 行网格（默认 20），x+w≤24、y+h≤rows，组件不能重叠，尽量铺满画布。"
+     "theme：auto / cyan / violet / emerald / amber / glacier（浅色玻璃）。widgets 必须是完整列表。",
+     {"id": _S, "name": _S, "title": _S, "subtitle": _S, "theme": _S, "accent": _S, "refresh": {"type": "integer"},
+      "ticker": {"type": "boolean"}, "rows": {"type": "integer"},
+      "widgets": {"type": "array", "items": {"type": "object", "properties": {
+          "id": _S, "type": _S, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"},
+          "h": {"type": "integer"}, "title": _S, "props": {"type": "object"}}, "required": ["type", "x", "y", "w", "h"]}}},
+     ["name", "widgets"]),
+    ("create_ticket", "manage", t_create_ticket, "在平台工单系统中新建工单：priority P1–P4，category incident / request / change / problem，"
+     "target 为服务器 ID 或 site:<id>。",
+     {"title": _S, "descr": _S, "priority": {"type": "string", "enum": ["P1", "P2", "P3", "P4"]},
+      "category": {"type": "string", "enum": ["incident", "request", "change", "problem"]}, "target": _S, "assignee": _S},
+     ["title", "priority"]),
+    ("update_ticket", "manage", t_update_ticket, "修改工单（状态 new / processing / pending / resolved / closed、优先级、处理人、处理结果）或添加备注。",
+     {"no": _S, "status": _S, "priority": _S, "assignee": _S, "resolution": _S, "comment": _S}, ["no"]),
     ("run_security_scan", "manage", t_scan, "在后台重新运行一项安全检查：baseline / lynis / vuln（需服务器 ID）或 exposure（全部）。",
      {"asset": _SI, "kind": {"type": "string", "enum": ["baseline", "lynis", "vuln", "exposure"]}}, ["kind"]),
     ("set_finding_state", "manage", t_set_state,

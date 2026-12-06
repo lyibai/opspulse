@@ -1,6 +1,6 @@
 # Architecture and Code Guide
 
-Applies to OpsPulse 1.2. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
+Applies to OpsPulse 1.4. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
 Installation: [installation.md](installation.md) · Features: [user-guide.md](user-guide.md) · AI integration: [ai-integration.md](ai-integration.md) · Licensing: [licensing.md](licensing.md).
 
 ## 1. Overview
@@ -44,6 +44,8 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `licensing.py` | Licence parsing and RSA signature verification (public key only), edition limits, `can_add` / `allowed` |
 | `branding.py` | Branding: name, subtitles, sign-in page text, neutral sign-in option, notification tag, logo |
 | `aifiles.py` | AI assistant attachments (1.3.2): chunked upload (600 KB pieces, under Nginx's default body limit), picture detection by content, text / Word / Excel / PowerPoint without an XML parser (no entity attacks, zip-bomb guard) / PDF (pdftotext when present), clean-up |
+| `screens.py` | Big screens (1.4): widget catalogue (22 types), built-in screens, layout validation (24-column grid, bounds, overlap), screens and share links, one data call per screen (`collect()`, viewer scope, 10 s cache; shared data without collection errors, website addresses, ticket descriptions and on-call phones) |
+| `tickets.py` | Tickets and on-call (1.4): tickets (numbers, status flow, SLA targets, activity), on-call shifts, tickets from alerts and auto-resolve (called by `alerts.run_notifications`), inbound API token (SHA-256 only, 120 calls / min), outbound webhook (HMAC-SHA256, no echo of API changes) |
 | `sso.py` | External account sign-in (1.3): authorisation-code flows for Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat and Alipay; binding and e-mail binding; one-time state and tickets; Apple ES256 client secret and Alipay RSA2 signing in the standard library |
 | `saml.py` | SAML 2.0 service provider (1.3): AuthnRequest, IdP metadata, exclusive XML canonicalisation and signature verification, wrapping protection, audience / recipient / request ID / validity / replay checks |
 | `ldapauth.py` | AD / LDAP sign-in (1.3): minimal LDAPv3 client (LDAPS, StartTLS, simple bind, search, nested groups), filters built as BER so names cannot inject syntax, group-to-role mapping and automatic accounts |
@@ -94,6 +96,8 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `groups`, `group_members` | Groups and members |
 | `sec_state`, `sec_history` | Security results and history |
 | `ai_chats`, `ai_actions` | AI conversations and pending AI actions |
+| `screens`, `screen_shares` | Big-screen layouts (JSON) and share links (address token, password hash, expiry, rotation, scheme, creator) (1.4) |
+| `tickets`, `ticket_events`, `oncall` | Tickets, activity, on-call shifts (1.4); integration settings in `meta` key `tickets` |
 | `api_tokens`, `fix_requests` | AI access tokens (SHA-256 only), fix / operations requests and reports |
 | `uploads`, `upload_targets` | File uploads |
 | `audit_log` | Audit log (180 days) |
@@ -105,6 +109,9 @@ All `.py` files must stay in the root of the install folder (they import each ot
 
 | Class | Paths | Authentication |
 |---|---|---|
+| Public | `/screen/<id>`, `/s/<token>` (big-screen page shell, no data) | None |
+| Share links | `/api/share/<token>`, `/data`, `/unlock` | Address token; with a password an HMAC-signed unlock cookie (30 days, tied to the password), 5 failures lock for 15 minutes |
+| External ticket system | `/api/ext/v1/tickets*`, `/api/ext/v1/oncall` | `Authorization: Bearer tkt_…`, no cookies |
 | Public | `/`, `/static/*`, `/api/version`, `/api/branding` (sign-in page fields and logo only) | None |
 | Sign-in | `/api/login`, `/api/login/*` (MFA, passkeys), `/api/session` | Partly |
 | Signed in | `/api/*` (overview, history, AI assistant, own settings …) | Session cookie + `X-Requested-With` |
@@ -112,7 +119,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | AI access | `/mcp`, `/api/agent/v1/*` | `Authorization: Bearer opk_…`; no cookies; cross-origin requests refused |
 | Terminal | `/api/terminal/ws` | Session + re-authentication; Nginx must forward Upgrade |
 
-Request bodies are limited to 64 KB (branding 320 KB; AI access about 1.9 MB for configuration import; file uploads use the chunked endpoint).
+Request bodies are limited to 64 KB (branding and big-screen layouts 320 KB; AI access about 1.9 MB for configuration import; file uploads use the chunked endpoint).
 
 ## 5. Security design
 

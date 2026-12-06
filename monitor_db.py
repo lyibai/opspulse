@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.3.2"
+VERSION = "1.4.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -234,6 +234,11 @@ def init_db():
                            (i + 1) * 10, "", now, now))
         set_meta(conn, "servers_seeded", str(now))
         conn.commit()
+    import screens                                # 1.4.0: big screens, tickets and on-call
+    import tickets
+    tickets.ensure_schema(conn)
+    screens.ensure_schema(conn)
+    conn.commit()
     conn.close()
 
 

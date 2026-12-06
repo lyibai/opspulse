@@ -63,6 +63,25 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 - "System settings → Web terminal" controls availability, maximum session length and allowed source IP addresses.
 - Sessions are recorded; retention is set under "Data retention".
 
+### 3.5 Big screens (1.4)
+
+Overview → **Big screens** is the "IT Systems Operations Monitoring Center" for meeting-room and NOC displays.
+
+- **Built in**: Global overview, Resources & performance and Alert command. Every account can open them; data follows the account's group scope.
+- **Open and full screen**: "Open" shows the screen in a new window; press F (or F11) for full screen. The layout scales to the window and fills it — 4K, 1080p, laptops, ultrawide and portrait displays have no borders or scroll bars. Buttons and the cursor hide after 4 seconds; long lists scroll slowly by themselves.
+- **Colour schemes**: Deep Space Cyan, Cyber Violet, Matrix Green, Warm Amber and Glacier Blue (light glass). By default a screen follows Branding (light default → Glacier Blue, otherwise Deep Space Cyan) and uses its logo and name; each screen can set its own title, subtitle, logo, scheme and accent colour. `?theme=glacier` in the address fixes the scheme.
+- **Drag & drop editor** (administrators): a 24-column × 20-row canvas (8–48 rows). Add widgets, drag to move, drag the bottom-right corner to resize; widgets cannot overlap. Arrows move, Shift+arrows resize, Delete removes, Ctrl+Z undoes, Ctrl+S saves.
+- **Design with AI**: opens the AI assistant with the screen attached; its layout is saved after an administrator approves it. External AI: copy the JSON brief from "JSON / external AI" and paste the answer back, or call `list_screens` / `get_screen` / `save_screen` with an AI access token.
+- **Share links** (administrators): one or more screens, optional access password (remembered for 30 days in that browser), expiry, rotation, fixed scheme and on-call phone numbers. Shared data follows the creating administrator's scope but leaves out collection errors, website addresses and ticket descriptions; the link stops working if that administrator is disabled.
+
+### 3.6 Tickets and on-call (1.4)
+
+Operations → **Tickets & On-call**.
+
+- **Tickets**: everyone can create tickets and add notes; the assignee, reporter, group administrators and administrators can change status, priority and assignee. P1–P4 set response and resolution targets (defaults P1 15 min / 4 h, P2 30 min / 8 h, P3 2 h / 1 day, P4 8 h / 3 days); overdue tickets are flagged.
+- **On-call**: shifts with name, role, contact, start and end (blank = open-ended); people on duty appear on the big screens with the ticket they are working on.
+- **Integration & SLA** (administrators): SLA targets; tickets from alerts (levels and priorities; no duplicates; none during maintenance; untouched tickets resolve when the alert recovers); an inbound API token for service desks (`POST /api/ext/v1/tickets` with `external_id` upsert, `GET ?since=`, `GET/POST /api/ext/v1/tickets/<no or external_id>`, `GET/POST /api/ext/v1/oncall`); an outbound webhook with an optional HMAC-SHA256 signature (`X-Monitor-Signature`) — changes received through the API are not pushed back.
+
 ## 4. Management
 
 ### 4.1 Monitored objects (servers, network devices, generic devices and applications)

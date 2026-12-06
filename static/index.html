@@ -17,6 +17,8 @@
 <script src="/static/app.js" defer></script>
 <script src="/static/admin.js" defer></script>
 <script src="/static/authcfg.js" defer></script>
+<script src="/static/bigscreen.js" defer></script>
+<script src="/static/tickets.js" defer></script>
 <script src="/static/devices.js" defer></script>
 <script src="/static/groups.js" defer></script>
 <script src="/static/security.js" defer></script>
@@ -133,6 +135,9 @@
         <a href="#/overview" data-route="overview">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg>
           监控总览 <span class="count" id="navAlertCount"></span></a>
+        <a href="#/screens" data-route="screens">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2" width="13" height="9" rx="1"/><path d="M5.5 14h5M8 11v3M4 8.5l2-2 2 1.5 3.5-3.5"/></svg>
+          监控大屏</a>
         <a href="#/history" data-route="history">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
           告警历史与维护</a>
@@ -157,6 +162,9 @@
         <a href="#/terminal" data-route="terminal" class="term-nav" hidden>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3.5"/></svg>
           终端</a>
+        <a href="#/tickets" data-route="tickets">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 4.5h13v2a1.5 1.5 0 000 3v2h-13v-2a1.5 1.5 0 000-3z"/><path d="M10 4.5v7" stroke-dasharray="1.5 1.5"/></svg>
+          工单与值班</a>
         <a href="#/uploads" data-route="uploads" class="admin-item" hidden>
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 10.5V2.5M5 5.5l3-3 3 3"/><path d="M2.5 10v2.5a1 1 0 001 1h9a1 1 0 001-1V10"/></svg>
           文件上传</a>
@@ -296,6 +304,8 @@
       <section class="view" id="view-uploads" hidden></section>
       <section class="view" id="view-agent" hidden></section>
       <section class="view" id="view-terminal" hidden></section>
+      <section class="view" id="view-screens" hidden></section>
+      <section class="view" id="view-tickets" hidden></section>
     </div>
   </div>
 </div>
