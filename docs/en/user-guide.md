@@ -40,6 +40,12 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 - Detail drawer: partitions, swap, TCP connections, services and containers (administrators can start / restart / reload / stop), signed-in users, listening ports, top processes, 24-hour / 7-day / 30-day trends.
 - Websites: availability, response time, days until certificate expiry.
 
+### 3.1a Trends and analysis (1.5)
+
+- **Time range**: above a trend chart choose 6 hours … 3 years, or under "More ranges" this / last month, this / last quarter, this / last year, a month, a quarter, a year or custom dates. The resolution follows the range: raw samples up to 3 days, 10 minutes up to 2 weeks, hours up to 3 months, days beyond; summarised data shows the average (solid) and the peak (dashed), and the availability and alert counts of the period appear under the chart.
+- **Analysis** (left navigation): pick a period to list every server / device and website with availability, average and peak CPU / memory / disk, and alert counts; sort, filter by group, export CSV, click a row for its trend over the same period. Group managers and read-only accounts see only their objects.
+- **Big screens**: the "Utilization Trend" and "Network Traffic" widgets can show 7 days, 30 days, 90 days or 1 year.
+
 ### 3.2 Alert history and maintenance
 
 - **Alert history**: start, recovery and duration of each alert; filter by server and severity.
@@ -148,12 +154,21 @@ Choose a file, one or more target servers and a folder. The file is uploaded in 
 
 | Data | Default |
 |---|---|
-| Metrics | 30 days; raw samples kept 3 days, then aggregates; one sample per 10 minutes after 7 days |
-| Audit log | 180 days |
+| Samples | 30 days (up to 1 year); full detail kept 3 days, then trend values only; one sample per 10 minutes after 7 days |
+| Hourly summaries (1.5) | 1 year (90 days – 3 years): average, peak and availability per hour |
+| Daily summaries (1.5) | 5 years (1 – 10 years): average, peak and availability per day |
+| Alert history and maintenance windows | 3 years (30 days – 10 years) |
+| Audit log | 180 days (up to 10 years) |
 | AI conversations | 90 days |
 | Terminal recordings | 30 days, at most 500 MB in total |
 
-Clean-up runs hourly and space is returned to the disk overnight. When free disk space drops below 10 %, retention is shortened automatically. The page shows usage by data type and has "Clean up now".
+Clean-up and summarising run hourly and space is returned to the disk overnight. When free disk space drops below 10 %, retention is shortened automatically (daily summaries are not affected). The page shows usage by data type and has "Clean up now".
+
+The same section sets:
+- **Default view**: the time range trend charts and the Analysis page open with (6 hours … 3 years, this month, this quarter, this year).
+- **Quarters and years**: calendar year, or a financial year starting in a given month (July = Australian financial year, FY2026 = 07/2025 – 06/2026).
+
+After upgrading to 1.5 the collector builds the hourly and daily summaries from the existing history by itself (up to 90 days per run, done within a few hours).
 
 ### 4.9 AI access (administrators)
 

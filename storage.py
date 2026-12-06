@@ -6,9 +6,11 @@ Data retention and disk space (v2.15). Runs from the collector about once an hou
   * snapshots   full detail (processes, ports, disks ...) is kept for `detail_days`; after that only the compact trend
                 metrics (column m) stay. After 7 days the trend is thinned to one row per server per 10 minutes.
                 Rows older than `snapshot_days` are deleted.
+  * summaries   (1.5.0) hourly summaries of servers and websites for `hourly_days`, daily ones for `daily_years`
+                (rollup.py), so trends and availability stay viewable for years.
   * logs        audit log, alert history, finished maintenance, upload records: `audit_days`; AI chats: `ai_days`;
                 terminal recordings: `term_days` and at most `term_mb` in total; website checks: `snapshot_days`;
-                security score history / fixed findings: 365 days.
+                alert history and maintenance: `alert_days`; daily security scores: `daily_years`.
   * orphans     data of deleted servers / sites (alert state, scan results, decisions, snapshots).
   * files       Trivy scan cache (everything except the vulnerability database), stale temporary SBOM files.
   * database    WAL checkpoint daily; SQLite never gives deleted space back by itself, so the file is switched to
@@ -29,9 +31,13 @@ import monitor_db as mdb
 
 DAY = 86400
 DEFAULTS = {"snapshot_days": 30, "detail_days": 3, "audit_days": 180, "ai_days": 90, "term_days": 30, "term_mb": 500,
-            "min_free_pct": 10}
-LIMITS = {"snapshot_days": (7, 365), "detail_days": (1, 30), "audit_days": (30, 730), "ai_days": (7, 365),
-          "term_days": (3, 180), "term_mb": (50, 20000), "min_free_pct": (3, 50)}
+            "min_free_pct": 10, "hourly_days": 365, "daily_years": 5, "alert_days": 1095, "fy_start": 1}
+LIMITS = {"snapshot_days": (7, 365), "detail_days": (1, 30), "audit_days": (30, 3650), "ai_days": (7, 365),
+          "term_days": (3, 180), "term_mb": (50, 20000), "min_free_pct": (3, 50), "hourly_days": (90, 1095),
+          "daily_years": (1, 10), "alert_days": (30, 3650), "fy_start": (1, 12)}
+# 1.5.0 / v2.19: how far back the trend views open by default ("24h", "7d", "mtd" ...); see VIEWS
+VIEWS = ("6h", "24h", "72h", "7d", "30d", "90d", "mtd", "qtd", "ytd", "1y", "3y")
+VIEW_DEFAULT = "72h"
 THIN_AFTER_DAYS = 7
 THIN_BUCKET = 600                      # seconds
 HOURLY = 3600
@@ -43,12 +49,17 @@ def load_settings(conn):
     except ValueError:
         raw = {}
     out = dict(DEFAULTS)
+    out["view_default"] = VIEW_DEFAULT
     for k, v in raw.items():
         if k in DEFAULTS:
             try:
                 out[k] = int(v)
             except (TypeError, ValueError):
                 pass
+    if raw.get("view_default") in VIEWS:
+        out["view_default"] = raw["view_default"]
+    if "alert_days" not in raw and "audit_days" in raw:      # before 1.5.0 alert history followed the audit days
+        out["alert_days"] = max(out["audit_days"], DEFAULTS["alert_days"])
     return out
 
 
@@ -62,6 +73,10 @@ def clean_settings(data):
         if not lo <= v <= hi:
             raise mdb.ValidationError("取值超出范围：%s 应在 %d–%d 之间" % (LABEL.get(k, k), lo, hi))
         out[k] = v
+    view = data.get("view_default", VIEW_DEFAULT)
+    if view not in VIEWS:
+        raise mdb.ValidationError("默认查看范围无效")
+    out["view_default"] = view
     if out["detail_days"] > out["snapshot_days"]:
         raise mdb.ValidationError("完整明细的保留天数不能超过监控数据的保留天数")
     return out
@@ -69,7 +84,8 @@ def clean_settings(data):
 
 LABEL = {"snapshot_days": "监控数据保留天数", "detail_days": "完整明细保留天数", "audit_days": "日志保留天数",
          "ai_days": "AI 对话保留天数", "term_days": "终端录像保留天数", "term_mb": "终端录像总量上限",
-         "min_free_pct": "磁盘剩余空间下限"}
+         "min_free_pct": "磁盘剩余空间下限", "hourly_days": "小时汇总保留天数", "daily_years": "日汇总保留年数",
+         "alert_days": "告警历史保留天数", "fy_start": "财年起始月份"}
 
 
 def effective(cfg, low_disk):
@@ -82,17 +98,25 @@ def effective(cfg, low_disk):
     e["term_days"] = min(cfg["term_days"], 7)
     e["term_mb"] = min(cfg["term_mb"], 100)
     e["ai_days"] = min(cfg["ai_days"], 30)
+    e["hourly_days"] = min(cfg["hourly_days"], 90)     # the daily summaries are small and stay
     return e
 
 
-def snapshot_days():
-    conn = mdb.connect()
+def current(conn=None):
+    """Settings in force now (tightened while the disk is short of space)."""
+    own = conn is None
+    conn = conn or mdb.connect()
     try:
         cfg = load_settings(conn)
         low = mdb.get_meta(conn, "storage_low") == "1"
     finally:
-        conn.close()
-    return effective(cfg, low)["snapshot_days"]
+        if own:
+            conn.close()
+    return effective(cfg, low)
+
+
+def snapshot_days():
+    return current()["snapshot_days"]
 
 
 # ------------------------------------------------------------------ measurements
@@ -147,8 +171,8 @@ def usage(conn):
     pages = conn.execute("PRAGMA page_count").fetchone()[0]
     free = conn.execute("PRAGMA freelist_count").fetchone()[0]
     counts = {}
-    for t in ("snapshots", "site_checks", "audit_log", "alert_events", "ai_chats", "uploads", "sec_history", "sec_state",
-              "tickets"):
+    for t in ("snapshots", "site_checks", "rollups", "audit_log", "alert_events", "ai_chats", "uploads", "sec_history",
+              "sec_state", "tickets"):
         try:
             counts[t] = conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
         except Exception:
@@ -205,9 +229,10 @@ def purge(conn, cfg, now):
     n["snapshots"] = conn.execute("DELETE FROM snapshots WHERE ts < ?", (now - cfg["snapshot_days"] * DAY,)).rowcount
     n["site_checks"] = conn.execute("DELETE FROM site_checks WHERE ts < ?", (now - cfg["snapshot_days"] * DAY,)).rowcount
     n["audit_log"] = conn.execute("DELETE FROM audit_log WHERE ts < ?", (a,)).rowcount
-    n["alert_events"] = conn.execute("DELETE FROM alert_events WHERE ts < ?", (a,)).rowcount
+    al = now - cfg["alert_days"] * DAY                  # 1.5.0: alert history has its own (longer) retention
+    n["alert_events"] = conn.execute("DELETE FROM alert_events WHERE ts < ?", (al,)).rowcount
     conn.execute("DELETE FROM sessions WHERE expires < ?", (now - 7 * DAY,))
-    conn.execute("DELETE FROM maintenance WHERE end < ?", (a,))
+    conn.execute("DELETE FROM maintenance WHERE end < ?", (al,))
     ai_cut = now - cfg["ai_days"] * DAY
     conn.execute("DELETE FROM ai_actions WHERE chat_id IN (SELECT id FROM ai_chats WHERE updated_at < ?)", (ai_cut,))
     n["ai_chats"] = conn.execute("DELETE FROM ai_chats WHERE updated_at < ? AND status NOT IN ('running','waiting')",
@@ -223,7 +248,8 @@ def purge(conn, cfg, now):
     except Exception:
         pass
     try:
-        conn.execute("DELETE FROM sec_history WHERE day < ?", (time.strftime("%Y-%m-%d", time.localtime(now - 365 * DAY)),))
+        conn.execute("DELETE FROM sec_history WHERE day < ?",          # daily scores: as long as the daily summaries
+                     (time.strftime("%Y-%m-%d", time.localtime(now - cfg["daily_years"] * 366 * DAY)),))
         conn.execute("DELETE FROM sec_state WHERE state='fixed' AND at < ?", (now - 365 * DAY,))
     except Exception:
         pass                                         # tables appear with the first security scan
@@ -260,6 +286,12 @@ def orphans(conn):
     for (sid,) in conn.execute("SELECT DISTINCT site_id FROM site_checks").fetchall():
         if "site:%d" % sid not in sites:
             n += conn.execute("DELETE FROM site_checks WHERE site_id=?", (sid,)).rowcount
+    try:                                             # 1.5.0: long-term summaries
+        for kind, obj in conn.execute("SELECT DISTINCT kind, obj FROM rollups").fetchall():
+            if (kind == "s" and obj not in servers) or (kind == "w" and "site:" + obj not in sites):
+                n += conn.execute("DELETE FROM rollups WHERE kind=? AND obj=?", (kind, obj)).rowcount
+    except Exception:
+        pass
     return n
 
 
@@ -368,6 +400,11 @@ def run(force=False, now=None):
         conn.commit()
         res["compacted"] = compact_snapshots(conn, eff, now)
         conn.commit()
+        try:                                            # 1.5.0: hourly / daily summaries for the long-term trends
+            import rollup
+            res["rollup"] = rollup.run(conn, now, eff)
+        except Exception as e:                          # never let the summaries stop the clean-up
+            res["rollup"] = {"error": str(e)[:200]}
         res["files"] = clean_files(eff, now)
         res["reclaim"] = reclaim(conn, now, force=force or low)
         conn.commit()

@@ -55,11 +55,11 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `secsched.py` | 安全检查排期：频率、时段、不检查日期、按分组 / 服务器覆盖 |
 | `scan_node.py` | 扫描节点上执行 Trivy 的脚本（由平台上传执行，只回传精简结果） |
 | `storage.py` | 数据保留、精简、清理、磁盘空间保护 |
+| `rollup.py` | 长期趋势（1.5）：小时 / 日汇总的生成、补算、清理，按时间跨度自动选精度读取，区间汇总 |
 | `ai.py` | 内置 AI 助手：OpenAI 兼容接口、工具调用、只读命令、需确认的变更 |
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
 | `branding.py` | 品牌与外观：名称、副标题、登录页文字、中性登录页、通知标签、Logo |
 | `aifiles.py` | AI 助手附件（1.3.2）：分片接收（每片 600 KB，低于 Nginx 默认请求上限）、按内容识别图片、文本 / Word / Excel / PowerPoint（不用 XML 解析器，防实体攻击和压缩炸弹）/ PDF（有 pdftotext 时用它）转文字、清理 |
-| `demo.py` | 演示模式（1.4.1）：模拟企业与历史数据、代替采集器的模拟（每 5 分钟 `tick()`）、访客允许操作清单、每晚重置 `reset()`（`tools/demo_reset.py`） |
 | `screens.py` | 监控大屏（1.4）：组件目录（22 种）、内置大屏、布局校验（24 列网格、越界、重叠）、大屏与分享链接、每块大屏一次取数（`collect()`，按查看者范围，缓存 10 秒；分享时不含采集错误、网站地址、工单描述和值班电话） |
 | `tickets.py` | 工单与值班（1.4）：工单（编号、状态流转、SLA 期限、处理过程）、值班、告警自动建单与恢复自动解决（由 `alerts.run_notifications` 调用）、外部接收令牌（只存 SHA-256、每分钟 120 次）、推送 Webhook（HMAC-SHA256，接口来的改动不回推） |
 | `sso.py` | 第三方账号登录（1.3）：Google、Microsoft 个人、Microsoft 365 / Entra ID、Apple、微信、支付宝的授权码流程，绑定 / 自动绑定，一次性 state / 票据；Apple ES256 和支付宝 RSA2 签名用标准库实现 |
@@ -95,6 +95,7 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 |---|---|
 | `servers`、`templates`、`known_devices` | 监控对象、监控模板、设备识别缓存 |
 | `snapshots` | 采集快照（明细 → 精简 → 清理，见 `storage.py`） |
+| `rollups` | 小时 / 日汇总（1.5）：服务器和网站每个时段的样本数、成功数、各指标平均值与峰值 |
 | `alert_state`、`alert_events`、`maintenance` | 当前告警、告警历史、维护窗口 |
 | `sites`、`site_checks` | 网站与检查结果 |
 | `users`、`sessions`、`webauthn_credentials` | 账号（PBKDF2；1.3 加 `email`、登录方式 `auth_source`、目录登录名 `ext_name`、AI 助手昵称 `ai_name`）、登录会话、通行密钥 |

@@ -51,6 +51,7 @@ import saml
 import ldapauth
 import radius
 import reports
+import rollup
 import sites as sitesmod
 import webauthn
 import monitor_db as mdb
@@ -403,6 +404,91 @@ def get_history(hours=72, server_id=None, scope=None):
     return out
 
 
+def _span(q, now):
+    """from / to (epoch seconds) of a trend request; defaults to the last 72 hours."""
+    try:
+        end = int(q.get("to") or now)
+        start = int(q.get("from") or end - 72 * 3600)
+    except ValueError:
+        raise HttpError(400, "时间范围无效")
+    end = min(end, now + 60)
+    start = max(start, end - 11 * 366 * 86400)
+    if start >= end:
+        raise HttpError(400, "开始时间必须早于结束时间")
+    return start, end
+
+
+def _alert_counts(conn, start, end):
+    out = {}
+    for r in conn.execute("SELECT server_id, level, COUNT(*) AS n FROM alert_events WHERE kind='fire' AND silenced=0 "
+                          "AND ts>=? AND ts<? GROUP BY server_id, level", (start, end)):
+        c = out.setdefault(r["server_id"], {"crit": 0, "warn": 0})
+        if r["level"] in c:
+            c[r["level"]] += r["n"]
+    return out
+
+
+def get_trend(q, scope=None):
+    """1.5.0: one server's or website's trend over any span, at a resolution picked for the span, with its summary."""
+    now = int(time.time())
+    start, end = _span(q, now)
+    kind = "w" if q.get("kind") == "site" else "s"
+    oid = (q.get("id") or q.get("server") or "").strip()
+    conn = mdb.connect()
+    try:
+        if kind == "s":
+            if not oid or (scope is not None and oid not in grp.visible_server_ids(conn, scope)):
+                raise HttpError(404, "监控对象不存在或无权查看")
+            target = oid
+        else:
+            try:
+                sid = int(oid)
+            except ValueError:
+                raise HttpError(404, "网站不存在或无权查看")
+            if not conn.execute("SELECT 1 FROM sites WHERE id=?", (sid,)).fetchone() or \
+                    (scope is not None and sid not in grp.visible_site_ids(conn, scope)):
+                raise HttpError(404, "网站不存在或无权查看")
+            oid, target = str(sid), "site:%d" % sid
+        cfg = storage.current(conn)
+        out = rollup.series(conn, kind, oid, start, end, now, cfg) if q.get("points") != "0" else {"res": None, "points": []}
+        summ = rollup.summary(conn, kind, [oid], start, end, now, cfg).get(oid) or {"n": 0, "av": None, "v": {}}
+        summ["alerts"] = _alert_counts(conn, start, end).get(target, {"crit": 0, "warn": 0})
+        out.update({"from": start, "to": end, "summary": summ, "oldest": rollup.oldest(conn), "fy_start": cfg["fy_start"],
+                    "kept": {"raw_days": cfg["snapshot_days"], "hourly_days": cfg["hourly_days"],
+                             "daily_years": cfg["daily_years"]}})
+    finally:
+        conn.close()
+    return out
+
+
+def get_trend_summary(q, scope=None):
+    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page)."""
+    now = int(time.time())
+    start, end = _span(q, now)
+    conn = mdb.connect()
+    try:
+        cfg = storage.current(conn)
+        servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+        sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled FROM sites ORDER BY id")]
+        if scope is not None:
+            sites = [x for x in sites if scope.sees(x)]
+        gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
+        ss = rollup.summary(conn, "s", [s["id"] for s in servers], start, end, now, cfg)
+        ws = rollup.summary(conn, "w", [str(x["id"]) for x in sites], start, end, now, cfg)
+        alerts = _alert_counts(conn, start, end)
+        oldest = rollup.oldest(conn)
+    finally:
+        conn.close()
+    none = {"n": 0, "av": None, "v": {}}
+    return {"from": start, "to": end, "oldest": oldest, "fy_start": cfg["fy_start"],
+            "servers": [dict(ss.get(s["id"]) or none, id=s["id"], name=s["name"], enabled=bool(s.get("enabled", 1)),
+                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}))
+                        for s in servers],
+            "sites": [dict(ws.get(str(x["id"])) or none, id=x["id"], name=x["name"], url=x["url"], enabled=bool(x["enabled"]),
+                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}))
+                      for x in sites]}
+
+
 ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 
@@ -665,7 +751,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.ext_api("GET", path, q)
         if path in ("/api/session", "/api/login"):
             u = self.current_user()
-            term, ai_on, sc, lic, brand = "", False, None, None, None
+            term, ai_on, sc, lic, brand, trend_view = "", False, None, None, None, None
             if u:
                 conn = mdb.connect()
                 try:
@@ -676,6 +762,8 @@ class Handler(BaseHTTPRequestHandler):
                     me = conn.execute("SELECT auth_source, ai_name FROM users WHERE username=?", (u["username"],)).fetchone()
                     st = licensing.status(conn)
                     lic = {"edition": st["edition"], "label": st["edition_label"]}
+                    sto = storage.load_settings(conn)
+                    trend_view = {"view": sto["view_default"], "fy_start": sto["fy_start"]}
                     if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or 0 <= st.get("days_left", 99) <= 30):
                         lic["warn"] = st["error"] or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
                                                       if st["over"] else "许可证将在 %d 天后到期" % st["days_left"])
@@ -689,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
                                             "scope": sc, "auth_source": me["auth_source"] if me else "local",
                                             "ai_name": (me["ai_name"] if me else "") or ai_cfg.get("name", ""),
                                             "ai_name_own": me["ai_name"] if me else "",
-                                            "ai_name_default": ai_cfg.get("name", "")} if u else None})
+                                            "ai_name_default": ai_cfg.get("name", ""), "trend": trend_view} if u else None})
         if path == "/api/logout":
             return self.logout()
 
@@ -724,6 +812,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"groups": grp.tree_view(conn, sc), "scope": sc.summary()})
             finally:
                 conn.close()
+        if path == "/api/trend":                                     # 1.5.0: long-term trends
+            return self.send(200, get_trend(q, None if sc.everything else sc))
+        if path == "/api/trend/summary":
+            return self.send(200, get_trend_summary(q, None if sc.everything else sc))
         if path == "/api/history":
             try:
                 hours = int(q.get("hours", "72"))
@@ -738,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, get_sites(None if sc.everything else sc))
         if path == "/api/alerts/history":
             try:
-                days = max(1, min(int(q.get("days") or 7), 180))
+                days = max(1, min(int(q.get("days") or 7), 3650))
             except ValueError:
                 days = 7
             conn = mdb.connect()
@@ -832,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/license":
             conn = mdb.connect()
             try:
-                return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES))
+                return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES, showroom=demo.status()))
             finally:
                 conn.close()
         if path == "/api/admin/templates":
@@ -991,6 +1083,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             return self.send(200, {"settings": cfg, "defaults": storage.DEFAULTS, "limits": storage.LIMITS, "usage": use,
+                                   "views": list(storage.VIEWS),
                                    "last": last, "low_disk": low, "running": "storage" in SEC_JOBS})
         if path == "/api/admin/report/preview":
             title, lines, data = reports.build()

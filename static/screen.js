@@ -50,6 +50,8 @@ function fmtBps(Bps){ if(!num(Bps)) return ['--', '']; let b = Bps * 8; const u 
   while(b >= 1000 && i < 4){ b /= 1000; i++; } return [b >= 100 ? String(Math.round(b)) : String(+b.toFixed(b < 10 ? 2 : 1)), u[i]]; }
 function fmtMin(m){ if(!num(m)) return ['--', '']; m = +m; if(m >= 1440) return [String(+(m/1440).toFixed(1)), '天']; if(m >= 120) return [String(+(m/60).toFixed(1)), '小时']; return [String(+m.toFixed(1)), '分钟']; }
 function hm(ts){ const d = new Date(ts * 1000); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+function dm(ts){ const d = new Date(ts * 1000); return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1); }
+const spanLabel = h => h > 24 ? ({168:'7 天', 720:'30 天', 2160:'90 天', 8760:'1 年'}[h] || Math.round(h / 24) + ' 天') : h + ' 小时';
 function hms(ts){ const d = new Date(ts * 1000); return hm(ts) + ':' + pad2(d.getSeconds()); }
 function ago(ts){ if(!ts) return ''; const s = Date.now()/1000 - ts; if(s < 60) return '刚刚'; if(s < 3600) return Math.floor(s/60) + ' 分钟前';
   if(s < 86400) return Math.floor(s/3600) + ' 小时前'; return Math.floor(s/86400) + ' 天前'; }
@@ -68,7 +70,7 @@ function siteObjs(D){ return (D.sites || []).map(s => ({id:'site:' + s.id, name:
 function objs(D, kind){ kind = kind || 'all'; let o = kind === 'sites' ? [] : servers(D, kind === 'all' ? '' : kind); if(kind === 'all' || kind === 'sites') o = o.concat(siteObjs(D)); return o; }
 function stCount(list){ const c = {ok:0, warn:0, crit:0, offline:0, maint:0, pending:0}; list.forEach(o => { c[o.status] = (c[o.status] || 0) + 1; }); return c; }
 function online(D, kind){ const l = servers(D, kind); const n = l.filter(s => s.status !== 'offline' && s.status !== 'pending').length; return [n, l.length]; }
-function series(D, k, hours){ const t = D.trend; if(!t || !t.series) return {vals:[], start:0, step:1200}; let v = t.series[k] || [];
+function series(D, k, hours){ const t = (hours > 24 && D.trends && D.trends[hours]) || D.trend; if(!t || !t.series) return {vals:[], start:0, step:1200}; let v = t.series[k] || [];
   const n = Math.round((hours || 24) * 3600 / t.step); const cut = Math.max(0, v.length - n); return {vals: v.slice(cut), start: t.start + cut * t.step, step: t.step}; }
 function netSeries(D, hours){ const rx = series(D, 'rx', hours), tx = series(D, 'tx', hours);
   return Object.assign({}, rx, {vals: rx.vals.map((v, i) => v == null && tx.vals[i] == null ? null : (v || 0) + (tx.vals[i] || 0))}); }
@@ -103,7 +105,7 @@ function lineChart(box, lines, opt){
   ticks.forEach(t => { const Y = y(t).toFixed(1); g += `<line x1="${L}" x2="${W - R}" y1="${Y}" y2="${Y}" style="stroke:rgba(var(--brand-rgb),.10)"/>` +
     `<text x="${L - 6 * k}" y="${Y}" text-anchor="end" dominant-baseline="middle">${esc(opt.fmt ? opt.fmt(t) : t)}</text>`; });
   const step = opt.step || 1200, start = opt.start || 0, lab = Math.max(1, Math.round(n / 6));
-  for(let i = 0; i < n; i += lab){ if(start) g += `<text x="${x(i).toFixed(1)}" y="${H - 4 * k}" text-anchor="middle">${hm(start + i * step)}</text>`; }
+  for(let i = 0; i < n; i += lab){ if(start) g += `<text x="${x(i).toFixed(1)}" y="${H - 4 * k}" text-anchor="middle">${(n * step > 2 * 86400 ? dm : hm)(start + i * step)}</text>`; }
   let defs = '', paths = '';
   lines.forEach((l, li) => {
     let d = '', a = '', pen = false, first = 0;
@@ -193,7 +195,7 @@ const W = {
     const ls = (w.props.series || []).map((k, i) => Object.assign({color:C[k], name:{cpu:'CPU', mem:'内存', disk:'磁盘'}[k], area:i === 0}, series(D, k, h)));
     if(!ls.length || !ls.some(l => l.vals.some(num))) return ['<div class="empty">暂无趋势数据</div>'];
     const lg = `<div class="lg" style="position:absolute;right:calc(14*var(--u));top:0">${ls.map(l => `<span><i style="background:${l.color}"></i>${l.name}</span>`).join('')}</div>`;
-    return [lg + lineChart({w:box.w, h:box.h}, ls, {max:100, ticks:[0, 20, 40, 60, 80, 100], fmt:t => t + '%', start:ls[0].start, step:ls[0].step}), h + ' 小时均值']; }},
+    return [lg + lineChart({w:box.w, h:box.h}, ls, {max:100, ticks:[0, 20, 40, 60, 80, 100], fmt:t => t + '%', start:ls[0].start, step:ls[0].step}), spanLabel(h) + '均值']; }},
   net_trend:{en:'Network Traffic', r(w, D, box){
     const h = +w.props.hours || 24, C = {rx:'var(--brand)', tx:'var(--third)'}, N = {rx:'入流量', tx:'出流量'};
     const ls = (w.props.series || []).map((k, i) => Object.assign({color:C[k], name:N[k], area:true}, series(D, k, h)));

@@ -161,6 +161,6 @@ def evaluate(site, last, fails, offline_after, now=None):
             out.append({"key": "cert", "lv": "crit", "t": "SSL 证书 %d 天后到期" % int(days)})
         elif days <= site["cert_warn"]:
             out.append({"key": "cert", "lv": "warn", "t": "SSL 证书 %d 天后到期" % int(days)})
-    elif last.get("error", "").startswith("证书校验失败"):
+    elif (last.get("error") or "").startswith("证书校验失败"):
         out.append({"key": "cert", "lv": "crit", "t": last["error"]})
     return out

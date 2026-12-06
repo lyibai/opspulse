@@ -716,12 +716,17 @@ function siteForm(x){
 /* ============================ 数据保留与存储空间（v2.15，设置页底部） ============================ */
 const fmtBytes = b => b == null ? '-' : b >= 1073741824 ? (b/1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b/1048576).toFixed(1) + ' MB'
   : b >= 1024 ? Math.round(b/1024) + ' KB' : b + ' B';
-const STO_FIELDS = [['snapshot_days','监控数据保留','天','趋势图可查看的最长时间；超过的数据删除'],
+const STO_FIELDS = [['snapshot_days','逐次采样数据保留','天','每次采集的趋势数值（7 天后按 10 分钟合并）；超过后只保留下面的小时 / 日汇总'],
   ['detail_days','完整明细保留','天','进程、端口、分区等完整快照；之后只保留趋势数值'],
-  ['audit_days','操作日志与告警历史保留','天','也用于维护记录、文件上传记录'],
+  ['hourly_days','小时汇总保留','天','每小时的平均值、峰值和可用率；查看 3 个月以内的范围时使用'],
+  ['daily_years','日汇总保留','年','每天的平均值、峰值和可用率；按季度、按年和多年趋势、运行分析使用'],
+  ['alert_days','告警历史保留','天','告警记录和维护窗口；运行分析里的告警次数也来自这里'],
+  ['audit_days','操作日志保留','天','也用于文件上传记录、已关闭的工单'],
   ['ai_days','AI 对话保留','天','进行中的对话不会被删除'],
   ['term_days','终端录像保留','天',''], ['term_mb','终端录像总量上限','MB','超过时从最早的录像开始删除'],
   ['min_free_pct','磁盘剩余空间下限','%','低于此值（或少于 1 GB）时自动收紧保留期限']];
+const VIEW_LABEL = {'6h':'最近 6 小时','24h':'最近 24 小时','72h':'最近 3 天','7d':'最近 7 天','30d':'最近 30 天','90d':'最近 90 天',
+  mtd:'本月',qtd:'本季度',ytd:'本年度','1y':'最近 1 年','3y':'最近 3 年'};
 /* 品牌与外观（白标） */
 const BRAND_FIELDS = [['name', '平台名称', '登录后侧边栏和浏览器标签上的名称（登录页不显示）'],
   ['tagline', '侧边栏副标题', '名称下方的小字，后面自动加版本号'],
@@ -816,6 +821,8 @@ async function licenseSection(){
   const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'],
     ['到期', r.expires ? dmy(r.expires) : (r.licensee ? '永久' : '-')],
     ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['已启用的监控对象', lim]];
+  const sr = r.showroom || {};                       // 1.5.0：只有装了演示插件的展示环境才显示
+  if(sr.installed) rows.push(['演示模式', sr.on ? '开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭）' : '已安装演示插件，未开启']);
   host.innerHTML = `<div class="section-head"><h2>许可证</h2></div>
     ${r.error ? `<div class="callout danger">${esc(r.error)}</div>` : ''}
     ${r.over ? `<div class="callout danger">已启用的监控对象超过当前版本允许的数量，超出部分不会采集。请导入许可证或停用不需要的对象。</div>` : ''}
@@ -849,21 +856,31 @@ async function storageSection(){
   const rows = [['数据库文件', fmtBytes(u.db) + (u.wal ? ' + 日志 ' + fmtBytes(u.wal) : '')],
     ['其中可回收空间', fmtBytes(u.db_free) + (u.auto_vacuum === 2 ? '' : '（夜间首次整理后可自动回收）')],
     ['监控快照', `${u.rows.snapshots || 0} 条，其中完整明细 ${u.detail_rows} 条`],
+    ['小时 / 日汇总', `${u.rows.rollups || 0} 条`],
     ['最早的数据', u.oldest ? M.fmtDate(u.oldest) : '-'],
     ['终端录像', fmtBytes(u.term_logs)], ['上传暂存', fmtBytes(u.staging)], ['安全扫描工具与漏洞库', fmtBytes(u.sectools)],
     ['磁盘', d.total ? `剩余 ${fmtBytes(d.free)} / 共 ${fmtBytes(d.total)}（${d.pct_free}%）` : '-']];
   host.innerHTML = `<div class="section-head"><h2>数据保留与存储空间</h2>
       <div class="tools"><button class="btn" type="button" id="stoRun" ${r.running ? 'disabled' : ''}>${r.running ? '清理中…' : '立即清理并整理数据库'}</button></div></div>
-    ${r.low_disk ? '<div class="callout danger">磁盘剩余空间不足：已自动收紧保留期限（明细 1 天、监控数据最多 14 天、终端录像最多 7 天），空间恢复后自动还原。</div>' : ''}
+    ${r.low_disk ? '<div class="callout danger">磁盘剩余空间不足：已自动收紧保留期限（明细 1 天、逐次采样最多 14 天、小时汇总最多 90 天、终端录像最多 7 天），空间恢复后自动还原；日汇总不受影响。</div>' : ''}
     <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b>${esc(x[1])}</b></div>`).join('')}</div>
       <div class="dim sto-last">${last ? `上次自动清理：${esc(M.fmtDate(last.ts))}，释放 ${fmtBytes(last.freed)}` : '尚未执行自动清理（采集器每小时执行一次）'}</div></div>
     <div class="panel panel-pad sto-form">${STO_FIELDS.map(f=>`<div class="sto-row"><label for="sto_${f[0]}">${f[1]}</label>
         <span class="nowrap"><input class="input" type="number" id="sto_${f[0]}" min="${r.limits[f[0]][0]}" max="${r.limits[f[0]][1]}" value="${c[f[0]]}"> ${f[2]}</span>
         ${f[3] ? `<span class="dim">${f[3]}</span>` : ''}</div>`).join('')}
+      <div class="sto-row"><label for="sto_view">默认查看范围</label>
+        <select class="input" id="sto_view" style="width:auto">${r.views.map(v=>`<option value="${v}" ${v === c.view_default ? 'selected' : ''}>${esc(VIEW_LABEL[v] || v)}</option>`).join('')}</select>
+        <span class="dim">打开趋势图和“运行分析”时默认显示的时间范围；查看时可随时切换</span></div>
+      <div class="sto-row"><label for="sto_fy">季度与年度口径</label>
+        <select class="input" id="sto_fy" style="width:auto">${[1,2,3,4,5,6,7,8,9,10,11,12].map(m=>`<option value="${m}" ${m === c.fy_start ? 'selected' : ''}>${m === 1 ? '自然年（1 月 – 12 月）' : '财年，' + m + ' 月开始' + (m === 7 ? '（澳大利亚）' : m === 4 ? '（英国 / 日本 / 印度）' : m === 10 ? '（美国联邦）' : '')}</option>`).join('')}</select>
+        <span class="dim">“按季度”“按年”“本年度”按此计算；财年以结束年份命名，如 7 月开始时 FY2026 = 07/2025 – 06/2026</span></div>
       <div><button class="btn primary" type="button" id="stoSave">保存保留设置</button></div></div></div>`;
   host.querySelector('#stoSave').addEventListener('click', async e=>{
     const body = {}; STO_FIELDS.forEach(f=>{ body[f[0]] = +host.querySelector('#sto_' + f[0]).value; });
-    if(await guard(()=>M.api('/api/admin/storage', body), e.currentTarget)){ M.toast('已保存'); storageSection(); }
+    body.view_default = host.querySelector('#sto_view').value; body.fy_start = +host.querySelector('#sto_fy').value;
+    if(await guard(()=>M.api('/api/admin/storage', body), e.currentTarget)){
+      M.ME.trend = {view: body.view_default, fy_start: body.fy_start};
+      M.toast('已保存'); storageSection(); }
   });
   host.querySelector('#stoRun').addEventListener('click', async e=>{
     if(await guard(()=>M.api('/api/admin/storage/run', {}), e.currentTarget)){
@@ -899,7 +916,7 @@ M.views.history = {
         <div class="section"><div class="section-head"><h2>告警历史</h2><span class="badge muted" id="histNote"></span>
           <div class="tools"><a class="btn ai-sum" href="#/ai?ctx=history" ${M.ME.ai ? '' : 'hidden'}>✦ AI 总结</a><button class="btn" type="button" id="histCsv">导出 CSV</button></div></div>
           <div class="hist-filters">
-            <select class="input" id="h_days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
+            <select class="input" id="h_days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option><option value="90">最近 90 天</option><option value="180">最近 180 天</option><option value="365">最近 1 年</option><option value="1095">最近 3 年</option></select>
             <select class="input" id="h_server"><option value="">全部对象</option></select>
             <select class="input" id="h_level"><option value="">全部级别</option><option value="crit">严重</option><option value="warn">警告</option></select>
             <select class="input" id="h_status"><option value="">全部状态</option><option value="open">进行中</option><option value="resolved">已恢复</option></select>

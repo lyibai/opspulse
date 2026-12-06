@@ -19,6 +19,7 @@
 <script src="/static/authcfg.js" defer></script>
 <script src="/static/bigscreen.js" defer></script>
 <script src="/static/tickets.js" defer></script>
+<script src="/static/analysis.js" defer></script>
 <script src="/static/devices.js" defer></script>
 <script src="/static/groups.js" defer></script>
 <script src="/static/security.js" defer></script>
@@ -138,6 +139,9 @@
         <a href="#/screens" data-route="screens">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2" width="13" height="9" rx="1"/><path d="M5.5 14h5M8 11v3M4 8.5l2-2 2 1.5 3.5-3.5"/></svg>
           监控大屏</a>
+        <a href="#/analysis" data-route="analysis">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 14.5h13"/><path d="M3 12V8.5M6.5 12V5M10 12V7M13.5 12V3"/></svg>
+          运行分析</a>
         <a href="#/history" data-route="history">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>
           告警历史与维护</a>
@@ -297,6 +301,7 @@
       <section class="view" id="view-groups" hidden></section>
       <section class="view" id="view-security" hidden></section>
       <section class="view" id="view-history" hidden></section>
+      <section class="view" id="view-analysis" hidden></section>
       <section class="view" id="view-users" hidden></section>
       <section class="view" id="view-audit" hidden></section>
       <section class="view" id="view-account" hidden></section>
@@ -326,9 +331,10 @@
     <div class="modal-body">
       <div class="modal-controls">
         <div class="seg" id="metricSeg" role="group" aria-label="指标"></div>
-        <div class="seg" id="rangeSeg" role="group" aria-label="时间范围"></div>
+        <div id="rangeSeg"></div>
       </div>
       <div class="trend-stats" id="trendStats"></div>
+      <div class="trend-sum" id="trendSum"></div>
       <div class="zoom-bar"><span id="zoomInfo"></span><button type="button" class="btn sm" id="zoomReset" hidden>重置缩放</button></div>
       <div class="trend-chart"><div id="trendCanvas"></div></div>
       <div class="trend-meta" id="trendMeta"></div>

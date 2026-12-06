@@ -123,23 +123,6 @@ sudo bash deploy/install.sh --upgrade --instance b        # 以后升级、签�
 
 两套各有自己的域名、账号、数据和告警，互不影响；已有的那套不会被改动。两套分别按各自的许可证计数。
 
-### 演示环境（售前展示）
-
-演示环境用一家模拟企业（泛宸能源科技：布里斯班总部、悉尼、北京、深圳、洛阳制造基地、休斯敦、慕尼黑和公有云，约 80 台服务器、
-网络设备和通用设备，11 个网站，30 天历史，工单、值班和 5 块大屏）展示产品，不连接任何真实设备（地址都是文档保留网段）。
-
-1. 单独安装一套，例如 `bash deploy/install.sh --instance demo --domain demo.example.com --email you@example.com`。
-2. 在 `/etc/opspulse-demo/monitor.env` 加上 `MONITOR_DEMO=1`、`MONITOR_DEMO_USERS=demo`（可选 `MONITOR_DEMO_RESET_HOUR=3`），
-   然后 `systemctl restart opspulse-demo-webapp opspulse-demo-collector`。
-3. 生成数据（同时安装授权）：`set -a; . /etc/opspulse-demo/monitor.env; set +a; python3 /opt/opspulse-demo/tools/demo_reset.py --licence demo.lic`。
-4. 用 systemd 定时器每晚运行 `tools/demo_reset.py`：重建全部演示对象、历史数据和 `demo` 账号，保留你自己的账号和平台设置
-   （授权、AI 模型、品牌、登录方式、通知通道、操作日志）。
-
-演示模式下采集器只做模拟：每 5 分钟生成快照（按地区作息的负载曲线，以及会自动发生和恢复的故障）、网站检查、告警，告警工单由
-当班工程师自动接单。`demo` 账号可以查看全部页面，并修改监控对象、阈值、维护、分组、模板、大屏、工单和值班；不能使用终端、文件上传、
-执行命令、发送通知、对接外部系统，也不能修改登录方式、账号、密码、二次验证、品牌、授权和 AI 模型。登录失败不会锁定该账号；
-它看到的 IP 地址做了遮挡，只能看到自己的会话。演示密码首次生成后显示在登录页。
-
 ### 把一套平台的监控对象复制到另一套
 
 `tools/config_sync.py` 可以复制分组、自定义模板、服务器 / 设备、网站和告警阈值：

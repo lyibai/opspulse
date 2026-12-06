@@ -31,14 +31,13 @@ const METRICS = {
   net_tx: {label:'网络流出',   short:'出流量', kind:'rate', field:'net_tx_rate', color:'#db61a2'},
   tcp:    {label:'TCP 已建立连接', short:'TCP', kind:'count', field:'tcp_est',   color:'#8b96a3'},
 };
-const RANGES = [{hours:6,label:'6 小时'},{hours:24,label:'24 小时'},{hours:72,label:'3 天'},{hours:168,label:'7 天'},{hours:720,label:'30 天'}];
 const TABS = [{key:'apps',label:'应用'},{key:'users',label:'登录用户'},{key:'ports',label:'端口'},{key:'procs',label:'进程'}];
 const ROUTES = {
   overview:{title:'监控总览'}, servers:{title:'监控对象',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true},
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  system:{title:'系统设置',admin:true}, screens:{title:'监控大屏'}, tickets:{title:'工单与值班'},
+  system:{title:'系统设置',admin:true}, screens:{title:'监控大屏'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -74,11 +73,10 @@ function clampPct(p){ const n=parseFloat(p); return Number.isFinite(n) ? Math.ma
 function metricValue(p, field){ const v=parseFloat(p && p[field]); return Number.isFinite(v) ? v : null; }
 function fmtMetric(v, m){
   if(v==null) return '--';
-  return m.kind==='pct' ? v.toFixed(1)+'%' : m.kind==='rate' ? fmtRate(v) : m.kind==='count' ? String(Math.round(v)) : v.toFixed(2);
+  return m.kind==='pct' ? v.toFixed(1)+'%' : m.kind==='rate' ? fmtRate(v) : m.kind==='count' ? String(Math.round(v)) : m.kind==='ms' ? Math.round(v)+' ms' : v.toFixed(2);
 }
 function serverName(sid){ const s=latestCache[sid]; return (s && s.name) || sid; }
 function cpusOf(sid){ const s=latestCache[sid]; const c=s && s.data ? parseInt(s.data.cpus,10) : 0; return c>0 ? c : 0; }
-function rangeLabel(h){ const r=RANGES.find(x=>x.hours===h); return r ? r.label : h+' 小时'; }
 function lowerBound(arr, x){ let lo=0, hi=arr.length; while(lo<hi){ const mid=(lo+hi)>>1; if(arr[mid].t<x) lo=mid+1; else hi=mid; } return lo; }
 function setHtml(el, html){
   if(!el || el.__html === html) return false;
@@ -417,6 +415,7 @@ function enterApp(user, version, term, aiOn, lic, brand){
   ME.auth_source = user.auth_source || 'local'; ME.ai_name = user.ai_name || ''; ME.ai_name_own = user.ai_name_own || ''; ME.ai_name_default = user.ai_name_default || '';
   $('meName').textContent = user.username;
   ME.scope = user.scope || null;
+  ME.trend = user.trend || null;
   $('meRole').textContent = user.role === 'admin' ? '管理员' : isManager() ? '分组管理员' : '只读';
   $('meAvatar').textContent = user.username.slice(0,1).toUpperCase();
   document.querySelectorAll('.admin-only, .mgr-item').forEach(el=>{ el.hidden = !isManager(); });
@@ -1326,8 +1325,10 @@ function procsHtml(d){
 }
 
 /* ============================ 9 曲线工具 ============================ */
-function toSeries(pts, field){ const out=[]; for(const p of pts||[]){ if(p.ok===0) continue; const v=metricValue(p,field); if(v!==null) out.push({t:p.ts,v}); } return out; }
-function splitSegments(series){ const segs=[]; let cur=[]; for(const p of series){ if(cur.length && p.t-cur[cur.length-1].t>GAP){ segs.push(cur); cur=[]; } cur.push(p); } if(cur.length) segs.push(cur); return segs; }
+function toSeries(pts, field){ const out=[]; for(const p of pts||[]){ if(p.ok===0) continue; const v=metricValue(p,field); if(v!==null) out.push({t:p.ts,v,p}); } return out; }
+function toPeaks(pts, field){ const out=[]; for(const p of pts||[]){ if(p.ok===0 || !p.mx) continue; const v=metricValue(p.mx,field); if(v!==null) out.push({t:p.ts,v}); } return out; }
+function splitSegments(series, gap){ gap = gap || GAP; const segs=[]; let cur=[]; for(const p of series){ if(cur.length && p.t-cur[cur.length-1].t>gap){ segs.push(cur); cur=[]; } cur.push(p); } if(cur.length) segs.push(cur); return segs; }
+const trendGap = () => trend.res ? trend.res * 2.5 : GAP;
 function downsample(seg, t0, bucket){
   if(!(bucket>0) || seg.length<=4) return seg;
   const out=[]; let key=null, b=null;
@@ -1335,35 +1336,162 @@ function downsample(seg, t0, bucket){
   for(const p of seg){ const k=Math.floor((p.t-t0)/bucket); if(k!==key){ flush(); key=k; b={f:p,mn:p,mx:p,l:p}; } else { if(p.v<b.mn.v) b.mn=p; if(p.v>b.mx.v) b.mx=p; b.l=p; } }
   flush(); return out;
 }
-function offlineRanges(pts, t0, t1){
-  const out=[]; let cur=null;
-  for(const p of pts||[]){ if(p.ts<t0||p.ts>t1) continue; if(p.ok===0){ if(cur && p.ts-cur[1]<=GAP) cur[1]=p.ts; else { cur=[p.ts,p.ts]; out.push(cur); } } else cur=null; }
+function offlineRanges(pts, t0, t1, gap){
+  gap = gap || GAP; const out=[]; let cur=null;
+  for(const p of pts||[]){ if(p.ts<t0||p.ts>t1) continue; if(p.ok===0){ if(cur && p.ts-cur[1]<=gap) cur[1]=p.ts; else { cur=[p.ts,p.ts]; out.push(cur); } } else cur=null; }
   return out;
 }
 function linePath(arr, sx, sy){ return arr.map((p,i)=>(i?'L':'M')+sx(p.t).toFixed(1)+' '+sy(p.v).toFixed(1)).join(' '); }
 
+/* ======================= 9b 时间范围选择（1.5.0） =======================
+ * 快捷范围（6 小时 … 3 年）、本月 / 上月 / 本季度 / 上季度 / 本年度 / 上年度、按月、按季度、按年、自定义起止日期。
+ * 季度和年度按“系统设置 → 数据保留”里的财年起始月份计算（1 月 = 自然年；7 月 = 澳大利亚财年，FY2026 = 07/2025–06/2026）。
+ * 状态对象：{key:'72h'} | {key:'month', month:'2026-11'} | {key:'quarter', fy:2026, q:1} | {key:'year', fy:2026} | {key:'custom', d0:'2026-01-01', d1:'2026-03-31'}
+ */
+const PERIOD = (()=>{
+  const QUICK = [['6h','6 小时',6],['24h','24 小时',24],['72h','3 天',72],['7d','7 天',168],['30d','30 天',720],['90d','90 天',2160],['1y','1 年',8760],['3y','3 年',26280]];
+  const NAMED = [['mtd','本月'],['lastm','上月'],['qtd','本季度'],['lastq','上季度'],['ytd','本年度'],['lasty','上年度']];
+  const PICK = [['month','按月…'],['quarter','按季度…'],['year','按年…'],['custom','自定义…']];
+  const fyStart = () => { const v = +((ME.trend && ME.trend.fy_start) || 1); return v >= 1 && v <= 12 ? v : 1; };
+  const ms = (y, m) => Math.floor(new Date(y, m - 1, 1).getTime() / 1000);
+  const fyOf = ts => { const d = new Date(ts * 1000), S = fyStart(), y = d.getFullYear(), m = d.getMonth() + 1; return S === 1 ? y : (m >= S ? y + 1 : y); };
+  const fyBegin = Y => { const S = fyStart(); return S === 1 ? ms(Y, 1) : ms(Y - 1, S); };
+  const qRange = (Y, q) => { const d = new Date(fyBegin(Y) * 1000), y = d.getFullYear(), m = d.getMonth() + 1; return [ms(y, m + 3 * (q - 1)), ms(y, m + 3 * q)]; };
+  const qOf = ts => { const Y = fyOf(ts); for(let q = 1; q <= 4; q++){ const r = qRange(Y, q); if(ts >= r[0] && ts < r[1]) return [Y, q]; } return [Y, 1]; };
+  const ym = ts => { const d = new Date(ts * 1000); return d.getFullYear() + '-' + pad2(d.getMonth() + 1); };
+  const dmy = ts => { const d = new Date(ts * 1000); return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + '/' + d.getFullYear(); };
+  const myLabel = ts => { const d = new Date(ts * 1000); return pad2(d.getMonth() + 1) + '/' + d.getFullYear(); };
+  const yearLabel = Y => fyStart() === 1 ? Y + ' 年度' : 'FY' + Y;
+  const qLabel = (Y, q) => { const r = qRange(Y, q); return (fyStart() === 1 ? Y + ' 年' : 'FY' + Y + ' ') + 'Q' + q + '（' + myLabel(r[0]) + '–' + myLabel(r[1] - 86400) + '）'; };
+  const dayTs = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); return m ? Math.floor(new Date(+m[1], +m[2] - 1, +m[3]).getTime() / 1000) : null; };
+  const isoDay = ts => { const d = new Date(ts * 1000); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
+  function resolve(st){
+    const now = nowSec(), k = (st && st.key) || '72h', q = QUICK.find(x => x[0] === k);
+    if(q) return {from: now - q[2] * 3600, to: now, label: q[1], live: q[2] <= 72, hours: q[2]};
+    const cur = new Date(now * 1000), y = cur.getFullYear(), m = cur.getMonth() + 1;
+    let a, b, label;
+    if(k === 'mtd'){ a = ms(y, m); b = now; label = '本月（' + myLabel(a) + '）'; }
+    else if(k === 'lastm'){ a = ms(y, m - 1); b = ms(y, m); label = '上月（' + myLabel(a) + '）'; }
+    else if(k === 'qtd' || k === 'lastq'){ let [Y, n] = qOf(now); if(k === 'lastq'){ n--; if(n < 1){ n = 4; Y--; } }
+      [a, b] = qRange(Y, n); label = (k === 'qtd' ? '本季度 ' : '上季度 ') + qLabel(Y, n); }
+    else if(k === 'ytd' || k === 'lasty'){ const Y = fyOf(now) - (k === 'lasty' ? 1 : 0); a = fyBegin(Y); b = fyBegin(Y + 1); label = (k === 'ytd' ? '本年度 ' : '上年度 ') + yearLabel(Y); }
+    else if(k === 'month'){ const mm = /^(\d{4})-(\d{2})$/.exec(st.month || '') || [0, y, m]; a = ms(+mm[1], +mm[2]); b = ms(+mm[1], +mm[2] + 1); label = myLabel(a); }
+    else if(k === 'quarter'){ const Y = +st.fy || fyOf(now), n = Math.min(4, Math.max(1, +st.q || 1)); [a, b] = qRange(Y, n); label = qLabel(Y, n); }
+    else if(k === 'year'){ const Y = +st.fy || fyOf(now); a = fyBegin(Y); b = fyBegin(Y + 1); label = yearLabel(Y) + (fyStart() === 1 ? '' : '（' + myLabel(a) + '–' + myLabel(b - 86400) + '）'); }
+    else if(k === 'custom'){ a = dayTs(st.d0); b = dayTs(st.d1); if(a == null || b == null || b < a) return null; b += 86400; label = dmy(a) + ' – ' + dmy(b - 86400); }
+    else return resolve({key: '72h'});
+    return {from: a, to: Math.min(b, now), end: b, label, fixed: true};
+  }
+  function defaults(){ const v = ME.trend && ME.trend.view; return {key: v || '72h'}; }
+  /* 选择器：host 里渲染快捷按钮 + “更多”下拉 + 对应的输入框；onChange(state, resolved) */
+  function picker(host, opts){
+    const P = {st: Object.assign({}, opts.value || defaults()), oldest: null};
+    const quick = opts.quick || ['6h','24h','72h','7d','30d','90d','1y','3y'];
+    host.classList.add('period');
+    host.innerHTML = `<div class="seg" role="group" aria-label="时间范围">${QUICK.filter(x => quick.includes(x[0])).map(x => `<button type="button" data-pk="${x[0]}">${x[1]}</button>`).join('')}</div>
+      <select class="input sm" data-pmode aria-label="按周期查看"><option value="">更多范围…</option>
+        <optgroup label="周期">${NAMED.map(x => `<option value="${x[0]}">${x[1]}</option>`).join('')}</optgroup>
+        <optgroup label="选择">${PICK.map(x => `<option value="${x[0]}">${x[1]}</option>`).join('')}</optgroup></select>
+      <span class="period-extra" data-pextra></span><span class="period-label dim" data-plabel></span>`;
+    const sel = host.querySelector('[data-pmode]'), extra = host.querySelector('[data-pextra]'), lab = host.querySelector('[data-plabel]');
+    function years(){
+      const now = nowSec(), last = fyOf(now), first = Math.min(last, P.oldest ? fyOf(P.oldest) : last - 2), out = [];
+      for(let Y = last; Y >= Math.max(first, last - 10); Y--) out.push(Y);
+      return out;
+    }
+    function drawExtra(){
+      const st = P.st, now = nowSec();
+      if(st.key === 'month') extra.innerHTML = `<input class="input sm" type="month" data-pm value="${esc(st.month || ym(now))}" max="${ym(now)}" aria-label="月份">`;
+      else if(st.key === 'quarter') extra.innerHTML = `<select class="input sm" data-pfy aria-label="年度">${years().map(Y => `<option value="${Y}" ${Y === +st.fy ? 'selected' : ''}>${esc(yearLabel(Y))}</option>`).join('')}</select>
+        <select class="input sm" data-pq aria-label="季度">${[1,2,3,4].map(n => `<option value="${n}" ${n === +st.q ? 'selected' : ''}>Q${n}</option>`).join('')}</select>`;
+      else if(st.key === 'year') extra.innerHTML = `<select class="input sm" data-pfy aria-label="年度">${years().map(Y => `<option value="${Y}" ${Y === +st.fy ? 'selected' : ''}>${esc(yearLabel(Y))}</option>`).join('')}</select>`;
+      else if(st.key === 'custom') extra.innerHTML = `<input class="input sm" type="date" data-pd0 value="${esc(st.d0 || '')}" max="${isoDay(now)}" aria-label="开始日期"> –
+        <input class="input sm" type="date" data-pd1 value="${esc(st.d1 || '')}" max="${isoDay(now)}" aria-label="结束日期"> <button type="button" class="btn sm" data-papply>查看</button>`;
+      else extra.innerHTML = '';
+    }
+    function sync(){
+      host.querySelectorAll('[data-pk]').forEach(b => { const on = b.dataset.pk === P.st.key; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+      const named = NAMED.some(x => x[0] === P.st.key) || PICK.some(x => x[0] === P.st.key);
+      sel.value = named ? P.st.key : '';
+      const r = resolve(P.st);
+      lab.textContent = r && r.fixed ? r.label : '';
+    }
+    function fire(){ const r = resolve(P.st); sync(); if(r) opts.onChange(Object.assign({}, P.st), r); }
+    host.addEventListener('click', e => {
+      const b = e.target.closest('[data-pk]');
+      if(b){ P.st = {key: b.dataset.pk}; drawExtra(); fire(); return; }
+      if(e.target.closest('[data-papply]')){
+        const d0 = extra.querySelector('[data-pd0]').value, d1 = extra.querySelector('[data-pd1]').value;
+        if(!d0 || !d1 || d1 < d0){ toast('请选择开始和结束日期（结束不早于开始）', 'err'); return; }
+        P.st = {key: 'custom', d0, d1}; fire();
+      }
+    });
+    sel.addEventListener('change', () => {
+      const k = sel.value, now = nowSec();
+      if(!k){ sync(); return; }
+      if(k === 'month') P.st = {key: k, month: ym(now - 15 * 86400)};
+      else if(k === 'quarter'){ const [Y, n] = qOf(now); P.st = {key: k, fy: Y, q: n}; }
+      else if(k === 'year') P.st = {key: k, fy: fyOf(now)};
+      else if(k === 'custom'){ P.st = {key: k, d0: isoDay(now - 30 * 86400), d1: isoDay(now)}; drawExtra(); sync(); return; }
+      else P.st = {key: k};
+      drawExtra(); fire();
+    });
+    extra.addEventListener('change', e => {
+      if(e.target.matches('[data-pm]') && e.target.value){ P.st = {key: 'month', month: e.target.value}; fire(); }
+      else if(e.target.matches('[data-pfy],[data-pq]')){
+        const fy = +extra.querySelector('[data-pfy]').value, qq = extra.querySelector('[data-pq]');
+        P.st = qq ? {key: 'quarter', fy, q: +qq.value} : {key: 'year', fy}; fire();
+      }
+    });
+    drawExtra(); sync();
+    return {
+      get: () => Object.assign({}, P.st), range: () => resolve(P.st),
+      set(st){ P.st = Object.assign({}, st); drawExtra(); sync(); },
+      setOldest(ts){ if(ts && ts !== P.oldest){ P.oldest = ts; if(P.st.key === 'quarter' || P.st.key === 'year') drawExtra(); } },
+    };
+  }
+  return {QUICK, NAMED, resolve, picker, defaults, yearLabel, fyOf, dmy};
+})();
+const RES_LABEL = r => !r ? '原始采样' : r < 3600 ? '每 ' + Math.round(r / 60) + ' 分钟汇总' : r < 86400 ? '每小时汇总' : '每日汇总';
+function fmtPt(ts, res){
+  if(!validTs(ts)) return '--';
+  const d = new Date(ts * 1000), day = d.getFullYear() + '-' + fmtMD(ts);
+  return res >= 86400 ? day : res >= 3600 ? day + ' ' + pad2(d.getHours()) + ':00' : (Date.now() / 1000 - ts > 300 * 86400 ? day + ' ' + fmtHM(ts) : fmtFull(ts));
+}
+
 /* ============================ 10 趋势弹窗 ============================ */
-const trend = {open:false, sid:null, metric:'mem', hours:OVERVIEW_HOURS, pts:[], series:[], vis:[], zoom:null, reqId:0, geo:null};
+const trend = {open:false, kind:'s', sid:null, metric:'mem', rng:null, res:0, summ:null, pts:[], series:[], peaks:[], vis:[], zoom:null, reqId:0, geo:null};
+const SITE_METRICS = {ms: {label:'响应时间', short:'响应', kind:'ms', field:'ms', color:'#39c5cf'}};
+const tMetrics = () => trend.kind === 'w' ? SITE_METRICS : METRICS;
+let rangePicker = null;
 const trendCache = new Map();
 let drag = null;
 
 function buildSegs(){
-  $('metricSeg').innerHTML = Object.keys(METRICS).map(k=>`<button type="button" data-metric="${k}">${METRICS[k].label}</button>`).join('');
-  $('rangeSeg').innerHTML = RANGES.map(r=>`<button type="button" data-hours="${r.hours}">${r.label}</button>`).join('');
+  const MM = tMetrics();
+  $('metricSeg').innerHTML = Object.keys(MM).map(k=>`<button type="button" data-metric="${k}">${MM[k].label}</button>`).join('');
+  if(!rangePicker) rangePicker = PERIOD.picker($('rangeSeg'), {value: PERIOD.defaults(), onChange: (st, r)=>setTrendRange(st, r)});
 }
 function syncSegs(){
   $('metricSeg').querySelectorAll('button').forEach(b=>{ const on=b.dataset.metric===trend.metric; b.classList.toggle('active',on); b.setAttribute('aria-pressed',on); });
-  $('rangeSeg').querySelectorAll('button').forEach(b=>{ const on=+b.dataset.hours===trend.hours; b.classList.toggle('active',on); b.setAttribute('aria-pressed',on); });
 }
-function openTrend(sid, metric, opener){
+function trendName(){ if(trend.kind === 'w'){ const st = (sitesCache && sitesCache.sites || []).find(x=>String(x.id)===String(trend.sid)); return trend.name || (st && st.name) || '网站'; } return trend.name || serverName(trend.sid); }
+/* openTrend(sid, metric, opener[, period, kind, name])：period 为时间范围选择器的状态，默认用系统设置的默认查看范围；kind 's' 服务器 | 'w' 网站 */
+function openTrend(sid, metric, opener, period, kind, name){
   if(!sid) return;
-  Object.assign(trend, {open:true, sid, metric: METRICS[metric] ? metric : 'mem', hours:OVERVIEW_HOURS, zoom:null, pts:[], series:[], vis:[], geo:null});
+  kind = kind === 'w' ? 'w' : 's';
+  const MM = kind === 'w' ? SITE_METRICS : METRICS;
+  Object.assign(trend, {open:true, kind, sid:String(sid), name: name || '', metric: MM[metric] ? metric : Object.keys(MM)[kind === 'w' ? 0 : 1],
+    zoom:null, pts:[], series:[], peaks:[], vis:[], geo:null, res:0, summ:null});
+  buildSegs();
+  rangePicker.set(period || PERIOD.defaults());
+  trend.rng = rangePicker.range() || PERIOD.resolve({key:'72h'});
   hideTip();
   $('trendModal').hidden = false;
   pushLayer($('trendModal'), closeTrend, opener);
   syncSegs();
-  $('trendTitle').textContent = `${serverName(sid)} · ${METRICS[trend.metric].label}趋势`;
-  $('trendStats').innerHTML = ''; $('trendMeta').textContent = '';
+  $('trendTitle').textContent = `${trendName()} · ${MM[trend.metric].label}趋势`;
+  $('trendStats').innerHTML = ''; $('trendMeta').textContent = ''; $('trendSum').innerHTML = '';
   updateZoomBar(); $('trendClose').focus();
   loadTrend();
 }
@@ -1373,26 +1501,44 @@ function closeTrend(){
   $('trendModal').hidden = true; hideHover();
   popLayer($('trendModal'));
 }
-function setTrendMetric(m){ if(!METRICS[m] || m===trend.metric) return; trend.metric=m; syncSegs(); renderTrend(); }
-function setTrendHours(h){ if(!h || h===trend.hours) return; trend.hours=h; trend.zoom=null; syncSegs(); loadTrend(); }
+function setTrendMetric(m){ if(!tMetrics()[m] || m===trend.metric) return; trend.metric=m; syncSegs(); renderTrend(); }
+function setTrendRange(st, r){ if(!trend.open || !r) return; trend.rng = r; trend.zoom = null; loadTrend(); }
 function resetZoom(){ if(!trend.zoom) return; trend.zoom=null; hideHover(); renderTrend(); }
 
+function trendUrl(r, pointsOff){
+  return `/api/trend?kind=${trend.kind === 'w' ? 'site' : 'server'}&id=${encodeURIComponent(trend.sid)}&from=${r.from}&to=${r.to}${pointsOff ? '&points=0' : ''}`;
+}
 async function loadTrend(){
-  const sid = trend.sid, hours = trend.hours, id = ++trend.reqId;
-  const local = localTrendData(sid, hours);
-  if(local){ trend.pts = local; renderTrend(); return; }
+  const sid = trend.sid, r = trend.rng, id = ++trend.reqId;
+  trend.summ = null; renderTrendSum();
+  const local = trend.kind === 's' && r.live ? localTrendData(sid, r.hours) : null;
+  if(local){
+    trend.pts = local; trend.res = 0; renderTrend();
+    api(trendUrl(r, true)).then(d=>{ if(id === trend.reqId && trend.open){ trend.summ = d.summary; rangePicker.setOldest(d.oldest); renderTrendSum(); } }).catch(()=>{});
+    return;
+  }
   showChartMsg('正在加载历史数据…'); $('trendMeta').textContent = '加载中…';
   try{
-    const data = await api(`/api/history?hours=${hours}&server=${encodeURIComponent(sid)}`);
+    const data = await api(trendUrl(r));
     if(id !== trend.reqId || !trend.open) return;
-    const pts = (data && data[sid]) || [];
-    trendCache.set(sid+'|'+hours, {at:nowSec(), pts});
-    trend.pts = pts; renderTrend();
+    const pts = data.points || [];
+    if(trend.kind === 's' && r.live && !data.res) trendCache.set(sid+'|'+r.hours, {at:nowSec(), pts});
+    trend.pts = pts; trend.res = data.res || 0; trend.summ = data.summary || null;
+    rangePicker.setOldest(data.oldest);
+    renderTrend(); renderTrendSum();
   }catch(e){
     if(id !== trend.reqId || !trend.open) return;
     if(handleError(e)) return;
     showChartMsg('加载失败：'+e.message, true); $('trendMeta').textContent = '';
   }
+}
+function renderTrendSum(){
+  const s = trend.summ, el = $('trendSum');
+  if(!s){ el.innerHTML = ''; return; }
+  const a = s.alerts || {}, av = s.av == null ? '--' : (s.av >= 99.995 ? '100' : s.av.toFixed(s.av >= 99 ? 3 : 2)) + '%';
+  el.innerHTML = `<span><b>${trend.kind === 'w' ? '网站可用率' : '采集成功率（可用率）'}</b> <span class="${s.av != null && s.av < 99 ? 'bad' : 'ok'}">${av}</span></span>
+    <span><b>告警</b> 严重 ${a.crit || 0} · 警告 ${a.warn || 0}</span>
+    <span><b>样本</b> ${(s.n || 0).toLocaleString()}</span><span class="dim">${esc(trend.rng ? trend.rng.label : '')}</span>`;
 }
 function localTrendData(sid, hours){
   const h = histCache[sid];
@@ -1404,8 +1550,8 @@ function localTrendData(sid, hours){
 }
 function sliceHours(pts, hours){ if(!pts.length) return []; const cut=pts[pts.length-1].ts-hours*3600; let i=0; while(i<pts.length && pts[i].ts<cut) i++; return pts.slice(i); }
 function onHistoryUpdated(){
-  if(!trend.open || drag || trend.hours > OVERVIEW_HOURS) return;
-  const local = localTrendData(trend.sid, trend.hours); if(local){ trend.pts = local; renderTrend(); }
+  if(!trend.open || drag || trend.kind !== 's' || !trend.rng || !trend.rng.live || trend.res) return;
+  const local = localTrendData(trend.sid, trend.rng.hours); if(local){ trend.pts = local; renderTrend(); }
 }
 function showChartMsg(msg, isErr){
   trend.geo = null; trend.vis = []; hideHover();
@@ -1413,46 +1559,49 @@ function showChartMsg(msg, isErr){
 }
 function renderTrend(){
   if(!trend.open) return;
-  const m = METRICS[trend.metric];
-  $('trendTitle').textContent = `${serverName(trend.sid)} · ${m.label}趋势`;
+  const m = tMetrics()[trend.metric], r = trend.rng;
+  $('trendTitle').textContent = `${trendName()} · ${m.label}趋势`;
   const pts = trend.pts || [], series = toSeries(pts, m.field);
-  trend.series = series;
+  trend.series = series; trend.peaks = trend.res ? toPeaks(pts, m.field) : [];
   if(!series.length){
     $('trendStats').innerHTML = '';
-    showChartMsg(pts.length ? (['cpu','net_rx','net_tx','tcp'].indexOf(trend.metric) >= 0 ? '该指标从 v2.1 升级后开始采集，暂无足够数据' : '该时间段内没有可用数据（服务器离线或未采集到该指标）') : '该时间段暂无数据');
+    showChartMsg(pts.length ? (['cpu','net_rx','net_tx','tcp'].indexOf(trend.metric) >= 0 ? '该指标从 v2.1 升级后开始采集，暂无足够数据' : '该时间段内没有可用数据（对象离线或未采集到该指标）') : '该时间段暂无数据');
     $('trendMeta').textContent = ''; trend.zoom = null; updateZoomBar(); return;
   }
   const allFirst = pts[0].ts, allLast = pts[pts.length-1].ts;
-  let t1 = allLast, t0 = Math.max(allLast - trend.hours*3600, allFirst);
+  let t1, t0;
+  if(r.fixed){ t0 = r.from; t1 = Math.max(r.from + 600, r.to); }
+  else { t1 = allLast; t0 = Math.max(allLast - r.hours*3600, allFirst); }
   if(t1 - t0 < 600) t0 = t1 - 600;
   if(trend.zoom){ const z0=Math.max(t0,trend.zoom[0]), z1=Math.min(t1,trend.zoom[1]); if(z1-z0 >= MIN_ZOOM_SPAN/2){ t0=z0; t1=z1; } else trend.zoom=null; }
   const vis = series.slice(lowerBound(series, t0), lowerBound(series, t1+1));
   trend.vis = vis;
   renderTrendStats(vis, m);
   $('trendCanvas').innerHTML = bigChart(vis, m, t0, t1);
-  const meta = [`${vis.length} 个采样点`];
+  const meta = [trend.res ? `${vis.length} 个点（${RES_LABEL(trend.res)}：实线为平均值，虚线为峰值）` : `${vis.length} 个采样点`];
   if(trend.geo && trend.geo.drawn < vis.length) meta.push(`图上按像素合并为 ${trend.geo.drawn} 点（保留峰值与低谷）`);
-  meta.push(`${fmtFull(t0)} 至 ${fmtFull(t1)}`);
+  meta.push(`${fmtPt(t0, trend.res)} 至 ${fmtPt(t1, trend.res)}`);
   const offCnt = pts.filter(p=>p.ok===0 && p.ts>=t0 && p.ts<=t1).length;
-  if(offCnt) meta.push(`离线采样 ${offCnt} 次（红色区域）`);
-  const covered = allLast - allFirst;
-  if(!trend.zoom && covered < trend.hours*3600*0.9) meta.push(`所选 ${rangeLabel(trend.hours)}，目前只有 ${fmtSpan(covered)}的数据`);
+  if(offCnt) meta.push(trend.res ? `${offCnt} 个时段完全离线（红色区域）` : `离线采样 ${offCnt} 次（红色区域）`);
+  const covered = allLast - allFirst, want = (r.fixed ? Math.min(r.to, nowSec()) - r.from : r.hours*3600);
+  if(!trend.zoom && covered < want*0.9 && allFirst > t0 + Math.max(trend.res, 600)*2) meta.push(`所选 ${r.label}，最早的数据从 ${fmtPt(allFirst, trend.res)} 开始`);
   if(m.field === 'load1'){ const c = cpusOf(trend.sid); if(c) meta.push(`${c} 核 CPU，负载持续 ≥ ${c} 表示满载`); }
   if(m.kind === 'rate') meta.push('按相邻两次采集的平均速率计算（5 分钟平均）');
-  $('trendMeta').textContent = meta.join(' · ');
+  $('trendMeta').innerHTML = meta.map(x=>`<span>${esc(x)}</span>`).join(' · ');
   updateZoomBar();
 }
 function renderTrendStats(vis, m){
-  const z = !!trend.zoom;
+  const z = !!trend.zoom, rs = trend.res;
   if(!vis.length){ $('trendStats').innerHTML = [z?'区间末值':'最新值','区间峰值','区间均值','区间最低'].map(k=>`<div class="tstat"><div class="k">${k}</div><div class="v">--</div></div>`).join(''); return; }
-  let mx=vis[0], mn=vis[0], sum=0;
-  for(const p of vis){ if(p.v>mx.v) mx=p; if(p.v<mn.v) mn=p; sum+=p.v; }
+  let mx=vis[0], mn=vis[0], sum=0, w=0;
+  for(const p of vis){ if(p.v<mn.v) mn=p; const n = rs ? Math.max(1, (p.p && p.p.n) || 1) : 1; sum+=p.v*n; w+=n; if(!rs && p.v>mx.v) mx=p; }
+  if(rs){ const pk = trend.peaks.filter(p=>p.t>=vis[0].t && p.t<=vis[vis.length-1].t); mx = pk.reduce((a,p)=>p.v>a.v?p:a, pk[0] || vis[0]); }
   const last = vis[vis.length-1];
   $('trendStats').innerHTML = `
-    <div class="tstat"><div class="k">${z?'区间末值':'最新值'}</div><div class="v" style="color:${m.color}">${fmtMetric(last.v,m)}</div><div class="s">${fmtFull(last.t)}</div></div>
-    <div class="tstat"><div class="k">区间峰值</div><div class="v">${fmtMetric(mx.v,m)}</div><div class="s">${fmtFull(mx.t)}</div></div>
-    <div class="tstat"><div class="k">区间均值</div><div class="v">${fmtMetric(sum/vis.length,m)}</div><div class="s">${vis.length} 个点</div></div>
-    <div class="tstat"><div class="k">区间最低</div><div class="v">${fmtMetric(mn.v,m)}</div><div class="s">${fmtFull(mn.t)}</div></div>`;
+    <div class="tstat"><div class="k">${z?'区间末值':'最新值'}</div><div class="v" style="color:${m.color}">${fmtMetric(last.v,m)}</div><div class="s">${fmtPt(last.t, rs)}${rs ? '（时段均值）' : ''}</div></div>
+    <div class="tstat"><div class="k">区间峰值</div><div class="v">${fmtMetric(mx.v,m)}</div><div class="s">${fmtPt(mx.t, rs)}</div></div>
+    <div class="tstat"><div class="k">区间均值</div><div class="v">${fmtMetric(sum/w,m)}</div><div class="s">${vis.length} 个点</div></div>
+    <div class="tstat"><div class="k">区间最低</div><div class="v">${fmtMetric(mn.v,m)}</div><div class="s">${fmtPt(mn.t, rs)}${rs ? '（时段均值）' : ''}</div></div>`;
 }
 function niceScale(max){
   const target = Math.max(max*1.15, 0.1), raw = target/4, mag = Math.pow(10, Math.floor(Math.log10(raw))), n = raw/mag;
@@ -1462,26 +1611,38 @@ function niceScale(max){
 }
 const TICK_STEPS = [300,600,900,1800,3600,7200,10800,21600,43200,86400,172800,345600,604800];
 function timeTicks(t0, t1, maxTicks){
+  if(t1 - t0 > 120*86400) return monthTicks(t0, t1, maxTicks);
   const span = Math.max(1, t1-t0), step = TICK_STEPS.find(s=>span/s<=maxTicks) || TICK_STEPS[TICK_STEPS.length-1];
   const tzo = new Date(t0*1000).getTimezoneOffset()*60, ticks = [];
   for(let t = Math.ceil((t0-tzo)/step)*step + tzo; t <= t1; t += step) ticks.push(t);
   return {ticks, step};
 }
-function tickLabel(t, step){ const d=new Date(t*1000); if(step>=86400 || (d.getHours()===0 && d.getMinutes()===0)) return {txt:fmtMD(t), day: step<86400}; return {txt:fmtHM(t), day:false}; }
+function tickLabel(t, step){ const d=new Date(t*1000);
+  if(step >= 28*86400) return {txt: d.getMonth()===0 || step >= 365*86400 ? String(d.getFullYear()) + (step >= 365*86400 ? '' : '-01') : pad2(d.getMonth()+1)+'/'+String(d.getFullYear()).slice(2), day: d.getMonth()===0};
+  if(step>=86400 || (d.getHours()===0 && d.getMinutes()===0)) return {txt:fmtMD(t), day: step<86400}; return {txt:fmtHM(t), day:false}; }
+/* 跨度超过约 4 个月时按月 / 季度 / 年刻度 */
+function monthTicks(t0, t1, maxTicks){
+  const months = (t1-t0)/(30.44*86400);
+  const k = [1,2,3,6,12,24].find(x=>months/x<=maxTicks) || 24, ticks = [];
+  const d = new Date(t0*1000); let y = d.getFullYear(), m = d.getMonth();
+  m = Math.ceil((m + (d.getDate() > 1 || d.getHours() > 0 ? 1 : 0)) / k) * k;
+  for(let i = 0; i < 400; i++){ const t = Math.floor(new Date(y, m, 1).getTime()/1000); if(t > t1) break; if(t >= t0) ticks.push(t); m += k; }
+  return {ticks, step: k * 30 * 86400 + (k >= 12 ? 5 * 86400 * k / 12 : 0)};
+}
 function bigChart(vis, m, t0, t1){
   const W = Math.max(280, Math.round($('trendCanvas').clientWidth || 900)), H = W < 560 ? 240 : 320;
   const PL = 46, PR = W < 560 ? 10 : 16, PT = 14, PB = 28, iw = W-PL-PR, ih = H-PT-PB, base = PT+ih;
   let vmax, yt;
-  const cores = cpusOf(trend.sid);
+  const cores = trend.kind === 's' ? cpusOf(trend.sid) : 0;
   if(m.kind === 'pct'){ vmax = 100; yt = [0,25,50,75,100]; }
-  else{ const top = vis.reduce((a,p)=>Math.max(a,p.v),0);
+  else{ const top = Math.max(vis.reduce((a,p)=>Math.max(a,p.v),0), trend.peaks.reduce((a,p)=>p.t>=t0&&p.t<=t1?Math.max(a,p.v):a,0));
     const s = niceScale(m.kind === 'load' ? Math.max(top, cores ? cores*0.9 : 0) : Math.max(top, m.kind === 'rate' ? 1024 : 1)); vmax = s.max; yt = s.ticks; }
-  const yLabel = v => m.kind === 'pct' ? Math.round(v)+'%' : m.kind === 'rate' ? fmtRateAxis(v) : fmtNum(v);
+  const yLabel = v => m.kind === 'pct' ? Math.round(v)+'%' : m.kind === 'rate' ? fmtRateAxis(v) : m.kind === 'ms' ? fmtNum(v)+'ms' : fmtNum(v);
   const span = Math.max(1, t1-t0), sx = t => PL + (t-t0)/span*iw, sy = v => PT + ih - Math.max(0, Math.min(v, vmax))/vmax*ih;
   let grid = '';
   yt.forEach(v=>{ const y=sy(v).toFixed(1); grid += `<line class="tc-grid" x1="${PL}" y1="${y}" x2="${W-PR}" y2="${y}"/><text class="tc-lbl" x="${PL-7}" y="${(+y+4).toFixed(1)}" text-anchor="end">${yLabel(v)}</text>`; });
   const refs = [];
-  if(m.kind === 'pct'){ const t = thrOf(trend.sid, m.thr); refs.push([t[0],'warn',`警告 ${t[0]}%`],[t[1],'err',`严重 ${t[1]}%`]); }
+  if(m.kind === 'pct' && trend.kind === 's'){ const t = thrOf(trend.sid, m.thr); refs.push([t[0],'warn',`警告 ${t[0]}%`],[t[1],'err',`严重 ${t[1]}%`]); }
   if(m.kind === 'load' && cores){ const t = thrOf(trend.sid,'load');
     [[t[0]*cores,'warn',`警告 ${fmtNum(t[0]*cores)}（${t[0]}×${cores} 核）`],[t[1]*cores,'err',`严重 ${fmtNum(t[1]*cores)}`]].forEach(r=>{ if(r[0] <= vmax) refs.push(r); }); }
   refs.forEach(([v,c,l])=>{ const y=sy(v).toFixed(1); grid += `<line class="tc-ref ${c}" x1="${PL}" y1="${y}" x2="${W-PR}" y2="${y}"/><text class="tc-ref-lbl ${c}" x="${W-PR-4}" y="${(+y-4).toFixed(1)}" text-anchor="end">${l}</text>`; });
@@ -1489,13 +1650,17 @@ function bigChart(vis, m, t0, t1){
   let xa = `<line class="tc-axis" x1="${PL}" y1="${base}" x2="${W-PR}" y2="${base}"/>`;
   ticks.forEach(t=>{ const x=sx(t), lb=tickLabel(t,step), anchor = x-PL<20 ? 'start' : (W-PR-x<20 ? 'end' : 'middle');
     xa += `<line class="tc-tick" x1="${x.toFixed(1)}" y1="${base}" x2="${x.toFixed(1)}" y2="${base+4}"/><text class="tc-lbl${lb.day?' day':''}" x="${x.toFixed(1)}" y="${base+17}" text-anchor="${anchor}">${lb.txt}</text>`; });
-  const offs = offlineRanges(trend.pts, t0, t1);
+  const offs = offlineRanges(trend.pts, t0, t1, trendGap());
   let off = '';
   offs.forEach(([a,b])=>{ const x0=Math.max(PL, sx(a)-1.5), x1=Math.min(W-PR, Math.max(sx(b)+1.5, x0+3));
     off += `<rect class="tc-off" x="${x0.toFixed(1)}" y="${PT}" width="${(x1-x0).toFixed(1)}" height="${ih}"/><rect class="tc-offbar" x="${x0.toFixed(1)}" y="${base-3}" width="${(x1-x0).toFixed(1)}" height="3"/>`; });
   const bucket = vis.length > iw ? span/iw : 0;
   let lines='', areas='', dots='', drawn=0;
-  splitSegments(vis).forEach(seg=>{
+  if(trend.res && trend.peaks.length){
+    const pv = trend.peaks.slice(lowerBound(trend.peaks, t0), lowerBound(trend.peaks, t1+1));
+    splitSegments(pv, trendGap()).forEach(seg=>{ const s2 = bucket ? downsample(seg, t0, bucket) : seg; if(s2.length > 1) lines += `<path class="tc-line tc-peak" d="${linePath(s2, sx, sy)}" stroke="${m.color}"/>`; });
+  }
+  splitSegments(vis, trendGap()).forEach(seg=>{
     const s = bucket ? downsample(seg, t0, bucket) : seg; drawn += s.length;
     if(s.length === 1){ dots += `<circle cx="${sx(s[0].t).toFixed(1)}" cy="${sy(s[0].v).toFixed(1)}" r="2.5" fill="${m.color}"/>`; return; }
     const d = linePath(s, sx, sy);
@@ -1528,10 +1693,15 @@ function showHover(e){
   if(vis.length){
     let i = Math.min(lowerBound(vis, t), vis.length-1);
     if(i > 0 && Math.abs(vis[i-1].t - t) < Math.abs(vis[i].t - t)) i--;
-    const p = vis[i], tol = GAP/2 + (g.t1-g.t0)/g.iw*4;
-    if(Math.abs(p.t - t) <= tol){ text = `${fmtFull(p.t)}  ·  ${fmtMetric(p.v, m)}`; px = g.sx(p.t); py = g.sy(p.v); }
+    const p = vis[i], gap = trendGap(), tol = gap/2 + (g.t1-g.t0)/g.iw*4;
+    if(Math.abs(p.t - t) <= tol){
+      const x = p.p || {}, pk = x.mx ? metricValue(x.mx, m.field) : null;
+      text = trend.res ? `${fmtPt(p.t, trend.res)}  ·  均值 ${fmtMetric(p.v, m)}${pk != null ? ' · 峰值 ' + fmtMetric(pk, m) : ''}${x.av != null && x.av < 100 ? ' · 可用 ' + x.av + '%' : ''}`
+        : `${fmtFull(p.t)}  ·  ${fmtMetric(p.v, m)}`;
+      px = g.sx(p.t); py = g.sy(p.v); }
   }
-  if(text == null) text = `${fmtFull(t)}  ·  ${g.offs.some(([a,b])=>t>=a-GAP/2 && t<=b+GAP/2) ? '离线（采集失败）' : '无数据'}`;
+  const gp = trendGap();
+  if(text == null) text = `${fmtPt(t, trend.res)}  ·  ${g.offs.some(([a,b])=>t>=a-gp/2 && t<=b+gp/2) ? '离线（采集失败）' : '无数据'}`;
   const cross=$('cross'), line=$('crossLine'), dot=$('crossDot');
   if(cross){ cross.style.display=''; line.setAttribute('x1',px); line.setAttribute('x2',px);
     if(py == null) dot.style.display='none'; else { dot.style.display=''; dot.setAttribute('cx',px); dot.setAttribute('cy',py); } }
@@ -1571,7 +1741,6 @@ canvasEl.addEventListener('pointerleave', e=>{ if(!drag && e.pointerType==='mous
 canvasEl.addEventListener('dblclick', resetZoom);
 canvasEl.addEventListener('click', e=>{ if(e.target.closest('[data-retry]')) loadTrend(); });
 $('metricSeg').addEventListener('click', e=>{ const b=e.target.closest('button[data-metric]'); if(b) setTrendMetric(b.dataset.metric); });
-$('rangeSeg').addEventListener('click', e=>{ const b=e.target.closest('button[data-hours]'); if(b) setTrendHours(parseInt(b.dataset.hours,10)); });
 $('trendClose').addEventListener('click', ()=>closeTrend());
 $('zoomReset').addEventListener('click', resetZoom);
 let maskDown = false;
@@ -1649,7 +1818,8 @@ window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, to
               pushLayer, popLayer, openService, recoveryHtml, copyCodes,
               passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
               handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH,
-              applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault, ssoStart};
+              applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault, ssoStart,
+              PERIOD, openTrend, fmtPt, RES_LABEL};
 buildSegs();
 initOverviewControls();
 $('loginForm').addEventListener('submit', doLogin);

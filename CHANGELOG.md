@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 — 07/12/2026
+
+- Long-term trends: hourly summaries (kept 1 year by default, 90 days – 3 years) and daily summaries (5 years, 1 – 10 years) of every server, device and website — average, peak and availability. They are built by the collector every hour; after an upgrade the existing history is summarised automatically.
+- Trend charts open any range: 6 hours to 3 years, this / last month, quarter or year, a chosen month, quarter or year, or custom dates. The resolution follows the range (raw, 10 minutes, hourly, daily), summarised ranges show the average and a dashed peak line, and the availability and alert counts of the period appear under the chart. Websites have response-time trends.
+- Quarters and years follow a configurable financial year (e.g. July for Australia); the default range trend charts open with is configurable.
+- New "Analysis" page: availability, average and peak CPU / memory / disk, load and alert counts of every server and website for any period, sortable, filterable by group, exportable as CSV; a row opens its trend for the same period. Scoped accounts see only their objects.
+- Alert history has its own retention (default 3 years, up to 10); the audit log can be kept up to 10 years; the alert history page offers 1 and 3 years.
+- Big-screen utilisation and traffic trends can show 7 days, 30 days, 90 days or 1 year.
+- The product no longer contains the showroom (demo) code: `MONITOR_DEMO` has no effect unless the separately distributed showroom add-on is installed.
+
 ## 1.4.1 — 06/12/2026
 
 - Demo mode (`MONITOR_DEMO=1`) for public showroom installations: a simulated global company (about 80 servers, network devices, UPS, air conditioning, PDUs, printers, cameras, door controllers, production-line PLCs, solar inverters and meters across seven sites and the cloud), 30 days of history, alerts, tickets, follow-the-sun on-call, security findings and five big screens; the collector simulates instead of connecting, with daily load curves and incidents that start and recover.

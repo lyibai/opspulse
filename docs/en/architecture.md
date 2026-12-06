@@ -44,7 +44,6 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `licensing.py` | Licence parsing and RSA signature verification (public key only), edition limits, `can_add` / `allowed` |
 | `branding.py` | Branding: name, subtitles, sign-in page text, neutral sign-in option, notification tag, logo |
 | `aifiles.py` | AI assistant attachments (1.3.2): chunked upload (600 KB pieces, under Nginx's default body limit), picture detection by content, text / Word / Excel / PowerPoint without an XML parser (no entity attacks, zip-bomb guard) / PDF (pdftotext when present), clean-up |
-| `demo.py` | Demo mode (1.4.1): simulated company and history, collector replacement (`tick()` every 5 minutes), visitor allow-list, nightly `reset()` (`tools/demo_reset.py`) |
 | `screens.py` | Big screens (1.4): widget catalogue (22 types), built-in screens, layout validation (24-column grid, bounds, overlap), screens and share links, one data call per screen (`collect()`, viewer scope, 10 s cache; shared data without collection errors, website addresses, ticket descriptions and on-call phones) |
 | `tickets.py` | Tickets and on-call (1.4): tickets (numbers, status flow, SLA targets, activity), on-call shifts, tickets from alerts and auto-resolve (called by `alerts.run_notifications`), inbound API token (SHA-256 only, 120 calls / min), outbound webhook (HMAC-SHA256, no echo of API changes) |
 | `sso.py` | External account sign-in (1.3): authorisation-code flows for Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat and Alipay; binding and e-mail binding; one-time state and tickets; Apple ES256 client secret and Alipay RSA2 signing in the standard library |
@@ -60,6 +59,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `snmp_poll.py` / `snmp_probe.py` | SNMP collection and generic probes (Ping, TCP, HTTP, DNS, NTP, Modbus TCP, Redfish, commands) |
 | `baseline.py` / `secscan.py` / `secsched.py` / `scan_node.py` | Configuration baselines and OS lifecycle / Lynis, Trivy, exposure scans / scan scheduling / Trivy runner on a scan node |
 | `storage.py` | Retention, down-sampling, clean-up, disk guard |
+| `rollup.py` | Long-term trends (1.5): hourly / daily summaries (build, backfill, purge), reads at a resolution picked for the span, period summaries |
 | `ai.py` | Built-in AI assistant: OpenAI-compatible API, tool calls, read-only commands, changes that need confirmation |
 | `agentapi.py` | External AI access: tokens, MCP / REST tools, fix and operations requests (confirmation, execution, reports) |
 | `configsync.py` | Export / import of monitored objects between installations (no secrets) |
@@ -90,6 +90,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 |---|---|
 | `servers`, `templates`, `known_devices` | Monitored objects, monitoring templates, device detection cache |
 | `snapshots` | Collected data (detail → down-sampled → removed, see `storage.py`) |
+| `rollups` | Hourly / daily summaries (1.5): samples, successes, average and peak per metric for servers and websites |
 | `alert_state`, `alert_events`, `maintenance` | Current alerts, history, maintenance windows |
 | `sites`, `site_checks` | Websites and results |
 | `users`, `sessions`, `webauthn_credentials` | Accounts (PBKDF2; 1.3 adds `email`, `auth_source` local / ldap / radius, `ext_name`, `ai_name`), sessions, passkeys |

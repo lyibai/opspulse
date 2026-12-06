@@ -59,6 +59,9 @@ RADAR_DIMS = {"cpu": "CPU", "mem": "内存", "disk": "磁盘", "online": "在线
               "sla": "SLA", "sec_score": "安全"}
 
 # type: name, default w, h, min w, h, props spec {key: (kind, arg, default)}, data sources, description
+# 1.5.0: trend widgets can show weeks to a year (hourly / daily summaries)
+HOURS_OPTS = {"6": "6 小时", "12": "12 小时", "24": "24 小时", "168": "7 天", "720": "30 天", "2160": "90 天", "8760": "1 年"}
+LONG_STEP = {168: 3600, 720: 3 * 3600, 2160: 6 * 3600, 8760: 86400}
 WIDGETS = {
     "kpis": ("核心指标卡", 24, 2, 4, 2, {"metrics": ("multi", {k: v[0] for k, v in KPI.items()}, ["online", "availability", "resp_ms", "alerts", "tickets_open", "oncall"])},
              ("latest", "sites", "tickets", "oncall", "avail", "trend", "events", "security"),
@@ -66,10 +69,10 @@ WIDGETS = {
     "gauges": ("资源环形仪表", 7, 4, 4, 3, {"metrics": ("multi", GAUGE, ["cpu", "mem", "disk", "online"])},
                ("latest", "avail", "tickets", "security"), "2–4 个环形仪表：资源均值、在线率、可用率、SLA、安全评分"),
     "res_trend": ("资源利用率趋势", 10, 5, 5, 3, {"series": ("multi", RES_SERIES, ["cpu", "mem", "disk"]),
-                                              "hours": ("enum", {"6": "6 小时", "12": "12 小时", "24": "24 小时"}, "24")},
+                                              "hours": ("enum", HOURS_OPTS, "24")},
                   ("trend",), "CPU / 内存 / 磁盘均值曲线"),
     "net_trend": ("网络流量监控", 10, 5, 5, 3, {"series": ("multi", NET_SERIES, ["rx", "tx"]),
-                                            "hours": ("enum", {"6": "6 小时", "12": "12 小时", "24": "24 小时"}, "24")},
+                                            "hours": ("enum", HOURS_OPTS, "24")},
                   ("trend",), "全部对象入 / 出流量合计曲线"),
     "status_donut": ("对象状态分布", 7, 5, 4, 3, {"kind": ("enum", OBJ_KIND, "all")}, ("latest", "sites"),
                      "正常 / 告警 / 严重 / 离线 / 维护 环形图"),
@@ -526,6 +529,12 @@ def sources_of(cfgs):
         for w in cfg.get("widgets") or []:
             if w.get("type") in WIDGETS:
                 need.update(WIDGETS[w["type"]][6])
+                try:
+                    h = int((w.get("props") or {}).get("hours") or 0)
+                except (TypeError, ValueError):
+                    h = 0
+                if h in LONG_STEP:
+                    need.add("trend:%d" % h)
     need.add("latest")            # header status, ticker
     need.add("tickets")
     need.add("oncall")
@@ -665,6 +674,45 @@ def _trend(conn, ids, now, step=1200):
     return {"start": since, "step": step, "series": series}
 
 
+def _trend_long(conn, ids, now, hours):
+    """1.5.0: weeks to a year from the hourly / daily summaries (average over servers; traffic summed)."""
+    import rollup
+    import storage
+    step = LONG_STEP[hours]
+    start = now - hours * 3600
+    start -= start % step if step < 86400 else 0
+    if step >= 86400:
+        start = rollup.day_start(start)
+    cfg = storage.current(conn)
+    res = rollup.DAY if step >= 86400 or start < now - cfg["hourly_days"] * 86400 else rollup.HOUR
+    per = rollup._collect(conn, "s", [str(i) for i in ids], start, now, res) if ids else {}
+    n = int((now - start) // step) + 1
+    acc = [dict() for _ in range(n)]
+    for (obj, ts), a in per.items():
+        i = int((ts - start) // step)
+        if not 0 <= i < n:
+            continue
+        v = a.values()
+        b = acc[i].setdefault(obj, {"cpu": [], "mem": [], "disk": [], "rx": [], "tx": []})
+        for k, f in (("cpu", "cpu_pct"), ("mem", "mem_pct"), ("rx", "net_rx_rate"), ("tx", "net_tx_rate")):
+            if f in v:
+                b[k].append(v[f][0])
+        d = v.get("disk_max") or v.get("disk_pct")
+        if d:
+            b["disk"].append(d[0])
+    series = {k: [] for k in ("cpu", "mem", "disk", "rx", "tx")}
+    for b in acc:
+        for k in series:
+            vals = [sum(p[k]) / len(p[k]) for p in b.values() if p[k]]
+            if not vals:
+                series[k].append(None)
+            elif k in ("rx", "tx"):
+                series[k].append(round(sum(vals), 1))
+            else:
+                series[k].append(round(sum(vals) / len(vals), 1))
+    return {"start": start, "step": step, "series": series}
+
+
 def _avail(conn, ids, sites, now):
     vals = []
     if ids:
@@ -796,6 +844,9 @@ def _collect(scope, need, public, show_contact):
                             for st in sites.get("sites") or [] if st.get("enabled")]
         if "trend" in need:
             out["trend"] = _trend(conn, ids, now)
+        longs = sorted(int(x[6:]) for x in need if x.startswith("trend:") and x[6:].isdigit() and int(x[6:]) in LONG_STEP)
+        if longs:
+            out["trends"] = {str(h): _trend_long(conn, ids, now, h) for h in longs}
         if "avail" in need:
             out["availability"] = _avail(conn, ids, sites, now)
         if "alert_trend" in need:
