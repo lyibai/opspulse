@@ -83,7 +83,7 @@ async def main():
         await pg.wait_for_selector("#shell:not([hidden])"); await asyncio.sleep(1)
         side=await pg.inner_text(".brand"); t=await pg.title()
         check("sidebar shows platform name after sign-in", "测试平台" in side and "测试平台" in t, (side,t))
-        await pg.goto("http://localhost:%d/#/settings"%PORT); await pg.wait_for_selector("#brandSec .brand-form"); await asyncio.sleep(0.5)
+        await pg.goto("http://localhost:%d/#/system"%PORT); await pg.wait_for_selector("#brandSec .brand-form"); await asyncio.sleep(0.5)
         await pg.locator("#brandSec").screenshot(path=OUT+"/05_settings.png")
         check("no page errors in console", not errs, errs)
         await br.close()

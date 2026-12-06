@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -881,7 +881,7 @@ def run(argv, timeout=60, env=None, stdin_devnull=True, new_session=False):
 def explain_ssh_error(err):
     e = (err or "").lower()
     if "host key verification failed" in e or "remote host identification has changed" in e:
-        return "主机指纹不匹配或尚未信任（可在服务器管理中点“信任指纹”）"
+        return "主机指纹不匹配或尚未信任（可在“监控对象”中点“信任指纹”）"
     if "permission denied" in e:
         return "认证被拒绝：密码错误，或该账号不允许此方式登录"
     if "timed out" in e or "timeout" in e:

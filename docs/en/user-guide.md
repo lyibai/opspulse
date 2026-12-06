@@ -21,12 +21,12 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 | Role | Can do |
 |---|---|
 | Administrator (all objects) | Everything |
-| Group administrator | Manages only the groups assigned to them (their servers, devices and websites); cannot see Alerts & notifications, Accounts or Audit log |
+| Group administrator | Manages only the groups assigned to them (their servers, devices and websites); cannot see Alerts & notifications, System settings, Accounts or Audit log |
 | Read-only | Overview, trends and alert history; read-only terminal commands if allowed by an administrator; the AI assistant only gives advice |
 
 ## 2. Interface
 
-- **Sidebar**: Monitoring / Management / Account sections; Ctrl+B collapses or expands it (remembered).
+- **Sidebar** (1.3.1): grouped by purpose — Overview (overview, alert history & maintenance), Monitoring (monitored objects, websites & certificates, templates, alerts & notifications), Operations (terminal, file upload), Access & security (security, groups & permissions, accounts, AI access), Logs (audit log), System (AI assistant, system settings, my settings). Items and groups you cannot use are hidden. Ctrl+B collapses or expands it (remembered).
 - **Search**: Ctrl+K or `/`; type a server name, IP address, website or page name to jump to it.
 - **Mobile**: bottom navigation bar (Overview, Alerts, AI, Terminal, More).
 - **Group filter**: choose a group at the top of the Overview page; metric cards, alerts, server cards, websites and trends then show that group only (remembered). "Clear" shows everything again.
@@ -59,12 +59,12 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 ### 3.4 Terminal
 
 - Administrators open a full terminal on this server or any added server; read-only accounts get a read-only command line.
-- "Alerts & notifications → Web terminal" controls availability, maximum session length and allowed source IP addresses.
+- "System settings → Web terminal" controls availability, maximum session length and allowed source IP addresses.
 - Sessions are recorded; retention is set under "Data retention".
 
 ## 4. Management
 
-### 4.1 Servers
+### 4.1 Monitored objects (servers, network devices, generic devices and applications)
 
 | Type | Enter | Preparation on the monitored side |
 |---|---|---|
@@ -120,7 +120,8 @@ Choose a file, one or more target servers and a folder. The file is uploaded in 
 - **Thresholds**: global defaults (CPU, memory, disk, load, offline, etc.) with per-server overrides.
 - **Channels**: WeCom / DingTalk / Feishu bots, generic HTTPS webhook, e-mail (SMTP). Click "Test" after saving. Secrets stay on the server and are masked in the page.
 - **Rules**: repeat interval, recovery notices, consecutive failures before "offline"; if the collector stops, the web service raises a fallback alert.
-- **Web terminal**, **sign-in security** (MFA required or optional), **data retention** and **licence** are also on this page.
+- **Weekly availability report**: scheduled weekly; preview it or send one now.
+- Platform settings that are not about alerts live on the "System settings" page (1.3.1): sign-in security (MFA policy, new-device notices), sign-in methods, web terminal, branding, licence, data retention, and links to the AI assistant settings and AI access. Buttons at the top jump to each block; sign-in security and the web terminal share the "Save sign-in security and terminal settings" button, the other blocks have their own.
 
 ### 4.8 Data retention and storage
 
@@ -179,7 +180,7 @@ Two interface styles: **Dark** (default) and **Light glass** (a bright frosted-g
 
 ### 4.13 Sign-in methods (administrators, 1.3)
 
-The "Sign-in methods" block at the bottom of "Alerts & notifications" has five tabs:
+The "Sign-in methods" block on the "System settings" page has five tabs:
 
 | Tab | Contents |
 |---|---|
@@ -216,4 +217,4 @@ Rules:
 | "Cannot connect to the identity provider" | The server cannot reach the provider: set the outbound proxy under "Sign-in methods → General" and use "Test connectivity" |
 | redirect_uri mismatch after the callback | The callback URL registered at the provider differs from the one shown on the page; behind a reverse proxy, set the site address under "General" |
 | Domain sign-in fails | Test the user name under "Sign-in methods → Domain accounts": not found → check the base DN and login attribute; "TLS handshake failed" → paste the enterprise root CA; "not in a group allowed" → add the user to a mapped group |
-| "Exceeds the number allowed by your licence" | Settings → Licence shows used / limit; disable objects you no longer need or import a larger licence |
+| "Exceeds the number allowed by your licence" | System settings → Licence shows used / limit; disable objects you no longer need or import a larger licence |

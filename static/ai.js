@@ -88,6 +88,7 @@ M.views.ai = {
       newChat();
       ask(ctxPrompt(ctx, params), ctx);
     }else if(c && A.chats.some(x=>x.id === c)) openChat(c);
+    else if(params.get('settings') && M.isAdmin()){ history.replaceState(null, '', '#/ai'); showSettings(); }
     else if(A.mode === 'settings') showSettings();
     else if(!A.cur) newChat();
     else openChat(A.cur);

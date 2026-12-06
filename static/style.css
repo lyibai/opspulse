@@ -938,3 +938,13 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .auth-body .check input{margin-top:3px}
 .auth-prov-body>.hint:first-child,.auth-body>.hint:first-child{display:block;margin:4px 0 14px;line-height:1.65}
 .auth-body .radio-row{flex-wrap:wrap}
+
+/* ---------- v2.17.1 侧边栏分组、系统设置页 ---------- */
+.nav-group+.nav-group{margin-top:2px}
+.sys-jump{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px;position:sticky;top:0;z-index:5;padding:6px 0;background:var(--bg)}
+.sys-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+.sys-link{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;color:var(--text);text-decoration:none;background:var(--bg)}
+.sys-link:hover{border-color:var(--accent)}
+.sys-link span{color:var(--muted);font-size:12.5px}
+#sysSecurity,#sysTerm,#sysAuth,#sysBrand,#sysStorage,#sysAi{scroll-margin-top:60px}
+@media (max-width:900px){ .sys-jump{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none} .sys-jump .ai-chip{flex:0 0 auto} }

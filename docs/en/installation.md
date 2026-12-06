@@ -61,9 +61,9 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
 ## 3. After installation
 
 1. **Sign in**: `cat /etc/opspulse/initial-admin.txt`, open `https://<domain>`, and enrol an authenticator app at first sign-in (save the recovery codes). Then store the password in a password manager and delete the file.
-2. **Import a licence (optional)**: the Free edition monitors 5 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "Settings → Licence"; no restart is needed. See [licensing.md](licensing.md).
-3. **Add servers**: "Servers → Add". Enter the target account's password once and the monitoring key is deployed automatically; or add `/root/.ssh/opspulse_ed25519.pub` to the target's `authorized_keys` yourself.
-4. **Notifications and branding**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications"; "Branding" on the same page applies your own name and logo. If the console is reachable from the internet, tick "Neutral sign-in page".
+2. **Import a licence (optional)**: the Free edition monitors 5 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "System settings → Licence"; no restart is needed. See [licensing.md](licensing.md).
+3. **Add servers**: "Monitored objects → Add monitored object". Enter the target account's password once and the monitoring key is deployed automatically; or add `/root/.ssh/opspulse_ed25519.pub` to the target's `authorized_keys` yourself.
+4. **Notifications and branding**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications"; "System settings → Branding" applies your own name and logo. If the console is reachable from the internet, tick "Neutral sign-in page".
 5. **(Optional) security tools**:
    - **Lynis** (deep audit): download the official release and extract it to `<install folder>/sectools/lynis/`; under "Security → Tools & settings → Automatic schedule" set the deep audit to weekly.
    - **Trivy** (vulnerability scan): the vulnerability database is about 2 GB, so **do not run it on a server with less than 2 GB RAM**. Put it on a larger Linux server (scan node) at `/opt/opspulse-sectools/trivy`, run
@@ -167,7 +167,7 @@ After importing:
 ### 6.1 Linux
 
 Allow SSH from the OpsPulse IP. When adding the server, enter the account password once and OpsPulse writes its public key to `authorized_keys` (the password is not stored).
-Without a password, add `/root/.ssh/opspulse_ed25519.pub` from the OpsPulse server ("Servers → Monitoring public key" has a copy button) to the account's `~/.ssh/authorized_keys`.
+Without a password, add `/root/.ssh/opspulse_ed25519.pub` from the OpsPulse server ("Monitored objects → Monitoring public key" has a copy button) to the account's `~/.ssh/authorized_keys`.
 Use a normal account; grant sudo rights only for service control and security fixes when needed.
 
 ### 6.2 Windows Server (elevated PowerShell; OpenSSH is built into 2019 and later)

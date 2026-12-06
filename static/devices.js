@@ -236,6 +236,6 @@ M.deviceItemsHtml = function(d){
       <td><span class="badge ${c[2] ? 'ok' : 'err'}">${c[2] ? '正常' : '失败'}</span> <span class="sub" data-i18n-skip>${esc(c[1] == null ? '' : String(c[1]))}</span></td></tr>`).join('')}</tbody></table>` : ''}
     ${d.template ? `<h4 style="margin:14px 0 6px">模板：<span>${esc(d.template_name || d.template)}</span></h4>
       <table class="tbl"><thead><tr><th>监控项</th><th>协议</th><th>当前值</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="empty">无数据</td></tr>'}</tbody></table>`
-      : '<p class="muted" style="margin-top:12px">未设置监控模板：只做可用性检测。可在“服务器管理”编辑设备选择模板，或让 AI 助手生成。</p>'}`;
+      : '<p class="muted" style="margin-top:12px">未设置监控模板：只做可用性检测。可在“监控对象”编辑设备选择模板，或让 AI 助手生成。</p>'}`;
 };
 })();

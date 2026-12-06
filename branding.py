@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Branding (OpsPulse 1.1): platform name, subtitles, sign-in page text, notification tag and logo, set by an administrator
-under "告警与通知 → 品牌与外观".
+under "系统设置 → 品牌与外观".
 
 Only the sign-in fields and the logo are public (/api/branding); the platform name and subtitle are sent after
 sign-in (/api/session). Customers who expose the console to the internet can make the sign-in page neutral here. Stored in meta "branding" as JSON; a blank field means "use the built-in default",

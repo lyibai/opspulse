@@ -59,9 +59,9 @@ sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.c
 ## 3. 安装后
 
 1. **登录**：`cat /etc/opspulse/initial-admin.txt` 查看初始密码，浏览器打开 `https://<域名>`，首次登录按提示绑定验证器 App（Microsoft Authenticator 等）并保存恢复码。之后把密码存入密码管理器，删除该文件。
-2. **导入许可证（可选）**：免费版可监控 5 台服务器 / 设备，全部功能可用；购买专业版 / 企业版后，在“设置 → 许可证”粘贴许可证文本即可生效，无需重启。详见 [licensing.md](licensing.md)。
-3. **添加服务器**：控制台“服务器管理” → 添加，输入目标服务器的密码即可自动部署监控公钥；或手动把 `/root/.ssh/opspulse_ed25519.pub` 加到目标服务器 `authorized_keys`。
-4. **告警通知与品牌**：“告警与通知”里配置企业微信 / 钉钉 / 飞书 / Webhook / 邮件；同一页的“品牌与外观”可换成你自己的名称和 Logo。控制台对外网开放时，建议勾选“中性登录页”。
+2. **导入许可证（可选）**：免费版可监控 5 台服务器 / 设备，全部功能可用；购买专业版 / 企业版后，在“系统设置 → 许可证”粘贴许可证文本即可生效，无需重启。详见 [licensing.md](licensing.md)。
+3. **添加服务器**：控制台“监控对象” → 添加监控对象，输入目标服务器的密码即可自动部署监控公钥；或手动把 `/root/.ssh/opspulse_ed25519.pub` 加到目标服务器 `authorized_keys`。
+4. **告警通知与品牌**：“告警与通知”里配置企业微信 / 钉钉 / 飞书 / Webhook / 邮件；“系统设置 → 品牌与外观”可换成你自己的名称和 Logo。控制台对外网开放时，建议勾选“中性登录页”。
 5. **（可选）安全检查工具**：
    - **Lynis**（深度审计）：下载官方发布包，解压到 `<安装目录>/sectools/lynis/`；在“安全检查 → 工具与设置 → 自动检查计划”把深度审计设为每周一次。
    - **Trivy**（漏洞扫描）：漏洞库约 2 GB，**内存 2 GB 以下的服务器不要放在本机**。放到一台内存更大的 Linux 服务器（扫描节点）的 `/opt/opspulse-sectools/trivy`，在该服务器上执行
@@ -167,7 +167,7 @@ python3 tools/config_sync.py pull --url https://源平台域名 --token-file /et
 ### 6.1 Linux
 
 开放 SSH 给平台 IP 即可。添加服务器时输入一次该账号密码，平台自动把监控公钥写入 `authorized_keys`（密码不保存）。
-不想给密码时，手动把平台服务器上 `/root/.ssh/opspulse_ed25519.pub`（页面“服务器管理 → 监控公钥”可复制）加入目标账号的 `~/.ssh/authorized_keys`。
+不想给密码时，手动把平台服务器上 `/root/.ssh/opspulse_ed25519.pub`（页面“监控对象 → 监控公钥”可复制）加入目标账号的 `~/.ssh/authorized_keys`。
 建议使用普通账号；需要服务启停、安全修复时再给该账号相应的 sudo 权限。
 
 ### 6.2 Windows Server（管理员 PowerShell；2019 及以上自带 OpenSSH）

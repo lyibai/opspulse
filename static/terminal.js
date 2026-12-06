@@ -320,8 +320,8 @@ function render(){
   const el = TP.el, mode = M.ME.term;
   if(!mode){
     el.innerHTML = `<div class="section-head"><h2>终端</h2></div>
-      <div class="callout warn">网页终端未开启${M.isAdmin() ? '。在“告警与通知 → 网页终端”中开启（可设开启时长和来源 IP 白名单），保存后回到本页。' : '，请联系管理员开启。'}</div>
-      ${M.isAdmin() ? '<a class="btn primary" href="#/settings">去开启</a>' : ''}`;
+      <div class="callout warn">网页终端未开启${M.isAdmin() ? '。在“系统设置 → 网页终端”中开启（可设开启时长和来源 IP 白名单），保存后回到本页。' : '，请联系管理员开启。'}</div>
+      ${M.isAdmin() ? '<a class="btn primary" href="#/system">去开启</a>' : ''}`;
     return;
   }
   el.innerHTML = `<div class="section-head"><h2>${mode === 'full' ? '终端' : '只读命令行'}</h2>

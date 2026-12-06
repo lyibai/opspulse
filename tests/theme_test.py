@@ -95,7 +95,7 @@ async def main():
         await pg.goto("http://localhost:%d/#/account" % PORT); await pg.wait_for_selector("input[name=uiTheme]"); await asyncio.sleep(0.5)
         await pg.click("input[name=uiTheme][value=light]"); await asyncio.sleep(0.8)
         check("account page picks light", await pg.evaluate("document.documentElement.dataset.theme") == "light")
-        await pg.goto("http://localhost:%d/#/settings" % PORT); await pg.wait_for_selector("#br_theme"); await asyncio.sleep(0.3)
+        await pg.goto("http://localhost:%d/#/system" % PORT); await pg.wait_for_selector("#br_theme"); await asyncio.sleep(0.3)
         check("branding has default theme select", await pg.eval_on_selector("#br_theme", "e=>e.value") == "light")
         st, b = A("GET", "/api/admin/audit?limit=20")
         mctx = await br.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True); mp = await mctx.new_page()

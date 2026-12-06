@@ -8,7 +8,7 @@
 | Pro | As stated in the licence | Unlimited | All | As stated (may be perpetual) |
 | Enterprise | As stated (may be unlimited) | Unlimited | All | As stated (may be perpetual) |
 
-- "Servers / devices" means **enabled** objects under "Servers": Linux / Windows servers, this server, SNMP network devices and generic devices. Disabled objects are not counted.
+- "Servers / devices" means **enabled** objects under "Monitored objects": Linux / Windows servers, this server, SNMP network devices and generic devices. Disabled objects are not counted.
 - All editions have the same features; they differ only in the number of objects.
 - A "support until" date (if any) is the end of upgrades and support; the software keeps running afterwards.
 
@@ -23,7 +23,7 @@
    -----END OPSPULSE LICENSE-----
    ```
 
-3. Sign in as an administrator → "Alerts & notifications / Settings" → "Licence" at the bottom of the page → paste the full text → "Import". It takes effect immediately; no restart is needed.
+3. Sign in as an administrator → "System settings" → "Licence" → paste the full text → "Import". It takes effect immediately; no restart is needed.
 4. The sidebar then shows the edition next to the version (e.g. `v1.0.0 · Pro`).
 
 Importing and removing a licence are recorded in the audit log. The licence is stored in the database and moves with database backups and migrations.

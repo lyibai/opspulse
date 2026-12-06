@@ -1,8 +1,9 @@
 'use strict';
 /* =====================================================================
  * OpsPulse · 管理页面
- *   服务器管理  #/servers   增删改、排序、启停、测试连接、输入密码自动部署监控公钥、信任主机指纹、立即采集
- *   告警与通知  #/settings  全局阈值、按服务器覆盖、每台是否通知、Webhook / 邮件通道与测试
+ *   监控对象    #/servers   增删改、排序、启停、测试连接、输入密码自动部署监控公钥、信任主机指纹、立即采集
+ *   告警与通知  #/settings  全局阈值、按服务器覆盖、每台是否通知、Webhook / 邮件通道与测试、周报
+ *   系统设置    #/system    登录安全、登录方式、网页终端、品牌与外观、许可证、数据保留（1.3.1）
  *   账号管理    #/users     新增、角色（管理员 / 只读）、启停、重置密码、删除
  *   操作日志    #/audit     登录与所有管理操作的记录
  *   个人设置    #/account   修改自己的密码
@@ -30,7 +31,7 @@ function copyText(text){
   ta.remove(); return Promise.resolve();
 }
 
-/* ============================ 服务器管理 ============================ */
+/* ============================ 监控对象（服务器、网络设备、通用设备与应用） ============================ */
 const S = {list:[], key:'', lastCycle:0, el:null};
 
 M.views.servers = {
@@ -40,11 +41,11 @@ M.views.servers = {
       el.__init = true;
       el.innerHTML = `
         <div class="section-head">
-          <h2>监控中的服务器</h2><span class="badge muted" id="srvCount"></span>
+          <h2>监控中的对象</h2><span class="badge muted" id="srvCount"></span>
           <div class="tools">
             <span class="muted" id="lastCycle" style="font-size:12px"></span>
             <button class="btn" type="button" id="collectNow">立即采集</button>
-            <button class="btn primary" type="button" id="addSrv">＋ 添加服务器</button>
+            <button class="btn primary" type="button" id="addSrv">＋ 添加监控对象</button>
           </div>
         </div>
         <div class="panel table-wrap" id="srvAdminTable"></div>
@@ -138,7 +139,7 @@ function renderServerTable(){
       <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`).join('');
   S.el.querySelector('#srvAdminTable').innerHTML = `<table class="tbl stack">
     <thead><tr><th>排序</th><th>服务器</th><th>连接</th><th>最近采集</th><th>备注</th><th class="actions">操作</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="6" class="empty">还没有服务器，点击右上角“添加服务器”</td></tr>'}</tbody></table>`;
+    <tbody>${rows || '<tr><td colspan="6" class="empty">还没有监控对象，点击右上角“添加监控对象”</td></tr>'}</tbody></table>`;
 }
 
 async function onServerTableClick(e){
@@ -177,7 +178,7 @@ function serverForm(s){
   const jumps = S.list.filter(x=>x.conn_type==='ssh' && x.id !== s.id).map(x=>`${x.user}@${x.host}:${x.port}`);
   const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled && x.id !== s.id);
   const sn = s.snmp || {};
-  const d = M.dialog({title: isNew ? '添加服务器' : '编辑服务器：' + s.name, html:`
+  const d = M.dialog({title: isNew ? '添加监控对象' : '编辑监控对象：' + s.name, html:`
     <form id="srvForm" novalidate>
       <div class="row2">
         <div class="field"><label for="f_name">显示名称</label><input class="input" id="f_name" maxlength="40" value="${esc(s.name)}" placeholder="如 web-01 生产"></div>
@@ -392,6 +393,93 @@ function deleteDialog(s){
   }}]);
 }
 
+/* ============================== 系统设置（1.3.1） ==============================
+ * 从“告警与通知”拆出与告警无关的平台级设置：登录安全、登录方式、网页终端、品牌与外观、许可证、数据保留与存储空间，
+ * 并提供 AI 助手模型设置、AI 接入的入口。 */
+const SY = {el:null, cfg:null};
+const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysAi','AI']];
+M.views.system = {
+  async enter(el){
+    SY.el = el;
+    const r = await guard(()=>M.api('/api/admin/settings'));
+    if(!r) return;
+    SY.cfg = r;
+    renderSystem();
+    storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(el.querySelector('#sysAuth'));
+  }
+};
+function renderSystem(){
+  const r = SY.cfg;
+  SY.el.innerHTML = `
+    <div class="sys-jump" role="navigation" aria-label="本页目录">${SYS_NAV.map(x=>`<button type="button" class="ai-chip" data-jump="${x[0]}">${x[1]}</button>`).join('')}</div>
+    <div id="sysSecurity">
+    <div class="section"><div class="section-head"><h2>登录安全 · 二次验证</h2></div>
+      <div class="panel panel-pad">
+        <div class="radio-row" style="flex-wrap:wrap;gap:8px 18px;margin-bottom:10px">
+          ${[['all','所有账号必须（推荐）'],['admins','仅管理员必须'],['optional','可选（各人自愿开启）'],['off','关闭']].map(x=>
+            `<label><input type="radio" name="sec_mfa" value="${x[0]}" ${r.security.mfa===x[0]?'checked':''}> ${x[1]}</label>`).join('')}</div>
+        <p class="muted" style="font-size:12px;margin:0">使用 Microsoft Authenticator（或其他验证器 App）的 6 位动态验证码。设为“必须”后，尚未设置的账号会被要求重新登录并扫码绑定；保存前需先在“个人设置”中为自己开启。
+          你的二次验证：${M.ME.mfa ? '<span class="badge ok">已开启</span>' : '<span class="badge warn">未开启</span> <a href="#/account">去开启</a>'}。服务器时间必须准确（NTP 同步），否则验证码会失败。</p>
+        <label class="check" style="margin-top:10px"><input type="checkbox" id="sec_newdev" ${r.security.new_device_notify !== false ? 'checked' : ''}> 账号在新设备（新的浏览器 / 系统）登录时发送通知</label>
+        <p class="muted" style="font-size:12px;margin:4px 0 0">经上方已启用的通知通道发送，内容含账号、设备、IP、时间；每个账号第一次登录只记录不通知。</p>
+      </div></div>
+    </div><div id="sysTerm">
+    <div class="section"><div class="section-head"><h2>网页终端</h2>${(r.terminal_sessions||[]).length ? `<span class="badge info">当前 ${r.terminal_sessions.length} 个会话：${esc(r.terminal_sessions.map(x=>x.user).join('、'))}</span>` : ''}</div>
+      <div class="panel panel-pad">
+        <label class="check" style="margin-bottom:10px;font-size:14px"><input type="checkbox" id="t_on" ${r.terminal.enabled ? 'checked' : ''}> <b>启用网页终端</b></label>
+        <div class="row2" style="grid-template-columns:1.4fr 1fr">
+          <div class="field"><label>只读账号</label><label class="check"><input type="checkbox" id="t_viewer" ${r.terminal.viewer ? 'checked' : ''}> 允许只读账号使用只读命令行（白名单命令，不能修改服务器）</label></div>
+          <div class="field"><label for="t_idle">空闲自动断开（分钟）</label><input class="input" id="t_idle" type="number" min="1" max="120" value="${r.terminal.idle_minutes}"></div>
+        </div>
+        <div class="row2" style="grid-template-columns:1fr 1.4fr">
+          <div class="field"><label for="t_hours">开启时长（到期自动关闭）</label><select class="input" id="t_hours">
+            ${r.terminal.enabled ? `<option value="" selected>保持不变（${r.terminal.until ? M.fmtDate(r.terminal.until) + ' 自动关闭' : '长期开启'}）</option>` : ''}
+            ${[['1','1 小时'],['4','4 小时'],['8','8 小时'],['24','24 小时'],['168','7 天'],['0','长期开启（不推荐）']].map(x=>`<option value="${x[0]}" ${!r.terminal.enabled && x[0]==='4' ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>
+            <span class="hint">行业通行做法是只在需要时开启</span></div>
+          <div class="field"><label for="t_ips">允许的来源 IP（留空 = 不限制）</label>
+            <textarea class="input mono" id="t_ips" rows="2" placeholder="每行一个，如 203.0.113.8 或 203.0.113.0/24">${esc(r.terminal.allow_ips || '')}</textarea>
+            <span class="hint">你当前的 IP：<b class="mono">${esc(r.client_ip)}</b>${r.client_ip_known ? '' : '（Nginx 未传真实 IP，设置白名单后终端将无法使用，见部署说明）'}</span></div>
+        </div>
+        <div class="callout warn" style="margin:6px 0 0">管理员终端以各服务器的<b>监控连接账号</b>登录（多数为 root），权限等同于直接 SSH 登录。打开前需再次输入控制台密码（已开启二次验证的账号还需验证码）；每条命令写入操作日志；删除、关机、停止服务等高危命令需确认；会话输出保存在服务器 term_logs 目录（保留天数见本页“数据保留与存储空间”）。
+          经 Nginx 访问时需要为 <span class="mono">/api/terminal/ws</span> 配置 WebSocket 转发，否则会提示连接失败。</div>
+      </div></div>
+    <div class="save-bar"><button class="btn primary" type="button" id="saveSystem">保存登录安全与终端设置</button><span class="form-err" id="sy_err"></span></div>
+    </div>
+    <div id="sysAuth"></div>
+    <div id="sysBrand"></div>
+    <div id="sysLicense"></div>
+    <div id="sysStorage"></div>
+    <div id="sysAi" class="section"><div class="section-head"><h2>AI</h2></div>
+      <div class="panel panel-pad sys-links">
+        <a class="sys-link" href="#/ai?settings=1"><b>AI 助手设置</b><span>模型与接口、助手默认昵称、能否给出命令和配置变更</span></a>
+        <a class="sys-link" href="#/agent"><b>AI 接入</b><span>外部 AI（MCP / REST）的访问令牌、变更申请与报告</span></a>
+      </div></div>`;
+  SY.el.querySelector('#saveSystem').addEventListener('click', e=>saveSystem(e.currentTarget));
+  SY.el.querySelector('.sys-jump').addEventListener('click', e=>{
+    const b = e.target.closest('[data-jump]'); if(!b) return;
+    const t = SY.el.querySelector('#' + b.dataset.jump); if(t) t.scrollIntoView({behavior: 'smooth', block: 'start'});
+  });
+}
+async function saveSystem(btn){
+  const q = sel => SY.el.querySelector(sel), err = q('#sy_err'); err.textContent = '';
+  const num = v => v === '' ? '' : Number(v);
+  const terminal = {enabled: q('#t_on').checked, viewer: q('#t_viewer').checked, idle_minutes: num(q('#t_idle').value),
+                    hours: q('#t_hours').value, allow_ips: q('#t_ips').value};
+  const security = {mfa: SY.el.querySelector('input[name=sec_mfa]:checked').value, new_device_notify: q('#sec_newdev').checked};
+  btn.disabled = true;
+  try{
+    await M.api('/api/admin/settings', {terminal, security});
+    M.toast('设置已保存');
+    const r = await M.api('/api/admin/settings'); SY.cfg = r;
+    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage'].map(id=>SY.el.querySelector(id));
+    renderSystem();
+    keep.forEach(old=>{ const now = SY.el.querySelector('#' + old.id); now.replaceWith(old); });
+    const ses = await M.api('/api/session').catch(()=>null);
+    if(ses) M.setTerm(ses.terminal || '');
+  }catch(e){ if(!authFail(e)) err.textContent = e.message; }
+  finally{ btn.disabled = false; }
+}
+
 /* ============================== 告警与通知 ============================== */
 const T = {el:null, cfg:null};
 const THR_ITEMS = [
@@ -408,7 +496,6 @@ M.views.settings = {
     if(!r) return;
     T.cfg = r;
     render();
-    storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(T.el);
   }
 };
 function render(){
@@ -487,35 +574,6 @@ function render(){
         </div>
         <p class="muted" style="font-size:12px;margin:0">内容：过去 7 天各服务器可用率、CPU / 内存 / 磁盘峰值、告警次数，网站可用率与证书剩余天数，持续最久的告警，安全基线结果。通过上面已启用的 Webhook / 邮件发送（需开启“启用告警通知”）。时间为监控服务器的本地时间。</p>
       </div></div>
-    <div class="section"><div class="section-head"><h2>登录安全 · 二次验证</h2></div>
-      <div class="panel panel-pad">
-        <div class="radio-row" style="flex-wrap:wrap;gap:8px 18px;margin-bottom:10px">
-          ${[['all','所有账号必须（推荐）'],['admins','仅管理员必须'],['optional','可选（各人自愿开启）'],['off','关闭']].map(x=>
-            `<label><input type="radio" name="sec_mfa" value="${x[0]}" ${r.security.mfa===x[0]?'checked':''}> ${x[1]}</label>`).join('')}</div>
-        <p class="muted" style="font-size:12px;margin:0">使用 Microsoft Authenticator（或其他验证器 App）的 6 位动态验证码。设为“必须”后，尚未设置的账号会被要求重新登录并扫码绑定；保存前需先在“个人设置”中为自己开启。
-          你的二次验证：${M.ME.mfa ? '<span class="badge ok">已开启</span>' : '<span class="badge warn">未开启</span> <a href="#/account">去开启</a>'}。服务器时间必须准确（NTP 同步），否则验证码会失败。</p>
-        <label class="check" style="margin-top:10px"><input type="checkbox" id="sec_newdev" ${r.security.new_device_notify !== false ? 'checked' : ''}> 账号在新设备（新的浏览器 / 系统）登录时发送通知</label>
-        <p class="muted" style="font-size:12px;margin:4px 0 0">经上方已启用的通知通道发送，内容含账号、设备、IP、时间；每个账号第一次登录只记录不通知。</p>
-      </div></div>
-    <div class="section"><div class="section-head"><h2>网页终端</h2>${(r.terminal_sessions||[]).length ? `<span class="badge info">当前 ${r.terminal_sessions.length} 个会话：${esc(r.terminal_sessions.map(x=>x.user).join('、'))}</span>` : ''}</div>
-      <div class="panel panel-pad">
-        <label class="check" style="margin-bottom:10px;font-size:14px"><input type="checkbox" id="t_on" ${r.terminal.enabled ? 'checked' : ''}> <b>启用网页终端</b></label>
-        <div class="row2" style="grid-template-columns:1.4fr 1fr">
-          <div class="field"><label>只读账号</label><label class="check"><input type="checkbox" id="t_viewer" ${r.terminal.viewer ? 'checked' : ''}> 允许只读账号使用只读命令行（白名单命令，不能修改服务器）</label></div>
-          <div class="field"><label for="t_idle">空闲自动断开（分钟）</label><input class="input" id="t_idle" type="number" min="1" max="120" value="${r.terminal.idle_minutes}"></div>
-        </div>
-        <div class="row2" style="grid-template-columns:1fr 1.4fr">
-          <div class="field"><label for="t_hours">开启时长（到期自动关闭）</label><select class="input" id="t_hours">
-            ${r.terminal.enabled ? `<option value="" selected>保持不变（${r.terminal.until ? M.fmtDate(r.terminal.until) + ' 自动关闭' : '长期开启'}）</option>` : ''}
-            ${[['1','1 小时'],['4','4 小时'],['8','8 小时'],['24','24 小时'],['168','7 天'],['0','长期开启（不推荐）']].map(x=>`<option value="${x[0]}" ${!r.terminal.enabled && x[0]==='4' ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>
-            <span class="hint">行业通行做法是只在需要时开启</span></div>
-          <div class="field"><label for="t_ips">允许的来源 IP（留空 = 不限制）</label>
-            <textarea class="input mono" id="t_ips" rows="2" placeholder="每行一个，如 203.0.113.8 或 203.0.113.0/24">${esc(r.terminal.allow_ips || '')}</textarea>
-            <span class="hint">你当前的 IP：<b class="mono">${esc(r.client_ip)}</b>${r.client_ip_known ? '' : '（Nginx 未传真实 IP，设置白名单后终端将无法使用，见部署说明）'}</span></div>
-        </div>
-        <div class="callout warn" style="margin:6px 0 0">管理员终端以各服务器的<b>监控连接账号</b>登录（多数为 root），权限等同于直接 SSH 登录。打开前需再次输入控制台密码（已开启二次验证的账号还需验证码）；每条命令写入操作日志；删除、关机、停止服务等高危命令需确认；会话输出保存在服务器 term_logs 目录（保留天数见下方“数据保留与存储空间”）。
-          经 Nginx 访问时需要为 <span class="mono">/api/terminal/ws</span> 配置 WebSocket 转发，否则会提示连接失败。</div>
-      </div></div>
     <div class="save-bar"><button class="btn primary" type="button" id="saveSettings">保存设置</button><span class="form-err" id="s_err"></span></div>`;
   T.el.querySelector('#saveSettings').addEventListener('click', e=>save(e.currentTarget));
   T.el.querySelector('#r_preview').addEventListener('click', async e=>{
@@ -558,11 +616,8 @@ function collectSettings(){
             username: q('#e_user').value.trim(), password: q('#e_pw').value, clear_password: !!(q('#e_clear') && q('#e_clear').checked),
             sender: q('#e_from').value.trim(), to: q('#e_to').value},
   };
-  const terminal = {enabled: q('#t_on').checked, viewer: q('#t_viewer').checked, idle_minutes: num(q('#t_idle').value),
-                    hours: q('#t_hours').value, allow_ips: q('#t_ips').value};
-  const security = {mfa: T.el.querySelector('input[name=sec_mfa]:checked').value, new_device_notify: q('#sec_newdev').checked};
   const report = {enabled: q('#r_on').checked, weekday: +q('#r_wd').value, hour: +q('#r_hr').value};
-  return {alerts:{defaults, overrides}, notify, server_notify, terminal, security, report};
+  return {alerts:{defaults, overrides}, notify, server_notify, report};
 }
 async function save(btn){
   const err = T.el.querySelector('#s_err'); err.textContent = '';
@@ -570,9 +625,7 @@ async function save(btn){
   try{
     await M.api('/api/admin/settings', collectSettings());
     M.toast('设置已保存');
-    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(T.el); M.refresh();
-    const ses = await M.api('/api/session').catch(()=>null);
-    if(ses) M.setTerm(ses.terminal || '');
+    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); M.refresh();
   }catch(e){ if(!authFail(e)) err.textContent = e.message; }
   finally{ btn.disabled = false; }
 }
@@ -676,8 +729,8 @@ const BRAND_FIELDS = [['name', '平台名称', '登录后侧边栏和浏览器�
   ['login_sub', '登录页副标题', '登录页标题下方的一行字'],
   ['login_note', '登录页提示', '可选，显示在登录框上方，例如维护通知', true]];
 async function brandingSection(){
-  let host = T.el.querySelector('#brandSec');
-  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'brandSec'; T.el.appendChild(host); }
+  let host = SY.el.querySelector('#brandSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'brandSec'; SY.el.querySelector('#sysBrand').appendChild(host); }
   const r = await guard(()=>M.api('/api/admin/branding')); if(!r) return;
   const b = r.branding, d = r.defaults, L = r.limits;
   let logo = null;                                   // null = 不变，'' = 恢复默认，data: = 新图片
@@ -756,8 +809,8 @@ async function brandingSection(){
 /* 许可证（OpsPulse 1.0） */
 const dmy = s => String(s).split('-').reverse().join('/');
 async function licenseSection(){
-  let host = T.el.querySelector('#licSec');
-  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; T.el.appendChild(host); }
+  let host = SY.el.querySelector('#licSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; SY.el.querySelector('#sysLicense').appendChild(host); }
   const r = await guard(()=>M.api('/api/admin/license')); if(!r) return;
   const lim = r.max_nodes ? `${r.used} / ${r.max_nodes} 台` : `${r.used} 台（不限）`;
   const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'],
@@ -789,8 +842,8 @@ async function licenseSection(){
 }
 
 async function storageSection(){
-  let host = T.el.querySelector('#storageSec');
-  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'storageSec'; T.el.appendChild(host); }
+  let host = SY.el.querySelector('#storageSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'storageSec'; SY.el.querySelector('#sysStorage').appendChild(host); }
   const r = await guard(()=>M.api('/api/admin/storage')); if(!r) return;
   const u = r.usage, c = r.settings, d = u.disk || {}, last = r.last;
   const rows = [['数据库文件', fmtBytes(u.db) + (u.wal ? ' + 日志 ' + fmtBytes(u.wal) : '')],
@@ -949,7 +1002,7 @@ M.views.users = {
       el.innerHTML = `
         <div class="section-head"><h2>控制台账号</h2><span class="badge muted" id="userCount"></span>
           <div class="tools"><button class="btn primary" type="button" id="addUser">＋ 新增账号</button></div></div>
-        <div class="callout">管理员可以管理服务器和账号；二次验证可在“告警与通知 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。</div>
+        <div class="callout">管理员可以管理服务器和账号；二次验证可在“系统设置 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。</div>
         <div class="panel table-wrap" id="userTable"></div>
         <div class="section" style="margin-top:22px"><div class="section-head"><h2>当前登录会话</h2><span class="badge muted" id="sesCount"></span></div>
           <div class="panel table-wrap" id="sesTable"></div></div>`;
@@ -1123,7 +1176,7 @@ const ACTIONS = {
   agent_fix_confirm_fail:'对话中确认变更失败', agent_add_maintenance:'AI 安排维护窗口', agent_end_maintenance:'AI 结束维护窗口',
   agent_update_server:'AI 修改监控对象', agent_security_scan:'AI 运行安全扫描', agent_security_state:'AI 记录安全问题处置',
   login:'登录', login_fail:'登录失败', logout:'退出', password_change:'修改自己的密码', collect_now:'立即采集',
-  server_create:'添加服务器', server_create_failed:'添加服务器失败', server_update:'修改服务器', server_delete:'删除服务器',
+  server_create:'添加监控对象', server_create_failed:'添加监控对象失败', server_update:'修改监控对象', server_delete:'删除监控对象',
   server_test:'测试连接', server_deploy_key:'部署监控公钥', server_trust_hostkey:'信任主机指纹', server_reorder:'调整服务器顺序',
   user_create:'新增账号', user_update:'修改账号', user_reset_password:'重置密码', user_delete:'删除账号',
   sso_bind:'绑定第三方账号', sso_unbind:'解绑第三方账号', sso_autolink:'按邮箱自动绑定', sso_login_fail:'第三方登录失败', auth_config_update:'修改登录方式', auth_test:'测试登录方式',

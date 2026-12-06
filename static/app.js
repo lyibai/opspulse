@@ -34,10 +34,11 @@ const METRICS = {
 const RANGES = [{hours:6,label:'6 小时'},{hours:24,label:'24 小时'},{hours:72,label:'3 天'},{hours:168,label:'7 天'},{hours:720,label:'30 天'}];
 const TABS = [{key:'apps',label:'应用'},{key:'users',label:'登录用户'},{key:'ports',label:'端口'},{key:'procs',label:'进程'}];
 const ROUTES = {
-  overview:{title:'监控总览'}, servers:{title:'服务器管理',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true},
+  overview:{title:'监控总览'}, servers:{title:'监控对象',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true},
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
+  system:{title:'系统设置',admin:true},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -418,8 +419,9 @@ function enterApp(user, version, term, aiOn, lic, brand){
   ME.scope = user.scope || null;
   $('meRole').textContent = user.role === 'admin' ? '管理员' : isManager() ? '分组管理员' : '只读';
   $('meAvatar').textContent = user.username.slice(0,1).toUpperCase();
-  document.querySelectorAll('.admin-only').forEach(el=>{ el.hidden = !isManager(); });
+  document.querySelectorAll('.admin-only, .mgr-item').forEach(el=>{ el.hidden = !isManager(); });
   document.querySelectorAll('.admin-item').forEach(el=>{ el.hidden = !isAdmin(); });
+  syncNavGroups();
   loadGroups().then(()=>renderOverview && latestCache && Object.keys(latestCache).length && renderOverview());
   $('login').hidden = true; $('shell').hidden = false;
   route();
@@ -429,6 +431,11 @@ function enterApp(user, version, term, aiOn, lic, brand){
 function setTerm(mode){
   ME.term = mode || '';
   document.querySelectorAll('.term-nav').forEach(el=>{ el.hidden = !(ME.term || isAdmin()); });   // 管理员未开启时可进入看开启说明
+  syncNavGroups();
+}
+/* v2.17.1 侧边栏分组：一组里没有当前账号能看到的菜单时，整组（含标题）隐藏 */
+function syncNavGroups(){
+  document.querySelectorAll('#nav .nav-group').forEach(g=>{ g.hidden = ![...g.querySelectorAll('a[data-route]')].some(a=>!a.hidden); });
 }
 function setAi(on){
   ME.ai = !!on;
@@ -1706,7 +1713,7 @@ function palItems(){
   });
   (sitesCache || []).forEach(x=>out.push({kind:'网站', icon:'', label:x.name, sub:x.url, run:()=>{ location.hash = '#/overview'; }}));
   document.querySelectorAll('#nav a[data-route]').forEach(a=>{
-    const box = a.closest('.admin-only');
+    const box = a.closest('.admin-only, .nav-group');
     if(a.hidden || (box && box.hidden)) return;                // 当前账号看不到的菜单不出现在搜索里
     const label = a.textContent.replace(/\s+/g, ' ').replace(/\s\d+$/, '').trim();
     out.push({kind:'页面', icon:'page', label, sub:'', run:()=>{ location.hash = a.getAttribute('href'); }});

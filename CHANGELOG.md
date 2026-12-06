@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — 06/12/2026
+
+- Sidebar grouped by purpose: Overview, Monitoring, Operations, Access & security, Logs, System. Items and empty groups the account cannot use are hidden.
+- "Servers" is renamed "Monitored objects", since it also holds network devices, generic devices and applications.
+- New "System settings" page for platform-wide settings that were on "Alerts & notifications": sign-in security (MFA policy, new-device notices), sign-in methods, web terminal, branding, licence and data retention, plus links to the AI assistant settings and AI access. "Alerts & notifications" now holds thresholds, per-server overrides, channels and the weekly report only.
+
 ## 1.3.0 — 06/12/2026
 
 - Sign-in methods: external accounts (Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat website QR sign-in, Alipay) bound to platform accounts from "My settings", or automatically by a provider-verified e-mail; enterprise single sign-on with SAML 2.0; Active Directory / LDAP (LDAPS or StartTLS, private root CA, group-to-role mapping with nested groups, automatic account creation); RADIUS (PAP with Message-Authenticator, challenge codes such as FortiToken, primary / backup servers).

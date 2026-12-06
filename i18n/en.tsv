@@ -1341,7 +1341,7 @@ AI 命令被拒绝 => AI command denied
 # v2.8 终端菜单
 上次连接 => Last connected
 搜索服务器（回车连接第一台） => Search servers (Enter connects to the first)
-网页终端未开启。在“告警与通知 → 网页终端”中开启（可设开启时长和来源 IP 白名单），保存后回到本页。 => The web terminal is off. Turn it on under "Alerts & notifications → Web terminal" (you can set a duration and a source-IP allow-list), save, then come back here.
+网页终端未开启。在“系统设置 → 网页终端”中开启（可设开启时长和来源 IP 白名单），保存后回到本页。 => The web terminal is off. Turn it on under "System settings → Web terminal" (you can set a duration and a source-IP allow-list), save, then come back here.
 网页终端未开启，请联系管理员开启。 => The web terminal is off; ask an administrator to turn it on.
 选择服务器后点“连接”，以该服务器的 => Choose a server and click "Connect" to sign in as the server's 
 （多数为 root）登录，可执行任意命令。连接前需再次输入控制台密码（和验证码）；所有命令写入操作日志，删除、关机、停止服务等高危命令回车前需要确认。 =>  (usually root) and run any command. You re-enter your console password (and code) before connecting; every command is written to the audit log, and high-risk commands such as delete, shutdown and stopping services need confirmation before Enter.
@@ -2794,3 +2794,26 @@ RADIUS 登录未启用，请联系管理员 => RADIUS sign-in is not enabled; co
 这个%s账号（%s）还没有绑定平台账号。请先用用户名和密码登录，在“个人设置 → 第三方账号”中绑定 => This %s account (%s) is not bound to a platform account yet. Sign in with your user name and password first and bind it under "My account → External accounts"
 你的账号使用域账号（AD / LDAP）登录，密码请在电脑上（Ctrl+Alt+Del → 更改密码）或公司的密码自助平台修改。 => Your account signs in with a domain account (AD / LDAP). Change the password on your computer (Ctrl+Alt+Del → Change a password) or in the company's self-service password portal.
 你的账号使用 RADIUS 登录，密码请在 RADIUS 认证系统中修改。 => Your account signs in with RADIUS. Change the password in the RADIUS authentication system.
+
+# ---- v2.17.1 navigation / system settings
+系统设置 => System settings
+概览 => Overview
+运维 => Operations
+接入与安全 => Access & security
+日志 => Logs
+登录安全 => Sign-in security
+数据保留 => Data retention
+保存登录安全与终端设置 => Save sign-in security and terminal settings
+模型与接口、助手默认昵称、能否给出命令和配置变更 => Models and endpoints, default nickname, whether it may propose commands and configuration changes
+外部 AI（MCP / REST）的访问令牌、变更申请与报告 => Access tokens for external AI (MCP / REST), change requests and reports
+本页目录 => On this page
+AI => AI
+管理员可以管理服务器和账号；二次验证可在“系统设置 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。 => Administrators manage servers and accounts; two-step verification can be made mandatory under "System settings → Sign-in security". Read-only accounts can only view monitoring data and service details and change their own password (plus the read-only shell when the web terminal is on). Disabling an account or resetting its password ends its sessions immediately.
+监控对象 => Monitored objects
+监控中的对象 => Monitored objects
+＋ 添加监控对象 => + Add monitored object
+主机指纹不匹配或尚未信任（可在“监控对象”中点“信任指纹”） => Host fingerprint mismatch or not yet trusted (click "Trust fingerprint" under Monitored objects)
+未设置监控模板：只做可用性检测。可在“监控对象”编辑设备选择模板，或让 AI 助手生成。 => No monitoring template: availability checks only. Choose a template by editing the device under Servers, or ask the AI assistant to build one.
+还没有监控对象，点击右上角“添加监控对象” => No monitored objects yet; click "Add monitored object" at the top right
+编辑监控对象：%s => Edit monitored object: %s
+添加监控对象失败 => Failed to add monitored object
