@@ -436,6 +436,37 @@ function setTerm(mode){
 function syncNavGroups(){
   document.querySelectorAll('#nav .nav-group').forEach(g=>{ g.hidden = ![...g.querySelectorAll('a[data-route]')].some(a=>!a.hidden); });
 }
+/* ---------- 1.5 菜单分组折叠：“概览”常驻；其他分组点标题折叠 / 展开，按浏览器记住；当前页面所在的分组总是展开 ---------- */
+const NAV_FOLD_KEY = 'monitor_nav_fold';
+function navGroupKey(g){ const a = g.querySelector('a[data-route]'); return a ? a.dataset.route : ''; }
+function navFoldSaved(){ try{ const v = JSON.parse(localStorage.getItem(NAV_FOLD_KEY) || 'null'); return v && typeof v === 'object' ? v : null; }catch(e){ return null; } }
+function navFoldSave(){
+  const v = {};
+  document.querySelectorAll('#nav .nav-group.foldable').forEach(g=>{ v[navGroupKey(g)] = g.classList.contains('folded') ? 1 : 0; });
+  try{ localStorage.setItem(NAV_FOLD_KEY, JSON.stringify(v)); }catch(e){}
+}
+function setNavFold(g, folded, save){
+  g.classList.toggle('folded', folded);
+  const h = g.querySelector('.nav-sec'); if(h) h.setAttribute('aria-expanded', String(!folded));
+  if(save) navFoldSave();
+}
+function initNavFold(){
+  const saved = navFoldSaved(), cur = (location.hash.replace(/^#\/?/, '') || 'overview').split('?')[0];
+  document.querySelectorAll('#nav .nav-group').forEach((g, i)=>{
+    const h = g.querySelector('.nav-sec');
+    if(!h || i === 0) return;                                        // 第一个分组（概览）常驻
+    g.classList.add('foldable');
+    h.setAttribute('role', 'button'); h.tabIndex = 0;
+    h.title = '点击折叠 / 展开';
+    if(!h.querySelector('.nav-chev')) h.insertAdjacentHTML('beforeend', '<svg class="nav-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>');
+    const key = navGroupKey(g), hasCur = !!g.querySelector(`a[data-route="${cur}"]`);
+    setNavFold(g, saved ? (!!saved[key] && !hasCur) : !hasCur, false);   // 第一次：只展开当前页面所在的分组
+    const toggle = ()=>{ if(document.body.classList.contains('side-collapsed')) return; setNavFold(g, !g.classList.contains('folded'), true); };
+    h.addEventListener('click', toggle);
+    h.addEventListener('keydown', e=>{ if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); } });
+  });
+}
+function navFoldAll(folded){ document.querySelectorAll('#nav .nav-group.foldable').forEach(g=>{ if(!folded || !g.querySelector('a.active')) setNavFold(g, folded, false); }); navFoldSave(); }
 function setAi(on){
   ME.ai = !!on;
   document.querySelectorAll('.ai-sum').forEach(el=>{ el.hidden = !ME.ai; });
@@ -450,6 +481,8 @@ function route(){
   if(ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) r = 'overview';
   Object.keys(ROUTES).forEach(k=>{ $('view-'+k).hidden = k !== r; });
   document.querySelectorAll('#nav a[data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route === r));
+  const ag = document.querySelector('#nav a.active') && document.querySelector('#nav a.active').closest('.nav-group.folded');
+  if(ag) setNavFold(ag, false, true);                                  // 打开的页面所在分组自动展开
   document.querySelectorAll('#tabbar a[data-tab]').forEach(a=>a.classList.toggle('active', a.dataset.tab === r));
   $('tabMore').classList.toggle('active', !['overview','history','ai','terminal'].includes(r));
   $('pageTitle').textContent = ROUTES[r].title;
@@ -1867,6 +1900,7 @@ function setSide(collapsed){
   document.querySelectorAll('#nav a').forEach(a=>{ if(collapsed) a.title = a.textContent.replace(/\s+/g, ' ').trim(); else a.removeAttribute('title'); });
 }
 try{ if(localStorage.getItem('monitor_side') === 'collapsed') setSide(true); }catch(e){}
+initNavFold();
 $('sideToggle').addEventListener('click', ()=>{
   if(window.matchMedia('(max-width:900px)').matches){ document.body.classList.remove('nav-open'); return; }   // 手机：关闭抽屉
   setSide(!document.body.classList.contains('side-collapsed'));
@@ -1889,6 +1923,8 @@ function palItems(){
     out.push({kind:'页面', icon:'page', label, sub:'', run:()=>{ location.hash = a.getAttribute('href'); }});
   });
   out.push({kind:'操作', icon:'act', label:'立即刷新数据', sub:'', run:()=>$('refreshBtn').click()});
+  out.push({kind:'操作', icon:'act', label:'展开全部菜单分组', run:()=>navFoldAll(false)});
+  out.push({kind:'操作', icon:'act', label:'收起全部菜单分组', sub:'当前页面所在的分组保持展开', run:()=>navFoldAll(true)});
   out.push({kind:'操作', icon:'act', label: document.body.classList.contains('side-collapsed') ? '展开侧边栏' : '收起侧边栏', sub:'Ctrl+B',
     run:()=>setSide(!document.body.classList.contains('side-collapsed'))});
   out.push({kind:'操作', icon:'act', label:'切换语言 / Language', sub:'', run:()=>{ const b = document.querySelector('[data-lang-toggle]'); if(b) b.click(); }});

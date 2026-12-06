@@ -8,6 +8,7 @@
 - New "Analysis" page: availability, average and peak CPU / memory / disk, load and alert counts of every server and website for any period, sortable, filterable by group, exportable as CSV; a row opens its trend for the same period. Scoped accounts see only their objects.
 - Alert history has its own retention (default 3 years, up to 10); the audit log can be kept up to 10 years; the alert history page offers 1 and 3 years.
 - Big-screen utilisation and traffic trends can show 7 days, 30 days, 90 days or 1 year.
+- Sidebar groups fold: Overview stays open, the other groups open and close by clicking their title (remembered per browser); the group of the current page always opens; the command palette can expand or collapse all.
 - The product no longer contains the showroom (demo) code: `MONITOR_DEMO` has no effect unless the separately distributed showroom add-on is installed.
 
 ## 1.4.1 — 06/12/2026

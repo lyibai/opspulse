@@ -3306,4 +3306,8 @@ CPU 峰值 => CPU peak
 已安装演示插件，未开启 => Showroom add-on installed, not turned on
 开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭） => On (controlled by MONITOR_DEMO=1 in the server's monitor.env; remove that line and restart both services to turn it off)
 
-%d 年度 => %d
+%d 年度 => %d# 1.5 菜单分组折叠
+点击折叠 / 展开 => Click to collapse / expand
+展开全部菜单分组 => Expand all menu groups
+收起全部菜单分组 => Collapse all menu groups
+当前页面所在的分组保持展开 => The group of the current page stays open
