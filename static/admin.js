@@ -1210,7 +1210,7 @@ const ACTIONS = {
   upload_start:'上传文件', upload_done:'文件已送达', upload_failed:'文件上传失败', upload_retry:'重试上传', upload_cancel:'取消上传',
   passkey_add:'添加通行密钥', passkey_delete:'删除通行密钥', login_passkey_fail:'通行密钥登录失败',
   watch_add:'监控服务（停止时告警）', watch_remove:'取消监控服务', service_action:'服务操作',
-  site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
+  site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', twin_create:'新建数字孪生站点', twin_update:'修改数字孪生站点', twin_delete:'删除数字孪生站点', twin_generate:'按分组生成数字孪生', agent_save_twin:'AI 接入：保存数字孪生站点', agent_generate_twins:'AI 接入：生成数字孪生', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
 };
 const A = {items:[], el:null, q:''};
 M.views.audit = {

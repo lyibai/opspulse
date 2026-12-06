@@ -453,6 +453,16 @@ def visible_sites(scope, sites):
     return out
 
 
+def groups_list(conn):
+    """Groups with their full path, for the site settings."""
+    rows = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, parent_id FROM groups ORDER BY sort, id")}
+
+    def path(g, depth=0):
+        p = rows.get(g["parent_id"]) if g["parent_id"] else None
+        return (path(p, depth + 1) + " / " if p and depth < 8 else "") + g["name"]
+    return [{"id": g["id"], "name": path(g)} for g in rows.values()]
+
+
 def catalog(conn, scope=None):
     """Objects that can be placed, with their guessed kind."""
     out = []

@@ -1553,7 +1553,7 @@ class Handler(BaseHTTPRequestHandler):
                    "tabs": [{"id": x["id"], "name": x["name"]} for x in twin.visible_sites(scope, sites)]}
             if u["role"] == "admin":
                 out["catalog"] = twin.catalog(conn)
-                out["groups"] = screens.groups_list(conn)
+                out["groups"] = twin.groups_list(conn)
             return self.send(200, out)
         finally:
             conn.close()
