@@ -58,6 +58,7 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `ai.py` | 内置 AI 助手：OpenAI 兼容接口、工具调用、只读命令、需确认的变更 |
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
 | `branding.py` | 品牌与外观：名称、副标题、登录页文字、中性登录页、通知标签、Logo |
+| `aifiles.py` | AI 助手附件（1.3.2）：分片接收（每片 600 KB，低于 Nginx 默认请求上限）、按内容识别图片、文本 / Word / Excel / PowerPoint（不用 XML 解析器，防实体攻击和压缩炸弹）/ PDF（有 pdftotext 时用它）转文字、清理 |
 | `sso.py` | 第三方账号登录（1.3）：Google、Microsoft 个人、Microsoft 365 / Entra ID、Apple、微信、支付宝的授权码流程，绑定 / 自动绑定，一次性 state / 票据；Apple ES256 和支付宝 RSA2 签名用标准库实现 |
 | `saml.py` | SAML 2.0 服务提供方（1.3）：AuthnRequest、IdP 元数据、exc-c14n 规范化与签名校验、防签名包装、受众 / 接收方 / 请求编号 / 有效期 / 一次性校验 |
 | `ldapauth.py` | AD / LDAP 登录（1.3）：最小 LDAPv3 客户端（LDAPS、StartTLS、简单绑定、搜索、嵌套组），过滤器按 BER 构造防注入，组映射角色与自动开通 |

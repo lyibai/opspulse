@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -163,6 +163,12 @@ def init_db():
         updated_at INTEGER, status TEXT NOT NULL DEFAULT 'idle', error TEXT NOT NULL DEFAULT '',
         messages TEXT NOT NULL DEFAULT '[]', usage TEXT NOT NULL DEFAULT '{}')""")       # v2.6: AI assistant
     c.execute("CREATE INDEX IF NOT EXISTS idx_ai_chats_user ON ai_chats(username, updated_at)")
+    # 1.3.2: documents and pictures attached to AI assistant questions (see aifiles.py)
+    c.execute("""CREATE TABLE IF NOT EXISTS ai_files (
+        id TEXT PRIMARY KEY, username TEXT NOT NULL, chat_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL,
+        kind TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL DEFAULT '',
+        data BLOB, note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_ai_files_chat ON ai_files(chat_id)")
     c.execute("""CREATE TABLE IF NOT EXISTS ai_actions (
         id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, username TEXT NOT NULL, server_id TEXT NOT NULL,
         command TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', risk TEXT NOT NULL DEFAULT '',

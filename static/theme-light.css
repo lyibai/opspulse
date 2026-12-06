@@ -287,3 +287,7 @@ html[data-theme="light"] .auth-test{border-top-color:rgba(148,163,184,.5)}
 /* v2.17.1 系统设置页 */
 html[data-theme="light"] .sys-jump{background:transparent;backdrop-filter:blur(10px)}
 html[data-theme="light"] .sys-link{background:rgba(255,255,255,.6);border-color:rgba(148,163,184,.45)}
+
+/* v2.17.2 AI 附件 */
+html[data-theme="light"] .ai-fchip{background:rgba(255,255,255,.75);border-color:rgba(148,163,184,.45)}
+html[data-theme="light"] .ai-fchip.sm{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4)}

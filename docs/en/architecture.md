@@ -43,6 +43,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `monitor_db.py` | Schema and migrations (`init_db`), `meta` key/value store, PBKDF2 password hashing, form validation, SSH execution and host keys, audit log, `VERSION` |
 | `licensing.py` | Licence parsing and RSA signature verification (public key only), edition limits, `can_add` / `allowed` |
 | `branding.py` | Branding: name, subtitles, sign-in page text, neutral sign-in option, notification tag, logo |
+| `aifiles.py` | AI assistant attachments (1.3.2): chunked upload (600 KB pieces, under Nginx's default body limit), picture detection by content, text / Word / Excel / PowerPoint without an XML parser (no entity attacks, zip-bomb guard) / PDF (pdftotext when present), clean-up |
 | `sso.py` | External account sign-in (1.3): authorisation-code flows for Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat and Alipay; binding and e-mail binding; one-time state and tickets; Apple ES256 client secret and Alipay RSA2 signing in the standard library |
 | `saml.py` | SAML 2.0 service provider (1.3): AuthnRequest, IdP metadata, exclusive XML canonicalisation and signature verification, wrapping protection, audience / recipient / request ID / validity / replay checks |
 | `ldapauth.py` | AD / LDAP sign-in (1.3): minimal LDAPv3 client (LDAPS, StartTLS, simple bind, search, nested groups), filters built as BER so names cannot inject syntax, group-to-role mapping and automatic accounts |

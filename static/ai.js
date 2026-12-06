@@ -129,7 +129,7 @@ function build(el){
 async function loadList(){
   try{
     const r = await M.api('/api/ai/chats');
-    A.chats = r.chats; A.enabled = r.enabled; A.model = r.model; A.write = r.write;
+    A.chats = r.chats; A.enabled = r.enabled; A.model = r.model; A.write = r.write; A.vision = !!r.vision; A.accept = r.accept || '';
     M.setAi(r.enabled);
   }catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } M.toast(e.message, 'err'); }
   renderList();
@@ -191,7 +191,10 @@ function chatShell(){
       <button type="button" class="ai-hbtn" data-new aria-label="新对话" title="新对话">${NEW_SVG}</button></div>
     <div class="ai-msgs" id="aiMsgs"></div>
     <form class="ai-composer" id="aiForm" autocomplete="off">
+      <div class="ai-files" id="aiFiles" hidden></div>
       <div class="ai-box">
+        <button type="button" class="ai-attach" id="aiAttach" aria-label="添加附件" title="添加附件（图片、PDF、Word、Excel、日志等；也可以粘贴或拖进来）">${CLIP_SVG}</button>
+        <input type="file" id="aiFileInput" multiple hidden>
         <textarea id="aiText" rows="1" maxlength="4000" enterkeyhint="${TOUCH ? 'enter' : 'send'}"
           placeholder="${esc(TOUCH ? tt('输入问题…', 'Ask a question…') : tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"></textarea>
         <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
@@ -203,11 +206,26 @@ function chatShell(){
     if($('aiSend').dataset.stop){ stopChat(); return; } send(); });
   ta.addEventListener('keydown', e=>{
     if(e.key === 'Enter' && !e.shiftKey && !e.isComposing && !TOUCH){ e.preventDefault(); if(!$('aiSend').dataset.stop) send(); } });
-  ta.addEventListener('input', ()=>{ autoGrow(ta); $('aiSend').classList.toggle('ready', !!ta.value.trim()); });
+  ta.addEventListener('input', ()=>{ autoGrow(ta); $('aiSend').classList.toggle('ready', !!ta.value.trim() || A.files.some(f=>f.id)); });
   ta.addEventListener('focus', ()=>{ document.body.classList.add('ai-typing'); setTimeout(()=>{ const b = $('aiMsgs'); if(b && nearBottom(b, 200)) b.scrollTop = b.scrollHeight; }, 250); });
   // 键盘收起稍后再恢复底部导航，避免点击发送按钮时布局跳动导致点不中
   ta.addEventListener('blur', ()=>setTimeout(()=>{ if(document.activeElement !== ta) document.body.classList.remove('ai-typing'); }, 200));
   $('aiSend').addEventListener('mousedown', e=>e.preventDefault());   // 点发送时不让输入框失去焦点
+  // v2.17.2 附件：按钮选择、粘贴图片、拖进对话区
+  $('aiAttach').addEventListener('click', ()=>{ const inp = $('aiFileInput'); inp.accept = A.accept || ''; inp.click(); });
+  $('aiFileInput').addEventListener('change', e=>{ addFiles([...e.target.files]); e.target.value = ''; });
+  ta.addEventListener('paste', e=>{
+    const fs = [...(e.clipboardData && e.clipboardData.files || [])];
+    if(fs.length){ e.preventDefault(); addFiles(fs.map((f, i)=>f.name && f.name !== 'image.png' ? f : new File([f], `截图-${Date.now()}${i ? '-' + i : ''}.png`, {type: f.type}))); }
+  });
+  main.addEventListener('dragover', e=>{ if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); main.classList.add('ai-drop'); } });
+  main.addEventListener('dragleave', e=>{ if(e.target === main || !main.contains(e.relatedTarget)) main.classList.remove('ai-drop'); });
+  main.addEventListener('drop', e=>{ if(!e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); main.classList.remove('ai-drop'); addFiles([...e.dataTransfer.files]); });
+  $('aiFiles').addEventListener('click', e=>{
+    const x = e.target.closest('[data-rmfile]'); if(!x) return;
+    A.files = A.files.filter(f=>f.key !== x.dataset.rmfile); renderFiles();
+  });
+  renderFiles();
   return main;
 }
 /* 手机键盘弹出时，用可见区域高度排版，输入框始终在键盘上方 */
@@ -249,7 +267,7 @@ function renderMain(scroll){
   if(busy){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
   else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
   ta.disabled = false;
-  $('aiNote').textContent = '只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据）会发送给所选模型服务商。' +
+  $('aiNote').textContent = '只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据和附件）会发送给所选模型服务商。' +
     (d && d.usage && d.usage.total_tokens ? ` · 本对话用量 ${d.usage.total_tokens} tokens` : '');
   if(scroll !== false && stick) box.scrollTop = box.scrollHeight;
   if(!busy && !TOUCH && document.activeElement !== ta) ta.focus();
@@ -334,7 +352,9 @@ function configCard(it){
   </div>`;
 }
 function itemHtml(it){
-  if(it.t === 'user') return `<div class="ai-msg me"><div class="bubble">${esc(it.text)}</div></div>`;
+  if(it.t === 'user') return `<div class="ai-msg me"><div class="bubble">${(it.files || []).length ? `<div class="ai-msg-files">${it.files.map(f=>f.kind === 'image'
+      ? `<a class="ai-mimg" href="/api/ai/files/${esc(f.id)}/raw" target="_blank" rel="noopener"><img src="/api/ai/files/${esc(f.id)}/raw" alt="${esc(f.name)}" loading="lazy"></a>`
+      : `<span class="ai-fchip sm" title="${esc(f.note || '')}"><i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i><span class="ai-fname" data-i18n-skip>${esc(f.name)}</span><span class="ai-fmeta">${fmtSize(f.size)}</span></span>`).join('')}</div>` : ''}${esc(it.text)}</div></div>`;
   if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md">${md(it.text)}</div></div>`;
   if(CONFIG_TOOLS[it.name]) return configCard(it);
   if(it.name !== 'run_command'){
@@ -358,18 +378,84 @@ function itemHtml(it){
   </div>`;
 }
 
+/* ---------------- v2.17.2 附件 ---------------- */
+const MAX_FILES = 5, MAX_SIZE = 10 * 1024 * 1024, PIECE = 600 * 1024, IMG_MAX = 1600;
+const CLIP_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 7.5l-5.6 5.6a3.3 3.3 0 01-4.7-4.7l5.9-5.9a2.2 2.2 0 013.1 3.1L6.4 11.4a1.1 1.1 0 01-1.6-1.6l5.3-5.3"/></svg>';
+A.files = [];
+function fmtSize(n){ return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+function renderFiles(){
+  const box = $('aiFiles'); if(!box) return;
+  box.hidden = !A.files.length;
+  box.innerHTML = A.files.map(f=>`<span class="ai-fchip ${f.err ? 'err' : f.id ? '' : 'busy'}" title="${esc(f.err || f.note || '')}">
+      ${f.thumb ? `<img src="${f.thumb}" alt="">` : `<i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i>`}
+      <span class="ai-fname" data-i18n-skip>${esc(f.name)}</span>
+      <span class="ai-fmeta">${f.err ? esc(f.err) : f.id ? fmtSize(f.size) + (f.note ? ' · ⚠' : '') : (f.pct || 0) + '%'}</span>
+      <button type="button" data-rmfile="${f.key}" aria-label="移除" title="移除">×</button></span>`).join('') +
+    (A.files.some(f=>f.kind === 'image') && !A.vision ? `<span class="ai-fwarn">${esc(tt('当前模型不能看图片：管理员可在 AI 助手设置里改用支持图片的模型', 'The current model cannot view pictures; an administrator can switch to a vision model in the AI assistant settings'))}</span>` : '');
+  const send = $('aiSend'); if(send) send.classList.toggle('ready', !!(($('aiText') || {}).value || '').trim() || A.files.some(f=>f.id));
+}
+function readAs(file, how){
+  return new Promise((ok, no)=>{ const r = new FileReader(); r.onload = ()=>ok(r.result); r.onerror = ()=>no(new Error(tt('读取文件失败', 'Could not read the file'))); r[how](file); });
+}
+async function shrinkImage(file){
+  if(!/^image\/(png|jpeg|webp)$/.test(file.type)) return file;
+  const url = await readAs(file, 'readAsDataURL');
+  const img = await new Promise((ok, no)=>{ const i = new Image(); i.onload = ()=>ok(i); i.onerror = no; i.src = url; });
+  const k = Math.min(1, IMG_MAX / Math.max(img.naturalWidth, img.naturalHeight));
+  if(k >= 1 && file.size <= 1.5 * 1048576) return file;
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(ok=>c.toBlob(ok, 'image/jpeg', 0.85));
+  return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', {type: 'image/jpeg'}) : file;
+}
+function b64(buf){
+  let s = ''; const a = new Uint8Array(buf);
+  for(let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+async function addFiles(list){
+  for(const raw of list){
+    if(A.files.length >= MAX_FILES){ M.toast(tt(`一次最多 ${MAX_FILES} 个附件`, `At most ${MAX_FILES} attachments`), 'err'); break; }
+    const f = {key: Math.random().toString(36).slice(2), name: raw.name || 'file', size: raw.size, pct: 0,
+               kind: /^image\//.test(raw.type) ? 'image' : 'doc'};
+    A.files.push(f); renderFiles();
+    try{
+      if(raw.size > MAX_SIZE) throw new Error(tt('文件不能超过 10 MB', 'Files cannot exceed 10 MB'));
+      const file = f.kind === 'image' ? await shrinkImage(raw) : raw;
+      if(f.kind === 'image') f.thumb = await readAs(file, 'readAsDataURL');
+      f.name = file.name; f.size = file.size;
+      const buf = await readAs(file, 'readAsArrayBuffer');
+      let id = '', res = null;
+      for(let off = 0; off < buf.byteLength || off === 0; off += PIECE){
+        res = await M.api('/api/ai/files', {id, name: file.name, size: buf.byteLength, offset: off, data: b64(buf.slice(off, off + PIECE)), lang: L()});
+        id = res.id; f.pct = Math.min(99, Math.round((off + PIECE) / buf.byteLength * 100)); renderFiles();
+        if(res.done) break;
+      }
+      Object.assign(f, {id: res.id, kind: res.kind, size: res.size, note: res.note || ''});
+      if(f.note) M.toast(f.name + '：' + f.note);
+    }catch(e){
+      if(e instanceof M.AuthError){ M.handleError(e); return; }
+      f.err = e.message;
+    }
+    renderFiles();
+  }
+}
 async function send(){
   const ta = $('aiText'); if(!ta) return;
-  const text = ta.value.trim(); if(!text) return;
+  const text = ta.value.trim();
+  if(A.files.some(f=>!f.id && !f.err)){ M.toast(tt('附件还在上传，请稍候', 'Attachments are still uploading')); return; }
+  if(!text && !A.files.some(f=>f.id)) return;
   await ask(text, '');
 }
 async function ask(text, ctx){
-  if(!text) return;
+  const files = A.files.filter(f=>f.id).map(f=>f.id);
+  if(!text && !files.length) return;
   const ta = $('aiText'); if(ta){ ta.disabled = true; }
   try{
-    const r = await M.api('/api/ai/ask', {chat_id: A.cur || '', message: text, ctx: ctx || '', lang: L()});
+    const r = await M.api('/api/ai/ask', {chat_id: A.cur || '', message: text, ctx: ctx || '', lang: L(), files});
     const isNew = !A.cur;
     A.cur = r.chat_id;
+    A.files = []; renderFiles();
     if(ta){ ta.value = ''; autoGrow(ta); $('aiSend').classList.remove('ready'); }
     history.replaceState(null, '', '#/ai?c=' + r.chat_id);
     if(isNew) await loadList();
@@ -539,7 +625,7 @@ function collect(){
   const act = main.querySelector('input[name=ai_active]:checked'); if(act) c.active = act.value;
 }
 function profilePayload(p){
-  const o = {id: p.id || '', kind: p.kind, name: p.name, base_url: p.base_url, model: p.model, tools: p.tools !== false, timeout: p.timeout || 120};
+  const o = {id: p.id || '', kind: p.kind, name: p.name, base_url: p.base_url, model: p.model, tools: p.tools !== false, timeout: p.timeout || 120, vision: !!p.vision};
   if(p._key) o.api_key = p._key;
   if(p._clear) o.api_key_clear = true;
   return o;
@@ -587,6 +673,7 @@ function editProfile(i){
       placeholder="${p.api_key_set ? esc(tt('已设置（留空保持不变）', 'Set (leave blank to keep)')) : esc(tt('本地模型可留空', 'May be blank for local models'))}">
       ${p.api_key_set ? '<label class="check"><input type="checkbox" id="pf_clear"> 清除已保存的 Key</label>' : ''}</div>
     <label class="check"><input type="checkbox" id="pf_tools" ${p.tools !== false ? 'checked' : ''}> 使用工具调用（读取监控数据、执行命令；模型不支持时取消勾选，只做问答和页面总结）</label>
+    <label class="check"><input type="checkbox" id="pf_vision" ${p.vision ? 'checked' : ''}> 模型支持图片（多模态，例如 GPT-4o、GLM-4V、Qwen-VL、MiMo-VL）：对话里附带的图片会发给模型查看；不支持的模型请不要勾选，否则会报错</label>
     <div class="form-err" id="pf_err"></div></form>`,
     buttons:[{label:'取消'}, {label:'测试连接', onClick:(dd, b)=>{ const x = read(dd); if(x) testProfile(x, b); }},
              {label:'确定', cls:'primary', onClick:dd=>{ const x = read(dd); if(!x) return; if(i >= 0) c.profiles[i] = x; else c.profiles.push(x);
@@ -601,7 +688,7 @@ function editProfile(i){
   function read(dd){
     const g = s => dd.body.querySelector(s), err = g('#pf_err');
     const x = Object.assign({}, p, {kind: g('#pf_kind').value, name: g('#pf_name').value.trim(), base_url: g('#pf_url').value.trim(),
-      model: g('#pf_model').value.trim(), timeout: +g('#pf_to').value || 120, tools: g('#pf_tools').checked});
+      model: g('#pf_model').value.trim(), timeout: +g('#pf_to').value || 120, tools: g('#pf_tools').checked, vision: g('#pf_vision').checked});
     const key = g('#pf_key').value.trim();
     if(key){ x._key = key; x._clear = false; }
     if(g('#pf_clear') && g('#pf_clear').checked){ x._clear = true; x._key = ''; }

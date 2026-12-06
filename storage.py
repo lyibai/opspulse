@@ -211,6 +211,11 @@ def purge(conn, cfg, now):
     conn.execute("DELETE FROM ai_actions WHERE chat_id IN (SELECT id FROM ai_chats WHERE updated_at < ?)", (ai_cut,))
     n["ai_chats"] = conn.execute("DELETE FROM ai_chats WHERE updated_at < ? AND status NOT IN ('running','waiting')",
                                  (ai_cut,)).rowcount
+    try:                                               # v2.17.2: attachments go with their chat; unused ones after a day
+        n["ai_files"] = conn.execute("DELETE FROM ai_files WHERE (chat_id='' AND created_at < ?) OR (chat_id<>'' AND "
+                                     "chat_id NOT IN (SELECT id FROM ai_chats))", (now - DAY,)).rowcount
+    except Exception:
+        pass
     try:
         conn.execute("DELETE FROM upload_targets WHERE upload_id IN (SELECT id FROM uploads WHERE created_at < ?)", (a,))
         conn.execute("DELETE FROM uploads WHERE created_at < ? AND status NOT IN ('uploading','transferring')", (a,))

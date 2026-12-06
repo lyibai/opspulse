@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 — 06/12/2026
+
+- AI assistant attachments: paper-clip button, paste or drag and drop; pictures, PDF, Word, Excel, PowerPoint and text files (logs, configuration, CSV, JSON …), up to 5 per question and 10 MB each, uploaded in 600 KB pieces.
+- Documents become text for the model (30,000 characters each); pictures are scaled to 1,600 px in the browser and sent as image parts when the model profile is marked "can view pictures", otherwise the assistant explains that it cannot see them.
+- Attachments are kept and deleted with their chat; uploads not sent within a day are removed. Only the uploader can open their pictures.
+
 ## 1.3.1 — 06/12/2026
 
 - Sidebar grouped by purpose: Overview, Monitoring, Operations, Access & security, Logs, System. Items and empty groups the account cannot use are hidden.

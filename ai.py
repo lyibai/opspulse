@@ -26,6 +26,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 import monitor_db as mdb
+import aifiles
 import terminal
 
 # ------------------------------------------------------------------ settings
@@ -144,7 +145,8 @@ def clean_profile(p, prev):
     if len(key) > 400 or re.search(r"\s", key):
         raise mdb.ValidationError("API Key 格式不正确")
     return {"id": pid, "kind": kind, "name": name, "base_url": clean_url(p.get("base_url")), "model": model,
-            "api_key": key, "tools": p.get("tools", True) is not False, "timeout": timeout}
+            "api_key": key, "tools": p.get("tools", True) is not False, "timeout": timeout,
+            "vision": bool(p.get("vision", old.get("vision", False)))}
 
 
 def clean_settings(data, prev):
@@ -1078,6 +1080,7 @@ def delete_chat(conn, chat_id, username):
         if r:
             r["stop"] = True
     conn.execute("DELETE FROM ai_chats WHERE id=?", (chat_id,))
+    conn.execute("DELETE FROM ai_files WHERE chat_id=?", (chat_id,))
     conn.execute("UPDATE ai_actions SET status='rejected', decided_by='', decided_at=? WHERE chat_id=? "
                  "AND status='pending'", (int(time.time()), chat_id))
     conn.commit()
@@ -1091,7 +1094,8 @@ def view(conn, chat):
     for m in chat["messages"]:
         role = m.get("role")
         if role == "user":
-            items.append({"t": "user", "text": m.get("_show", m.get("content", "")), "ctx": m.get("_ctx", "")})
+            items.append({"t": "user", "text": m.get("_show", m.get("content", "")), "ctx": m.get("_ctx", ""),
+                          "files": m.get("_files") or []})
         elif role == "assistant":
             if m.get("content"):
                 items.append({"t": "ai", "text": m["content"]})
@@ -1157,9 +1161,41 @@ def _budget(messages):
     return out
 
 
-def start(username, role, sid, lang, chat_id, message, ctx, audit):
-    """Append a user message (new chat when chat_id is empty) and run the agent in a background thread."""
+def _with_images(conn, profile, raw, msgs, lang):
+    """v2.17.2: turn user messages that carry pictures into multi-part content (text + image_url) when the model can
+    see pictures; otherwise tell the model the pictures could not be shown so it says so to the user.
+    `raw` is the stored transcript (has _img), `msgs` the same list after _budget (private keys stripped)."""
+    out = list(msgs)                                  # _budget keeps order and length, so positions line up
+    with_img = [i for i, m in enumerate(raw) if m.get("role") == "user" and m.get("_img")]
+    recent = set(with_img[-3:])                       # pictures of the last three questions that had any
+    for i, m in enumerate(raw):
+        ids = m.get("_img") if m.get("role") == "user" else None
+        if not ids or i >= len(out):
+            continue
+        text = out[i].get("content") or ""
+        if profile.get("vision") and i not in recent:
+            out[i] = dict(out[i], content=text + ("\n[较早的图片附件不再重复发送]" if lang == "zh" else
+                                                  "\n[earlier picture attachments are not sent again]"))
+            continue
+        if profile.get("vision"):
+            parts = aifiles.image_parts(conn, ids)
+            if parts:
+                out[i] = dict(out[i], content=[{"type": "text", "text": text}] + parts)
+        else:
+            out[i] = dict(out[i], content=text + ("\n[注意：当前模型不能查看图片，上面的图片附件没有发送给你。请告诉用户需要管理员在“AI 助手设置”里改用支持图片的模型，"
+                                                  "并勾选“模型支持图片”；也可以请用户把图片里的文字粘贴过来。]" if lang == "zh" else
+                                                  "\n[Note: the current model cannot view pictures, so the picture attachments were not sent. "
+                                                  "Tell the user an administrator must switch to a vision model and tick \"supports pictures\" in the "
+                                                  "AI assistant settings, or paste the text from the picture.]"))
+    return out
+
+
+def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None):
+    """Append a user message (new chat when chat_id is empty) and run the agent in a background thread.
+    v2.17.2: `files` = ids of uploaded attachments (documents become text, pictures image parts)."""
     message = str(message or "").strip()
+    if not message and files:
+        message = "请查看附件" if lang != "en" else "Please look at the attachment(s)"
     if not message:
         raise mdb.ValidationError("请输入问题")
     if len(message) > 4000:
@@ -1182,6 +1218,10 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit):
                          "VALUES(?,?,?,?,?,?,?)", (chat_id, username, message[:60], now, now, "idle", "[]"))
             conn.commit()
             chat = get_chat(conn, chat_id, username)
+        try:
+            frows = aifiles.claim(conn, username, chat_id, files) if files else []
+        except aifiles.FileError as e:
+            raise mdb.ValidationError(str(e))
         with _lock:
             if len(_running) >= MAX_RUNNING:
                 raise mdb.ValidationError("AI 助手当前繁忙，请稍后再试")
@@ -1190,7 +1230,13 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit):
         data = context_data(ctx, user_scope(username, role)) if ctx else None
         if data is not None:
             content = message + "\n\n[Page data, JSON]\n" + _clip(data, 24000)
-        chat["messages"].append({"role": "user", "content": content, "_show": message, "_ctx": str(ctx or "")[:60]})
+        um = {"role": "user", "content": content, "_show": message, "_ctx": str(ctx or "")[:60]}
+        if frows:
+            um["content"] = content + "\n\n" + aifiles.prompt_block(frows, "en" if lang == "en" else "zh")
+            um["_files"] = [{"id": r["id"], "name": r["name"], "kind": r["kind"], "size": r["size"], "note": r["note"]}
+                            for r in frows]
+            um["_img"] = [r["id"] for r in frows if r["kind"] == "image"]
+        chat["messages"].append(um)
         chat["_lang"] = "en" if lang == "en" else "zh"
         _save(conn, chat, status="running", error="")
     except Exception:
@@ -1379,7 +1425,8 @@ def _loop(chat_id, username, role, sid, lang, audit):
                 if (_running.get(chat_id) or {}).get("stop"):
                     _save(conn, chat, status="idle", error="已停止")
                     return
-            msgs = [_system_msg(cfg, username, role, lang)] + _budget(chat["messages"])
+            msgs = [_system_msg(cfg, username, role, lang)] + _with_images(conn, profile, chat["messages"],
+                                                                             _budget(chat["messages"]), lang)
             reply, usage = chat_completion(profile, msgs, tools_for(cfg, role))
             u = chat.get("usage_d") or {}
             for k in ("prompt_tokens", "completion_tokens", "total_tokens"):

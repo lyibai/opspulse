@@ -1187,7 +1187,7 @@ const ACTIONS = {
   mfa_recovery_regen:'重新生成恢复码', user_reset_mfa:'重置他人二次验证',
   login_new_device:'新设备登录', session_revoke:'结束登录会话', session_revoke_others:'退出其他设备', user_revoke_sessions:'强制他人下线',
   maint_create:'设置维护窗口', maint_end:'结束维护窗口',
-  ai_ask:'AI 提问', ai_command:'AI 执行只读命令', ai_command_request:'AI 申请执行命令', ai_command_approved:'确认执行 AI 命令',
+  ai_ask:'AI 提问', ai_file_upload:'AI 上传附件', ai_command:'AI 执行只读命令', ai_command_request:'AI 申请执行命令', ai_command_approved:'确认执行 AI 命令',
   ai_command_rejected:'拒绝 AI 命令', ai_config_request:'AI 申请平台配置变更', ai_device_read:'AI 读取设备', group_assign:'调整分组中的设备', group_create:'新建分组', group_update:'修改分组', group_delete:'删除分组', group_member_set:'设置分组成员', group_member_remove:'移除分组成员', template_create:'新建监控模板', template_update:'修改监控模板', template_delete:'删除监控模板', ai_config_approved:'确认 AI 平台配置变更', ai_config_rejected:'拒绝 AI 平台配置变更', ai_command_denied:'AI 命令被拒绝', ai_test:'测试 AI 模型',
   term_host_create:'添加其他服务器（终端）', term_host_update:'修改其他服务器（终端）', term_host_delete:'删除其他服务器（终端）', term_host_forget_key:'清除主机指纹',
   upload_start:'上传文件', upload_done:'文件已送达', upload_failed:'文件上传失败', upload_retry:'重试上传', upload_cancel:'取消上传',

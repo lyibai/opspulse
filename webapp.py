@@ -42,6 +42,7 @@ import groups as grp
 import history
 import snmp_probe
 import mfa
+import aifiles
 import sso
 import saml
 import ldapauth
@@ -65,6 +66,7 @@ SESSION_COOKIE = "monitor_session"
 SESSION_TTL = 12 * 3600
 MAX_BODY = 64 * 1024
 BRANDING_MAX_BODY = 320 * 1024          # logo (200 KB) as base64 in JSON
+AI_FILE_MAX_BODY = 900 * 1024          # 1.3.2: one 600 KB piece of an AI attachment as base64 in JSON
 AGENT_MAX_BODY = 1900 * 1024          # v2.17: import_config carries a whole configuration (Nginx allows 2 MB)
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
@@ -760,9 +762,29 @@ class Handler(BaseHTTPRequestHandler):
                 p = ai.active_profile(cfg)
                 return self.send(200, {"enabled": ai.available_for(cfg, u["role"]), "chats": ai.list_chats(conn, u["username"]),
                                        "model": "%s · %s" % (p["name"], p["model"]) if p else "",
+                                       "vision": bool(p and p.get("vision")), "accept": aifiles.ACCEPT,
                                        "write": u["role"] == "admin" and cfg.get("write", True)})
             finally:
                 conn.close()
+        m = re.match(r"^/api/ai/files/([0-9a-f]{24})/raw$", path)
+        if m:                                                # v2.17.2: attached picture (owner only)
+            conn = mdb.connect()
+            try:
+                img = aifiles.get_image(conn, m.group(1), u["username"])
+            finally:
+                conn.close()
+            if not img:
+                raise HttpError(404, "图片不存在")
+            self.send_response(200)
+            self.send_header("Content-Type", img[0])
+            self.send_header("Content-Length", str(len(img[1])))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Content-Disposition", "inline")
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(img[1])
+            return None
         m = re.match(r"^/api/ai/chats/([0-9a-f]{16})$", path)
         if m:
             conn = mdb.connect()
@@ -3184,7 +3206,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- AI assistant
     def ai_post(self, path):
         u = self.require()
-        data = self.body()
+        data = self.body(AI_FILE_MAX_BODY if path == "/api/ai/files" else MAX_BODY)
         lang = "en" if data.get("lang") == "en" else "zh"
         audit = lambda action, target="", detail="": self.audit(u, action, target, detail)
         if path == "/api/ai/test":
@@ -3204,10 +3226,28 @@ class Handler(BaseHTTPRequestHandler):
                 res = {"ok": False, "message": str(e)}
             self.audit(u, "ai_test", prof["name"], {"ok": res["ok"], "model": prof["model"]})
             return self.send(200, res)
+        if path == "/api/ai/files":                          # v2.17.2: attach a document or picture to a question
+            conn = mdb.connect()
+            try:
+                if not ai.available_for(ai.load_settings(conn), u["role"]):
+                    raise HttpError(403, "AI 助手未开启，或你的账号无权使用")
+                busy = conn.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM ai_files WHERE username=? AND chat_id='' "
+                                    "AND created_at > ?", (u["username"], int(time.time()) - 86400)).fetchone()
+                if busy[0] >= 30 or busy[1] > 100 * 1024 * 1024:
+                    raise HttpError(429, "未发送的附件太多，请先发送或稍后再试")
+                try:
+                    info = aifiles.receive(conn, u["username"], data)
+                except aifiles.FileError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            if info.get("done"):
+                self.audit(u, "ai_file_upload", info["name"][:80], "%s %d 字节" % (info["kind"], info["size"]))
+            return self.send(200, dict(info, ok=True))
         if path == "/api/ai/ask":
             try:
                 cid = ai.start(u["username"], u["role"], u["sid"], lang, str(data.get("chat_id") or ""),
-                               data.get("message"), data.get("ctx"), audit)
+                               data.get("message"), data.get("ctx"), audit, data.get("files") or None)
             except mdb.ValidationError as e:
                 raise HttpError(400, str(e))
             return self.send(200, {"ok": True, "chat_id": cid})
