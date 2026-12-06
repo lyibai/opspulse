@@ -58,6 +58,10 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `ai.py` | 内置 AI 助手：OpenAI 兼容接口、工具调用、只读命令、需确认的变更 |
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
 | `branding.py` | 品牌与外观：名称、副标题、登录页文字、中性登录页、通知标签、Logo |
+| `sso.py` | 第三方账号登录（1.3）：Google、Microsoft 个人、Microsoft 365 / Entra ID、Apple、微信、支付宝的授权码流程，绑定 / 自动绑定，一次性 state / 票据；Apple ES256 和支付宝 RSA2 签名用标准库实现 |
+| `saml.py` | SAML 2.0 服务提供方（1.3）：AuthnRequest、IdP 元数据、exc-c14n 规范化与签名校验、防签名包装、受众 / 接收方 / 请求编号 / 有效期 / 一次性校验 |
+| `ldapauth.py` | AD / LDAP 登录（1.3）：最小 LDAPv3 客户端（LDAPS、StartTLS、简单绑定、搜索、嵌套组），过滤器按 BER 构造防注入，组映射角色与自动开通 |
+| `radius.py` | RADIUS 登录（1.3）：PAP、Message-Authenticator（防 BlastRADIUS）、应答认证码校验、Access-Challenge、主备服务器 |
 | `licensing.py` | 许可证解析与 RSA 签名校验（只含公钥）、版本数量限制 |
 | `configsync.py` | 在两套平台之间导出 / 导入监控对象（不含任何密钥） |
 | `mfa.py` / `qr.py` / `webauthn.py` | 二次验证（TOTP、恢复码）、二维码生成、通行密钥 |
@@ -89,14 +93,15 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `snapshots` | 采集快照（明细 → 精简 → 清理，见 `storage.py`） |
 | `alert_state`、`alert_events`、`maintenance` | 当前告警、告警历史、维护窗口 |
 | `sites`、`site_checks` | 网站与检查结果 |
-| `users`、`sessions`、`webauthn_credentials` | 账号（PBKDF2）、登录会话、通行密钥 |
+| `users`、`sessions`、`webauthn_credentials` | 账号（PBKDF2；1.3 加 `email`、登录方式 `auth_source`、目录登录名 `ext_name`、AI 助手昵称 `ai_name`）、登录会话、通行密钥 |
+| `user_identities` | 绑定的第三方账号（1.3）：提供方 + 对方用户标识 → 平台账号，含邮箱、最近使用时间 |
 | `groups`、`group_members` | 分组与成员 |
 | `sec_state`、`sec_history` | 安全检查当前结果与历史 |
 | `ai_chats`、`ai_actions` | AI 对话、AI 提出的待确认操作 |
 | `api_tokens`、`fix_requests` | AI 接入令牌（只存 SHA-256）、修复 / 运维申请与报告 |
 | `uploads`、`upload_targets` | 文件上传记录 |
 | `audit_log` | 操作日志（180 天） |
-| `meta` | 键值设置：`settings`（阈值与通知）、`security`、`storage`、`branding`、`license`、AI 设置等 |
+| `meta` | 键值设置：`settings`（阈值与通知）、`security`、`storage`、`branding`、`license`、`sso`、`ldap`、`radius`、AI 设置等 |
 
 表结构在 `monitor_db.init_db()` 中用 `CREATE TABLE IF NOT EXISTS` + 补列迁移，升级时自动执行，不需要手动改库。
 

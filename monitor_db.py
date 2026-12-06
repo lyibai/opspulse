@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.2.3"
+VERSION = "1.3.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -187,9 +187,17 @@ def init_db():
     for col, ddl in (("totp_secret", "TEXT NOT NULL DEFAULT ''"), ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
                      ("totp_last", "INTEGER NOT NULL DEFAULT 0"), ("totp_pending", "TEXT NOT NULL DEFAULT ''"),
                      ("totp_recovery", "TEXT NOT NULL DEFAULT '[]'"), ("lang", "TEXT NOT NULL DEFAULT ''"),
-                     ("all_groups", "INTEGER NOT NULL DEFAULT 1"), ("ui_theme", "TEXT NOT NULL DEFAULT ''")):
+                     ("all_groups", "INTEGER NOT NULL DEFAULT 1"), ("ui_theme", "TEXT NOT NULL DEFAULT ''"),
+                     ("email", "TEXT NOT NULL DEFAULT ''"), ("auth_source", "TEXT NOT NULL DEFAULT 'local'"),
+                     ("ext_name", "TEXT NOT NULL DEFAULT ''"), ("ai_name", "TEXT NOT NULL DEFAULT ''")):
         if col not in ucols:                                   # v2.3: two-step verification; v2.6: lang; v2.13: scope
             c.execute("ALTER TABLE users ADD COLUMN %s %s" % (col, ddl))
+    # 1.3: external accounts (Google / Microsoft / Apple / WeChat / Alipay / SAML) bound to platform accounts
+    c.execute("""CREATE TABLE IF NOT EXISTS user_identities (
+        provider TEXT NOT NULL, subject TEXT NOT NULL, username TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '', created_at INTEGER, last_used INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (provider, subject))""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_identities_user ON user_identities(username)")
     # v2.13: groups (hierarchical) and who may see / manage them
     c.execute("""CREATE TABLE IF NOT EXISTS groups (
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parent_id INTEGER, note TEXT NOT NULL DEFAULT '',

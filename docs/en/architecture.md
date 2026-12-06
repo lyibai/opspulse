@@ -43,6 +43,10 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `monitor_db.py` | Schema and migrations (`init_db`), `meta` key/value store, PBKDF2 password hashing, form validation, SSH execution and host keys, audit log, `VERSION` |
 | `licensing.py` | Licence parsing and RSA signature verification (public key only), edition limits, `can_add` / `allowed` |
 | `branding.py` | Branding: name, subtitles, sign-in page text, neutral sign-in option, notification tag, logo |
+| `sso.py` | External account sign-in (1.3): authorisation-code flows for Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat and Alipay; binding and e-mail binding; one-time state and tickets; Apple ES256 client secret and Alipay RSA2 signing in the standard library |
+| `saml.py` | SAML 2.0 service provider (1.3): AuthnRequest, IdP metadata, exclusive XML canonicalisation and signature verification, wrapping protection, audience / recipient / request ID / validity / replay checks |
+| `ldapauth.py` | AD / LDAP sign-in (1.3): minimal LDAPv3 client (LDAPS, StartTLS, simple bind, search, nested groups), filters built as BER so names cannot inject syntax, group-to-role mapping and automatic accounts |
+| `radius.py` | RADIUS sign-in (1.3): PAP, Message-Authenticator (BlastRADIUS), response authenticator, Access-Challenge, primary / backup servers |
 | `alerts.py` | Thresholds, alert state and de-duplication, recovery notices, delivery (WeCom / DingTalk / Feishu / webhook / e-mail) |
 | `history.py` / `reports.py` / `sites.py` | Alert history and maintenance windows / weekly availability report / website and certificate checks |
 | `services.py` | Service and container actions with a protected-service list |
@@ -84,14 +88,15 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `snapshots` | Collected data (detail → down-sampled → removed, see `storage.py`) |
 | `alert_state`, `alert_events`, `maintenance` | Current alerts, history, maintenance windows |
 | `sites`, `site_checks` | Websites and results |
-| `users`, `sessions`, `webauthn_credentials` | Accounts (PBKDF2), sessions, passkeys |
+| `users`, `sessions`, `webauthn_credentials` | Accounts (PBKDF2; 1.3 adds `email`, `auth_source` local / ldap / radius, `ext_name`, `ai_name`), sessions, passkeys |
+| `user_identities` | External accounts bound to platform accounts (1.3): provider + subject → account, e-mail, last used |
 | `groups`, `group_members` | Groups and members |
 | `sec_state`, `sec_history` | Security results and history |
 | `ai_chats`, `ai_actions` | AI conversations and pending AI actions |
 | `api_tokens`, `fix_requests` | AI access tokens (SHA-256 only), fix / operations requests and reports |
 | `uploads`, `upload_targets` | File uploads |
 | `audit_log` | Audit log (180 days) |
-| `meta` | Settings: `settings` (thresholds, notifications), `security`, `storage`, `branding`, `license`, AI settings … |
+| `meta` | Settings: `settings` (thresholds, notifications), `security`, `storage`, `branding`, `license`, `sso`, `ldap`, `radius`, AI settings … |
 
 `init_db()` creates tables with `CREATE TABLE IF NOT EXISTS` and adds missing columns, so upgrades migrate automatically.
 

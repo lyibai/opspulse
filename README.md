@@ -16,10 +16,11 @@ The back end uses only the Python 3.6+ standard library and the front end has no
 | Websites | Availability, status code, response time, keyword, certificate expiry |
 | Alerts | Thresholds with per-server overrides, maintenance windows, WeCom / DingTalk / Feishu / webhook / e-mail, weekly availability report |
 | Security | Configuration baselines, Lynis deep audit, Trivy vulnerability scanning with CISA KEV flags, external exposure (ports, TLS, SSH algorithms, HTTP headers), security scores, "Plan fix / Accept risk" decisions with automatic re-checks, scheduling per group or server |
-| AI assistant | Built-in chat on any OpenAI-compatible model: explains alerts, investigates with read-only commands, drafts templates; every change needs confirmation |
+| AI assistant | Built-in chat on any OpenAI-compatible model: explains alerts, investigates with read-only commands, drafts templates, configures sign-in methods; every change needs confirmation; give the assistant a nickname (platform default plus per user) |
 | AI integration | MCP (Streamable HTTP) and REST API with scoped tokens, plus a downloadable skill. External assistants (Claude, Cursor, OpenClaw, …) can report, manage, submit **batch vulnerability fixes** and **server operations** (install packages, manage services) that run after one administrator confirmation and produce a report with rollback commands |
 | Operations | Web terminal with recording, chunked file upload to many servers, service control |
 | Access control | Roles (administrator, group administrator, read-only), nested groups, MFA (TOTP) and passkeys, session management, full audit log |
+| Sign-in methods | Local password; external accounts (Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat, Alipay) bound to platform accounts, optionally by verified e-mail; enterprise SSO with SAML 2.0; Active Directory / LDAP (LDAPS / StartTLS, group-to-role mapping, automatic account creation); RADIUS (Message-Authenticator, challenge codes); platform MFA after each method is configurable; the AI assistant can set it up without ever seeing secrets |
 | Data | SQLite, automatic retention and clean-up, disk-space guard; copy monitored objects between OpsPulse installations |
 | Branding | White label: your name, logo, sign-in page text and notification tag; optional neutral sign-in page for internet-facing consoles |
 | Interface | Dark and Light glass styles (per user, with an administrator default); Chinese and English, switchable in the console |

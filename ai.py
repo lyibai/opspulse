@@ -38,7 +38,8 @@ PRESETS = [
     {"kind": "custom", "name": "OpenAI-compatible", "base_url": "", "model": ""},
 ]
 KINDS = {p["kind"] for p in PRESETS}
-DEFAULT = {"enabled": False, "active": "", "profiles": [], "viewer": True, "write": True, "config": True, "max_steps": 8}
+DEFAULT = {"enabled": False, "active": "", "profiles": [], "viewer": True, "write": True, "config": True, "max_steps": 8,
+           "name": ""}
 MAX_PROFILES = 10
 RE_MODEL = re.compile(r"^[A-Za-z0-9._:/@+-]{1,100}$")
 RE_PID = re.compile(r"^[a-f0-9]{8}$")
@@ -171,7 +172,16 @@ def clean_settings(data, prev):
     return {"enabled": enabled, "active": active if profiles else "", "profiles": profiles,
             "viewer": bool(data.get("viewer", prev.get("viewer", True))),
             "write": bool(data.get("write", prev.get("write", True))),
-            "config": bool(data.get("config", prev.get("config", True))), "max_steps": steps}
+            "config": bool(data.get("config", prev.get("config", True))), "max_steps": steps,
+            "name": clean_name(data.get("name", prev.get("name", "")))}
+
+
+def clean_name(v):
+    """v2.17: the assistant's display name (platform default; each user may set their own)."""
+    v = str(v or "").strip()
+    if len(v) > 20 or re.search(r"[<>\r\n\x00-\x1f]", v):
+        raise mdb.ValidationError("助手昵称最多 20 个字，不能包含尖括号或换行")
+    return v
 
 
 def available_for(cfg, role):
@@ -455,13 +465,89 @@ CONFIG_TOOLS = [
             "mem": {"type": "array", "items": {"type": "number"}}, "disk": {"type": "array", "items": {"type": "number"}},
             "load": {"type": "array", "items": {"type": "number"}}, "swap": {"type": "array", "items": {"type": "number"}},
             "clear": {"type": "boolean"}, "reason": _S}, "required": ["server_id", "reason"]}}},
+
+    # v2.17: sign-in methods (external accounts, SAML, AD / LDAP, RADIUS)
+    {"type": "function", "function": {
+        "name": "get_auth_config",
+        "description": "Current sign-in configuration: external account providers (Google, Microsoft personal, "
+                       "Microsoft 365 / Entra ID, Apple, WeChat, Alipay, SAML) with their callback URLs and whether "
+                       "secrets are set, AD / LDAP and RADIUS settings, the platform two-step policy, and how many "
+                       "accounts use each sign-in source. Secrets are never returned.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "test_auth",
+        "description": "Read-only check of a sign-in method: kind=ldap looks a directory user up with the service "
+                       "account (shows DN, e-mail and mapped role, no password involved); kind=provider checks that "
+                       "this server can reach the provider (directly or through the configured proxy).",
+        "parameters": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["ldap", "provider"]}, "username": _S,
+            "provider": {"type": "string", "enum": ["google", "microsoft", "m365", "apple", "wechat", "alipay", "saml"]}},
+            "required": ["kind"]}}},
+    {"type": "function", "function": {
+        "name": "configure_login_provider",
+        "description": "Propose enabling / configuring an external sign-in provider. google / microsoft (personal) / "
+                       "m365 (work accounts; tenant = tenant ID or domain, empty = any organisation): client_id. "
+                       "apple: client_id (Services ID), team_id, key_id. wechat / alipay: app_id. saml: label (button "
+                       "text), and either idp_metadata (the IdP metadata XML) or idp_entity_id + idp_sso_url + "
+                       "idp_cert (PEM). Client secrets, private keys and app secrets are NEVER passed here or asked "
+                       "for in the chat: the approver pastes them into the approval dialog. Tell the user the callback "
+                       "URL to register at the provider (get_auth_config shows it).",
+        "parameters": {"type": "object", "properties": {
+            "provider": {"type": "string", "enum": ["google", "microsoft", "m365", "apple", "wechat", "alipay", "saml"]},
+            "enabled": _B, "client_id": _S, "tenant": _S, "team_id": _S, "key_id": _S, "app_id": _S, "label": _S,
+            "idp_metadata": _S, "idp_entity_id": _S, "idp_sso_url": _S, "idp_cert": _S, "sp_entity_id": _S,
+            "email_attr": _S, "reason": _S}, "required": ["provider", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "configure_ldap",
+        "description": "Propose AD / LDAP sign-in settings. servers: domain controllers 'host[:port]' separated by "
+                       "spaces; security ldaps (636, recommended) / starttls (389) / plain (labs only); base_dn; bind_dn "
+                       "of a read-only service account (its password is entered in the approval dialog); login_attr "
+                       "sAMAccountName / userPrincipalName / uid / mail; upn_suffix when there is no service account; "
+                       "admin_group / viewer_group DNs map group members (nested groups too) to roles; auto_create "
+                       "creates accounts on first sign-in; mfa require / skip the platform code after a directory sign-in.",
+        "parameters": {"type": "object", "properties": {
+            "enabled": _B, "servers": _S, "security": {"type": "string", "enum": ["ldaps", "starttls", "plain"]},
+            "verify_tls": _B, "ca_cert": _S, "base_dn": _S, "bind_dn": _S,
+            "login_attr": {"type": "string", "enum": ["sAMAccountName", "userPrincipalName", "uid", "mail"]},
+            "upn_suffix": _S, "auto_create": _B, "admin_group": _S, "viewer_group": _S, "sync_role": _B,
+            "mfa": {"type": "string", "enum": ["require", "skip"]}, "timeout": {"type": "integer"}, "reason": _S},
+            "required": ["reason"]}}},
+    {"type": "function", "function": {
+        "name": "configure_radius",
+        "description": "Propose RADIUS sign-in settings (PAP). servers: 'host[:port]' (1812 by default), primary first; "
+                       "the shared secret is entered in the approval dialog; require_ma (keep true) demands "
+                       "Message-Authenticator on answers; mfa=skip when the RADIUS server already checks a one-time code.",
+        "parameters": {"type": "object", "properties": {
+            "enabled": _B, "servers": _S, "nas_id": _S, "timeout": {"type": "integer"}, "require_ma": _B,
+            "mfa": {"type": "string", "enum": ["require", "skip"]}, "reason": _S}, "required": ["reason"]}}},
+    {"type": "function", "function": {
+        "name": "set_login_policy",
+        "description": "Propose general rules for external accounts: sso_mfa require (default) / skip the platform code "
+                       "after an external sign-in; auto_link binds an external account automatically when the provider "
+                       "vouches for an e-mail that matches exactly one platform account (Google, Apple, SAML, M365 with a "
+                       "fixed tenant); base_url = public address of the console used in callback URLs; proxy = outbound "
+                       "HTTP proxy for reaching the providers (http://host:port, empty = direct).",
+        "parameters": {"type": "object", "properties": {
+            "sso_mfa": {"type": "string", "enum": ["require", "skip"]}, "auto_link": _B, "base_url": _S, "proxy": _S,
+            "reason": _S}, "required": ["reason"]}}},
+    {"type": "function", "function": {
+        "name": "set_user_login",
+        "description": "Propose how one platform account signs in: auth_source local (platform password) / ldap / "
+                       "radius, ext_name = its name in the directory or on the RADIUS server (empty = same as the "
+                       "username), email (used for automatic binding of external accounts).",
+        "parameters": {"type": "object", "properties": {
+            "username": _S, "auth_source": {"type": "string", "enum": ["local", "ldap", "radius"]}, "ext_name": _S,
+            "email": _S, "reason": _S}, "required": ["username", "reason"]}}},
 ]
-CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config"}
+CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth"}
 CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监控对象", "delete_server": "删除监控对象",
                 "set_watch": "设置监控项", "add_maintenance": "安排维护窗口", "end_maintenance": "结束维护窗口",
                 "add_site": "添加网站检查", "delete_site": "删除网站检查", "set_thresholds": "修改告警阈值",
-                "save_template": "保存监控模板", "delete_template": "删除监控模板"}
-SECRET_KEYS = ("password", "community", "api_key", "secret", "token")
+                "save_template": "保存监控模板", "delete_template": "删除监控模板",
+                "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
+                "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式"}
+SECRET_KEYS = ("password", "community", "api_key", "secret", "token", "private_key")
+LONG_ARGS = {"items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
 
 
 def tools_for(cfg, role):
@@ -481,6 +567,20 @@ def config_risk(name, args):
         return "全部服务器和网站暂停通知"
     if name == "set_thresholds" and str(args.get("server_id")) == "default":
         return "修改全局告警阈值"
+    if name == "configure_login_provider" and args.get("enabled") is not False:
+        return "启用后登录页会出现这个登录按钮；只有已绑定的账号能用它登录"
+    if name == "set_login_policy" and args.get("sso_mfa") == "skip":
+        return "第三方账号登录后不再要求平台验证码"
+    if name == "set_login_policy" and args.get("auto_link"):
+        return "邮箱一致时自动绑定第三方账号"
+    if name in ("configure_ldap", "configure_radius") and args.get("mfa") == "skip":
+        return "该方式登录后不再要求平台验证码"
+    if name == "configure_ldap" and args.get("security") == "plain":
+        return "明文 LDAP 会在网络上明文传输密码，仅限测试环境"
+    if name == "configure_ldap" and args.get("auto_create"):
+        return "映射组的成员首次登录时会自动开通账号"
+    if name == "set_user_login":
+        return "改变登录方式后该账号的现有会话会被结束"
     if name == "save_template":
         cmds = [i.get("cmd") for i in args.get("items") or [] if isinstance(i, dict) and i.get("proto") == "command"]
         if cmds:
@@ -593,6 +693,10 @@ def tool_data(name, args, scope=None):
     """Read-only data tools. Returns a JSON-able object. scope limits servers / sites to what the user may see."""
     if name == "get_config":
         return PROVIDERS["get_config"]()
+    if name == "get_auth_config":
+        return PROVIDERS["get_auth_config"]()
+    if name == "test_auth":
+        return PROVIDERS["test_auth"](args)
     if name == "list_servers":
         latest = PROVIDERS["latest"](scope)
         return [compact_server(s) for s in sorted(latest.values(), key=lambda x: (x.get("sort", 0), x["id"]))]
@@ -883,6 +987,11 @@ PROPOSE a change that the administrator approves or rejects one by one. Check ge
 call with a clear reason, and wait for the result. NEVER ask the user to type passwords or SNMP communities in the
 chat and never put them in arguments: the approval dialog asks for them. To stop monitoring something temporarily,
 prefer update_server enabled=false or a maintenance window over delete_server.
+Sign-in methods: get_auth_config / test_auth inspect them; configure_login_provider, configure_ldap, configure_radius,
+set_login_policy and set_user_login propose changes. Walk the user through registering the app at the provider (give
+the exact callback URL from get_auth_config), then propose the non-secret settings; client secrets, private keys, the
+LDAP service-account password and the RADIUS shared secret are typed into the approval dialog only, never in the chat.
+After approval, verify with test_auth.
 Adding devices (UPS, PDU, printer, NAS, BMC, camera, meters, HVAC, DNS / NTP ...): 1) discover_device on the address
 (through a probe when it is in an internal network); 2) add it with add_server conn_type=device and the checks that
 answered (ping, tcp_ports, http_url, dns_name, ntp; snmp_on when UDP 161 is expected, modbus_port when 502 is open,
@@ -1113,8 +1222,20 @@ def stop(conn, chat_id, username):
     return True
 
 
+def assistant_name(cfg, username):
+    conn = mdb.connect()
+    try:
+        r = conn.execute("SELECT ai_name FROM users WHERE username=?", (username,)).fetchone()
+    finally:
+        conn.close()
+    return (r[0] if r else "") or cfg.get("name", "")
+
+
 def _system_msg(cfg, username, role, lang):
-    return {"role": "system", "content": SYSTEM[lang] + RULES.format(
+    name = assistant_name(cfg, username)
+    nick = ("" if not name else ("\n你的名字（昵称）是“%s”，用户这样称呼你时就是在叫你；自我介绍时使用这个名字。" % name if lang == "zh"
+            else "\nYour name (nickname) is \"%s\"; the user calls you by it, and you introduce yourself with it." % name))
+    return {"role": "system", "content": SYSTEM[lang] + nick + RULES.format(
         now=time.strftime("%Y-%m-%d %H:%M %Z"), user=username, role=role, write_rule=_role_rule(cfg, role),
         config_rule=(SEC_RULE if role == "admin" else "") + (CONFIG_RULE if role == "admin" and cfg.get("config", True) else ""))}
 
@@ -1228,7 +1349,7 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
     dropped = [k for k in list(args) if secret(k)]
     clean = {k: v for k, v in args.items() if not secret(k) and k != "reason"
              and isinstance(v, (str, int, float, bool, list, dict))
-             and len(json.dumps(v)) < (40000 if k == "items" else 500)}
+             and len(json.dumps(v)) < LONG_ARGS.get(k, 500)}
     reason = str(args.get("reason") or "")[:500]
     target = str(args.get("server_id") or args.get("id") or args.get("target") or args.get("site_id") or "")[:64]
     cur = conn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, reason, risk, status, created_at, "

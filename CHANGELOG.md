@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0 — 06/12/2026
+
+- Sign-in methods: external accounts (Google, Microsoft personal, Microsoft 365 / Entra ID, Apple, WeChat website QR sign-in, Alipay) bound to platform accounts from "My settings", or automatically by a provider-verified e-mail; enterprise single sign-on with SAML 2.0; Active Directory / LDAP (LDAPS or StartTLS, private root CA, group-to-role mapping with nested groups, automatic account creation); RADIUS (PAP with Message-Authenticator, challenge codes such as FortiToken, primary / backup servers).
+- Platform MFA still applies after any of these by default; it can be skipped per method. Domain and RADIUS accounts cannot change or reset their password in the console.
+- Settings → "Sign-in methods" with set-up guidance, callback URLs, connectivity and directory / RADIUS tests; accounts get a sign-in method, directory name and e-mail; administrators can unbind external accounts.
+- The AI assistant can inspect and propose sign-in settings; secrets are typed into the approval dialog and never reach the AI.
+- The AI assistant can be given a nickname: a platform default and each user's own.
+- Only the Python standard library is used (OAuth / OIDC, SAML signature checks, LDAP, RADIUS, ES256 and RSA2 signing).
+
 ## 1.2.3 — 05/12/2026
 
 - Phones and tablets (both styles): lists such as servers, users, security assets, templates and sessions show as cards with the label on the left and the value next to it; empty cells are hidden and long addresses, keys and paths wrap instead of stretching the page.

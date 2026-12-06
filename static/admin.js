@@ -408,7 +408,7 @@ M.views.settings = {
     if(!r) return;
     T.cfg = r;
     render();
-    storageSection(); brandingSection(); licenseSection();
+    storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(T.el);
   }
 };
 function render(){
@@ -570,7 +570,7 @@ async function save(btn){
   try{
     await M.api('/api/admin/settings', collectSettings());
     M.toast('设置已保存');
-    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); brandingSection(); licenseSection(); M.refresh();
+    const r = await M.api('/api/admin/settings'); T.cfg = r; render(); storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(T.el); M.refresh();
     const ses = await M.api('/api/session').catch(()=>null);
     if(ses) M.setTerm(ses.terminal || '');
   }catch(e){ if(!authFail(e)) err.textContent = e.message; }
@@ -1000,23 +1000,35 @@ async function loadUsers(){
     <td data-l="角色">${u.role==='admin' ? '<span class="badge warn">管理员</span>' : (u.groups||[]).some(g=>g.level==='manage') ? '<span class="badge info">分组管理员</span>' : '<span class="badge muted">只读</span>'}</td>
     <td data-l="可见范围">${u.role==='admin' ? '全部' : `${u.all_groups ? '全部分组' : (u.groups||[]).length ? '' : '<span class="badge err">无</span>'}${(u.groups||[]).map(g=>`<span class="sub">📁 ${esc(g.path)}${g.level==='manage' ? '（管理）' : ''}</span>`).join('')}`}</td>
     <td data-l="状态">${u.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">停用</span>'}</td>
+    <td data-l="登录方式">${esc(AUTH_SRC[u.auth_source] || '本地密码')}${u.ext_name ? `<span class="sub mono" data-i18n-skip>${esc(u.ext_name)}</span>` : ''}${u.email ? `<span class="sub" data-i18n-skip>${esc(u.email)}</span>` : ''}${u.identities ? `<span class="sub">已绑定：${u.identities.split(',').map(x=>esc(SSO_NAME[x] || x)).join('、')}</span>` : ''}</td>
     <td data-l="二次验证">${u.mfa ? `<span class="badge ok">已开启</span><span class="sub">${[u.totp ? '验证器' : '', u.passkeys ? '密钥 ×' + u.passkeys : ''].filter(Boolean).join(' · ')}</span>` : '<span class="badge muted">未开启</span>'}</td>
     <td data-l="最近登录" class="nowrap">${u.last_login ? M.fmtDate(u.last_login) : '从未登录'}</td>
     <td data-l="创建时间" class="nowrap">${M.fmtDate(u.created_at)}</td>
     <td data-l="备注">${esc(u.note||'')}</td>
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
       <button class="btn sm" type="button" data-act="edit">编辑</button>
-      <button class="btn sm" type="button" data-act="reset">重置密码</button>
+      ${(u.auth_source || 'local') === 'local' ? '<button class="btn sm" type="button" data-act="reset">重置密码</button>' : ''}
+      ${u.identities ? '<button class="btn sm" type="button" data-act="unbind">解绑第三方账号</button>' : ''}
       ${u.mfa && u.username!==U.me ? '<button class="btn sm" type="button" data-act="resetmfa">重置二次验证</button>' : ''}
       ${u.username!==U.me ? '<button class="btn sm" type="button" data-act="kick">强制下线</button>' : ''}
       ${u.username===U.me ? '' : '<button class="btn sm danger" type="button" data-act="delete">删除</button>'}</div></td></tr>`).join('');
-  U.el.querySelector('#userTable').innerHTML = `<table class="tbl stack"><thead><tr><th>用户名</th><th>角色</th><th>可见范围</th><th>状态</th><th>二次验证</th><th>最近登录</th><th>创建时间</th><th>备注</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+  U.el.querySelector('#userTable').innerHTML = `<table class="tbl stack"><thead><tr><th>用户名</th><th>角色</th><th>可见范围</th><th>状态</th><th>登录方式</th><th>二次验证</th><th>最近登录</th><th>创建时间</th><th>备注</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 async function onUserTableClick(e){
   const b = e.target.closest('button[data-act]'); if(!b) return;
   const name = b.closest('tr').dataset.u, u = U.list.find(x=>x.username===name); if(!u) return;
   if(b.dataset.act === 'edit') userForm(u);
   else if(b.dataset.act === 'reset') resetDialog(u);
+  else if(b.dataset.act === 'unbind'){
+    const ids = (u.identities || '').split(',').filter(Boolean);
+    const d = M.dialog({title: '解绑第三方账号：' + u.username, html: `<p>解绑后对方不能再用该方式登录（可以重新绑定）。适用于账号被盗或人员离职。</p>
+      <div class="btn-group" style="flex-wrap:wrap">${ids.map(x=>`<button class="btn" type="button" data-ub="${esc(x)}">解绑 ${esc(SSO_NAME[x] || x)}</button>`).join('')}</div>`,
+      buttons: [{label: '关闭'}]});
+    d.body.addEventListener('click', async ev=>{
+      const x = ev.target.closest('[data-ub]'); if(!x) return;
+      if(await guard(()=>M.api(`/api/admin/users/${encodeURIComponent(name)}/sso-unbind`, {provider: x.dataset.ub}), x)){ x.remove(); M.toast('已解绑'); loadUsers(); }
+    });
+  }
   else if(b.dataset.act === 'kick'){
     if(!await M.confirmDlg('强制下线', `让 <b>${esc(u.username)}</b> 在所有设备上退出登录？对方需要重新登录（密码不变）。如怀疑账号被盗，请同时重置密码。`, '强制下线', true)) return;
     const r = await guard(()=>M.api(`/api/admin/users/${encodeURIComponent(name)}/revoke-sessions`, {}), b);
@@ -1061,19 +1073,27 @@ function userForm(u){
       <label><input type="radio" name="u_scope" value="1" ${u.all_groups === 0 ? '' : 'checked'}> 全部服务器和网站</label>
       <label><input type="radio" name="u_scope" value="0" ${u.all_groups === 0 ? 'checked' : ''}> 仅被分配的分组</label></div>
       <span class="hint">分组在“分组与权限”页分配；也可以把他设为某个分组的管理员</span></div>
-    ${isNew ? pwField('u_pw', '初始密码') : `<label class="check" style="margin-bottom:14px"><input type="checkbox" id="u_enabled" ${u.enabled?'checked':''}> 启用此账号</label>`}
+    <div class="field"><label for="u_src">登录方式</label><select class="input" id="u_src">
+      ${Object.keys(AUTH_SRC).map(k=>`<option value="${k}" ${(u.auth_source || 'local') === k ? 'selected' : ''}>${AUTH_SRC[k]}</option>`).join('')}</select>
+      <span class="hint">域账号 / RADIUS 由对应系统校验密码，平台不保存其密码；无论哪种方式都可以另外绑定第三方账号</span></div>
+    <div class="field" id="u_extF"><label for="u_ext">目录 / RADIUS 登录名</label><input class="input mono" id="u_ext" maxlength="200" value="${esc(u.ext_name || '')}" placeholder="留空 = 与用户名相同，例如 kai.fu 或 kai.fu@corp.com" spellcheck="false" data-i18n-skip></div>
+    <div class="field"><label for="u_email">邮箱</label><input class="input" id="u_email" type="email" maxlength="200" value="${esc(u.email || '')}" placeholder="用于第三方账号按邮箱自动绑定（可选）" data-i18n-skip></div>
+    ${isNew ? `<div id="u_pwF">${pwField('u_pw', '初始密码')}</div>` : `<label class="check" style="margin-bottom:14px"><input type="checkbox" id="u_enabled" ${u.enabled?'checked':''}> 启用此账号</label>`}
     <div class="field"><label for="u_note">备注</label><input class="input" id="u_note" maxlength="200" value="${esc(u.note||'')}" placeholder="如 使用人、用途"></div>
     <div class="form-err" id="u_err"></div>`});
   const q = sel => d.body.querySelector(sel);
   const syncRole = ()=>{ q('#u_scopeF').hidden = q('#u_role').value === 'admin'; };
   q('#u_role').addEventListener('change', syncRole); syncRole();
+  const syncSrc = ()=>{ const loc = q('#u_src').value === 'local'; q('#u_extF').hidden = loc; if(q('#u_pwF')) q('#u_pwF').hidden = !loc; };
+  q('#u_src').addEventListener('change', syncSrc); syncSrc();
+  const authBody = ()=>({auth_source: q('#u_src').value, ext_name: q('#u_ext').value.trim(), email: q('#u_email').value.trim()});
   const allg = ()=>d.body.querySelector('input[name=u_scope]:checked').value === '1';
   if(isNew) wirePw(d.body);
   d.setButtons([{label:'取消'}, {label: isNew ? '创建' : '保存', cls:'primary', onClick: async (dd, btn)=>{
     q('#u_err').textContent = ''; btn.disabled = true;
     try{
-      if(isNew) await M.api('/api/admin/users', {username:q('#u_name').value.trim(), role:q('#u_role').value, password:q('#u_pw').value, note:q('#u_note').value, all_groups:allg()});
-      else await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/update`, {role:q('#u_role').value, enabled:q('#u_enabled').checked, note:q('#u_note').value, all_groups:allg()});
+      if(isNew) await M.api('/api/admin/users', Object.assign({username:q('#u_name').value.trim(), role:q('#u_role').value, password:q('#u_pw').value, note:q('#u_note').value, all_groups:allg()}, authBody()));
+      else await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/update`, Object.assign({role:q('#u_role').value, enabled:q('#u_enabled').checked, note:q('#u_note').value, all_groups:allg()}, authBody()));
       M.toast(isNew ? '已创建账号' : '已保存'); d.close(); loadUsers();
     }catch(e){ if(!authFail(e)) q('#u_err').textContent = e.message; }
     finally{ btn.disabled = false; }
@@ -1106,6 +1126,7 @@ const ACTIONS = {
   server_create:'添加服务器', server_create_failed:'添加服务器失败', server_update:'修改服务器', server_delete:'删除服务器',
   server_test:'测试连接', server_deploy_key:'部署监控公钥', server_trust_hostkey:'信任主机指纹', server_reorder:'调整服务器顺序',
   user_create:'新增账号', user_update:'修改账号', user_reset_password:'重置密码', user_delete:'删除账号',
+  sso_bind:'绑定第三方账号', sso_unbind:'解绑第三方账号', sso_autolink:'按邮箱自动绑定', sso_login_fail:'第三方登录失败', auth_config_update:'修改登录方式', auth_test:'测试登录方式',
   settings_update:'修改系统设置',
   term_open:'打开终端', term_close:'关闭终端', term_cmd:'终端命令', term_denied:'终端命令被拒绝', term_confirm:'确认高危命令',
   term_cancel:'取消高危命令', term_auth_failed:'终端验证失败', term_ip_denied:'终端来源 IP 被拒绝',
@@ -1263,6 +1284,45 @@ function mfaAction(act, box, cred){
   d.body.querySelector(act === 'pk-add' ? '#pk_name' : '#m_pw').focus();
 }
 
+/* v2.17 第三方账号绑定：绑定前要再次确认身份（有二次验证用验证码 / 通行密钥，否则输入密码） */
+const AUTH_SRC = {local:'本地密码', ldap:'域账号（AD / LDAP）', radius:'RADIUS'};
+const SSO_NAME = {google:'Google', microsoft:'Microsoft（个人）', m365:'Microsoft 365（工作或学校）', apple:'Apple', wechat:'微信', alipay:'支付宝', saml:'企业单点登录'};
+async function renderSsoBind(host){
+  let r;
+  try{ r = await M.api('/api/me/identities'); }catch(ex){ if(!authFail(ex)) host.innerHTML = `<div class="empty">${esc(ex.message)}</div>`; return; }
+  const bound = {}; r.bound.forEach(b=>{ bound[b.provider] = b; });
+  const ids = r.available.map(a=>a.id).concat(Object.keys(bound).filter(k=>!r.available.some(a=>a.id === k)));
+  if(!ids.length){ host.innerHTML = '<div class="empty">管理员还没有开启第三方账号登录</div>'; return; }
+  const label = id => { const a = r.available.find(x=>x.id === id); return a && a.custom ? a.label : (SSO_NAME[id] || id); };
+  host.innerHTML = `<table class="tbl stack"><thead><tr><th>登录方式</th><th>绑定的账号</th><th>最近使用</th><th></th></tr></thead><tbody>
+    ${ids.map(id=>{ const b = bound[id], on = r.available.some(a=>a.id === id);
+      return `<tr><td data-l="登录方式"><b>${esc(label(id))}</b></td>
+        <td data-l="绑定的账号">${b ? `<span data-i18n-skip>${esc(b.email || b.name || '已绑定')}</span>` : '<span class="muted">未绑定</span>'}</td>
+        <td data-l="最近使用">${b && b.last_used ? esc(M.fmtAgo(M.nowSec() - b.last_used)) : '—'}</td>
+        <td class="actions">${b ? `<button class="btn sm" data-unbind="${esc(id)}">解绑</button>` : on ? `<button class="btn sm primary" data-bind="${esc(id)}">绑定</button>` : '<span class="muted">已停用</span>'}</td></tr>`; }).join('')}
+    </tbody></table>
+    <p class="muted" style="font-size:12px;margin:10px 14px">${M.ME.mfa ? '绑定后可以在登录页点对应按钮登录，登录后仍按平台规则进行二次验证。绑定时会跳转到对方网站确认。' : '绑定后可以在登录页点对应按钮登录，是否还需二次验证由管理员决定。绑定时会跳转到对方网站确认。'}</p>`;
+  host.querySelectorAll('[data-unbind]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('解绑', `解绑后不能再用${label(b.dataset.unbind)}账号登录本平台。确定？`, '解绑', true)) return;
+    try{ await M.api('/api/me/sso/unbind', {provider: b.dataset.unbind}); M.toast('已解绑'); renderSsoBind(host); }
+    catch(ex){ if(!authFail(ex)) M.toast(ex.message, 'err'); }
+  }));
+  host.querySelectorAll('[data-bind]').forEach(b=>b.addEventListener('click', ()=>{
+    const id = b.dataset.bind;
+    const d = M.dialog({title: '绑定' + label(id), html: `<p>确认是你本人操作后，将跳转到${esc(label(id))}登录并授权。</p>
+      ${M.ME.mfa ? M.stepUpHtml() : `<div class="field"><label for="sb_pw">请输入你的登录密码</label><input class="input" id="sb_pw" type="password" autocomplete="current-password"></div>`}
+      <div class="form-err" id="sb_err"></div>`,
+      buttons: [{label: '取消'}, {label: '继续', cls: 'primary', onClick: (dd, btn)=>go(dd, btn)}]});
+    if(M.ME.mfa) M.wireStepUp(d.body, ()=>go(d, d.body.closest('.modal').querySelector('.modal-foot .primary')));
+    async function go(dd, btn){
+      const body = {mode: 'bind'}, err = dd.body.querySelector('#sb_err'), pw = dd.body.querySelector('#sb_pw');
+      if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; } else M.stepUpBody(dd.body, body);
+      if(btn) btn.disabled = true; err.textContent = '';
+      try{ await M.ssoStart(id, body); }
+      catch(ex){ if(ex instanceof M.AuthError){ dd.close(true); M.handleError(ex); return; } err.textContent = ex.message; if(btn) btn.disabled = false; }
+    }
+  }));
+}
 M.views.account = {
   enter(el){
     el.innerHTML = `<div class="section" style="max-width:520px">
@@ -1282,8 +1342,17 @@ M.views.account = {
       <div class="panel panel-pad" id="mfaPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
       <div class="section-head"><h2>登录设备</h2></div>
       <div class="panel table-wrap" id="sesPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
-      <div class="section-head"><h2>修改密码</h2></div>
-      <form class="panel panel-pad" id="pwForm" novalidate>
+      <div class="section-head"><h2>第三方账号</h2></div>
+      <div class="panel" id="ssoPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
+      <div class="section-head"><h2>AI 助手昵称</h2></div>
+      <div class="panel panel-pad" style="margin-bottom:18px">
+        <div class="ai-nick-row"><input class="input" id="a_ainame" maxlength="20" placeholder="${esc(M.ME.ai_name_default || 'AI 助手')}" value="${esc(M.ME.ai_name_own)}" data-i18n-skip>
+          <button class="btn" type="button" id="a_ainame_save">保存</button></div>
+        <p class="muted" style="font-size:12px;margin-top:8px">给你的 AI 助手起个名字，对话里它会用这个名字自称；留空使用平台默认名称。只影响你自己。</p></div>
+      ${M.ME.auth_source !== 'local' ? `<div class="section-head"><h2>密码</h2></div>
+      <div class="panel panel-pad"><p style="margin:0">${M.ME.auth_source === 'ldap' ? '你的账号使用域账号（AD / LDAP）登录，密码请在电脑上（Ctrl+Alt+Del → 更改密码）或公司的密码自助平台修改。' : '你的账号使用 RADIUS 登录，密码请在 RADIUS 认证系统中修改。'}</p></div>` : ''}
+      <div class="section-head" ${M.ME.auth_source !== 'local' ? 'hidden' : ''}><h2>修改密码</h2></div>
+      <form class="panel panel-pad" id="pwForm" novalidate ${M.ME.auth_source !== 'local' ? 'hidden' : ''}>
         <div class="field"><label for="a_old">当前密码</label><input class="input" id="a_old" type="password" autocomplete="current-password"></div>
         <div class="field"><label for="a_new">新密码</label><input class="input" id="a_new" type="password" autocomplete="new-password"><span class="hint">${PW_HINT}</span></div>
         <div class="field"><label for="a_new2">确认新密码</label><input class="input" id="a_new2" type="password" autocomplete="new-password"></div>
@@ -1293,6 +1362,14 @@ M.views.account = {
       </form></div>`;
     renderMfa(el.querySelector('#mfaPanel'));
     renderSessions(el.querySelector('#sesPanel'));
+    renderSsoBind(el.querySelector('#ssoPanel'));
+    el.querySelector('#a_ainame_save').addEventListener('click', async e=>{
+      const v = el.querySelector('#a_ainame').value.trim(), b = e.currentTarget; b.disabled = true;
+      try{ await M.api('/api/me/ai-name', {name: v}); M.ME.ai_name_own = v; M.ME.ai_name = v || M.ME.ai_name_default || '';
+        M.toast(v ? `AI 助手现在叫“${v}”` : '已恢复默认名称'); }
+      catch(ex){ if(!authFail(ex)) M.toast(ex.message, 'err'); }
+      finally{ b.disabled = false; }
+    });
     el.querySelectorAll('input[name=uiTheme]').forEach(r=>r.addEventListener('change', async ()=>{ await M.setMyTheme(r.value); M.toast('界面风格已更新'); }));
     el.querySelector('#pwForm').addEventListener('submit', async e=>{
       e.preventDefault();

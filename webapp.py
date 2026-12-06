@@ -42,6 +42,10 @@ import groups as grp
 import history
 import snmp_probe
 import mfa
+import sso
+import saml
+import ldapauth
+import radius
 import reports
 import sites as sitesmod
 import webauthn
@@ -174,9 +178,11 @@ def read_token(token):
 MFA_TTL = 300
 
 
-def make_mfa_token(username, ver):
-    """Short-lived token between the password step and the code step (never accepted as a session)."""
-    payload = "%s|%d|%s" % (username, int(time.time()) + MFA_TTL, ver)
+def make_mfa_token(username, ver, via=""):
+    """Short-lived token between the first step (password, directory, external account) and the code step
+    (never accepted as a session). v2.17: `via` records the first step for the session list."""
+    via = re.sub(r"[|]", "", str(via or ""))[:40]
+    payload = "%s|%d|%s" % (username, int(time.time()) + MFA_TTL, ver) + ("|" + via if via else "")
     sig = hmac.new((SECRET + "|mfa").encode(), payload.encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode((payload + "|" + sig).encode()).decode()
 
@@ -184,14 +190,71 @@ def make_mfa_token(username, ver):
 def read_mfa_token(token):
     try:
         raw = base64.urlsafe_b64decode(str(token).encode()).decode()
-        username, expiry, ver, sig = raw.rsplit("|", 3)
-        payload = "%s|%s|%s" % (username, expiry, ver)
+        parts = raw.split("|")
+        if len(parts) not in (4, 5):
+            return None
+        username, expiry, ver, sig = parts[0], parts[1], parts[2], parts[-1]
+        payload = "|".join(parts[:-1])
         expected = hmac.new((SECRET + "|mfa").encode(), payload.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected) or int(expiry) < time.time():
             return None
     except Exception:
         return None
     return username, ver
+
+
+LAST_SITE = [""]
+AUTH_LABEL = {"local": "本地密码", "ldap": "域账号（AD / LDAP）", "radius": "RADIUS"}
+RE_EMAIL = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$")
+
+
+def user_auth_fields(data, row=None):
+    """v2.17: e-mail, sign-in source and directory name of an account (admin forms)."""
+    out = {}
+    if "email" in data or row is None:
+        e = str(data.get("email", "") or "").strip()
+        if e and not RE_EMAIL.match(e):
+            raise HttpError(400, "邮箱格式不正确")
+        out["email"] = e
+    if "auth_source" in data or row is None:
+        a = str(data.get("auth_source") or "local")
+        if a not in AUTH_LABEL:
+            raise HttpError(400, "登录方式无效")
+        out["auth_source"] = a
+    if "ext_name" in data or row is None:
+        x = str(data.get("ext_name", "") or "").strip()
+        if len(x) > 200 or re.search(r"[\x00-\x1f]", x):
+            raise HttpError(400, "目录登录名无效")
+        out["ext_name"] = x
+    return out
+
+
+def mfa_token_via(token):
+    try:
+        parts = base64.urlsafe_b64decode(str(token).encode()).decode().split("|")
+        return parts[3] if len(parts) == 5 else ""
+    except Exception:
+        return ""
+
+
+def password_ok(row, password):
+    """Re-check the user's own password for sensitive actions, against the account's sign-in source (v2.17)."""
+    src = row["auth_source"] if "auth_source" in row.keys() else "local"
+    if src == "local":
+        return mdb.check_password(password, row["pw_hash"])
+    conn = mdb.connect()
+    try:
+        lcfg, rcfg = ldapauth.load(conn), radius.load(conn)
+    finally:
+        conn.close()
+    try:
+        if src == "ldap":
+            return lcfg["enabled"] and bool(ldapauth.authenticate(lcfg, row["ext_name"] or row["username"], password))
+        if src == "radius":
+            return rcfg["enabled"] and radius.authenticate(rcfg, row["ext_name"] or row["username"], password)[0] == "accept"
+    except (ldapauth.LDAPError, radius.RadiusError):
+        return False
+    return False
 
 
 def cookie_header(token, max_age):
@@ -542,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, raw, STATIC_TYPES[ext], headers={"ETag": etag}, cache="no-cache", gz=gz)
 
     def route_get(self):
+        if self.headers.get("Host"):
+            LAST_SITE[0] = self.site_name() or LAST_SITE[0]   # v2.17: callback URLs shown to the AI assistant
         url = urlsplit(self.path)
         path = unquote(url.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
@@ -560,9 +625,21 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 b = branding.public(conn)
+                b["sso"] = sso.public(sso.load(conn))         # v2.17: external sign-in buttons
             finally:
                 conn.close()
             return self.send(200, b)
+        m = re.match(r"^/api/sso/callback/([a-z0-9]+)$", path)
+        if m:                                                # v2.17: provider redirects back here (GET)
+            return self.sso_callback(m.group(1), q)
+        if path == "/api/saml/metadata":
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+            finally:
+                conn.close()
+            return self.send(200, saml.metadata(cfg["providers"]["saml"], self.sso_base(cfg)),
+                             "application/samlmetadata+xml; charset=utf-8")
         if path == "/mcp":                                   # v2.16: Streamable HTTP without a server-sent stream
             return self.send(405, {"error": "use POST"}, headers={"Allow": "POST"})
         if path == "/api/agent/v1/tools":
@@ -579,7 +656,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     brand = branding.private(conn)
                     term = terminal.mode_for(terminal.load_settings(conn), u["role"])
-                    ai_on = ai.available_for(ai.load_settings(conn), u["role"])
+                    ai_cfg = ai.load_settings(conn)
+                    ai_on = ai.available_for(ai_cfg, u["role"])
+                    me = conn.execute("SELECT auth_source, ai_name FROM users WHERE username=?", (u["username"],)).fetchone()
                     st = licensing.status(conn)
                     lic = {"edition": st["edition"], "label": st["edition_label"]}
                     if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or 0 <= st.get("days_left", 99) <= 30):
@@ -592,12 +671,25 @@ class Handler(BaseHTTPRequestHandler):
                                    "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
                                             "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
                                             "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "theme": u.get("ui_theme") or "",
-                                            "scope": sc} if u else None})
+                                            "scope": sc, "auth_source": me["auth_source"] if me else "local",
+                                            "ai_name": (me["ai_name"] if me else "") or ai_cfg.get("name", ""),
+                                            "ai_name_own": me["ai_name"] if me else "",
+                                            "ai_name_default": ai_cfg.get("name", "")} if u else None})
         if path == "/api/logout":
             return self.logout()
 
         u = self.require()
         sc = self.scope(u)
+        if path == "/api/me/identities":                    # v2.17
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+                src = conn.execute("SELECT auth_source FROM users WHERE username=?", (u["username"],)).fetchone()[0]
+                bound = sso.identities(conn, u["username"])
+            finally:
+                conn.close()
+            return self.send(200, {"available": sso.public(cfg), "bound": [{k: b[k] for k in ("provider", "email", "name",
+                                   "created_at", "last_used")} for b in bound], "auth_source": src})
         if path == "/api/latest":
             return self.send(200, get_latest(None if sc.everything else sc))
         if path == "/api/groups":
@@ -709,7 +801,8 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 rows = [dict(r) for r in conn.execute(
-                    "SELECT username, role, enabled, note, created_at, last_login, totp_enabled AS totp, "
+                    "SELECT username, role, enabled, note, created_at, last_login, totp_enabled AS totp, email, auth_source, ext_name, "
+                    "(SELECT group_concat(provider) FROM user_identities i WHERE i.username=users.username) AS identities, "
                     "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
                     "FROM users ORDER BY username")]
             finally:
@@ -829,6 +922,8 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
                 d["policy"] = {k: dict(zip(("value", "source"), secsched.effective(pol, srv, gby, k))) for k in secsched.POLICY_KINDS}
             return self.send(200, d)
+        if path == "/api/admin/auth":                        # v2.17: sign-in methods
+            return self.send(200, self.auth_overview())
         if path == "/api/admin/branding":
             conn = mdb.connect()
             try:
@@ -870,6 +965,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.agent_call()
         if path == "/api/login":
             return self.login()
+        m = re.match(r"^/api/sso/callback/([a-z0-9]+)$", path)
+        if m:                                                # v2.17: Apple posts the result (form_post)
+            return self.sso_callback(m.group(1), self.form_body())
+        if path == "/api/saml/acs":
+            return self.sso_callback("saml", self.form_body())
+        if path == "/api/sso/start":
+            return self.sso_start()
+        if path == "/api/login/sso":
+            return self.login_sso()
+        if path == "/api/login/radius":
+            return self.login_radius()
         if path == "/api/login/mfa":
             return self.login_mfa("code")
         m = re.match(r"^/api/login/mfa/(setup|enable|passkey-begin|passkey-finish|passkey-register-begin|"
@@ -905,6 +1011,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.logout()
         if path == "/api/me/password":
             return self.change_own_password()
+        if path == "/api/me/sso/unbind":
+            u = self.require()
+            prov = str(self.body().get("provider", ""))
+            conn = mdb.connect()
+            try:
+                n = sso.unbind(conn, u["username"], prov)
+            finally:
+                conn.close()
+            if not n:
+                raise HttpError(404, "没有绑定这个账号")
+            self.audit(u, "sso_unbind", u["username"], prov)
+            return self.send(200, {"ok": True})
+        if path == "/api/me/ai-name":                       # v2.17: each user may give the assistant a nickname
+            u = self.require()
+            name = str(self.body().get("name", "")).strip()
+            if len(name) > 20 or re.search(r"[<>\n\r]", name):
+                raise HttpError(400, "昵称最多 20 个字")
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE users SET ai_name=? WHERE username=?", (name, u["username"]))
+                conn.commit()
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True, "name": name})
         if path == "/api/terminal/ticket":
             return self.terminal_ticket()
         if path == "/api/me/theme":                         # per-user interface style ("" = platform default)
@@ -938,7 +1068,8 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
-        data = self.body(BRANDING_MAX_BODY if path == "/api/admin/branding" and u["role"] == "admin" else MAX_BODY)
+        data = self.body(BRANDING_MAX_BODY if path in ("/api/admin/branding", "/api/admin/auth") and u["role"] == "admin"
+                         else MAX_BODY)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
         if path == "/api/admin/license":
@@ -967,6 +1098,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.admin_post(u, path, data)
 
     def admin_post(self, u, path, data):
+        if path == "/api/admin/auth":
+            return self.auth_save(u, data)
+        if path == "/api/admin/auth/test":
+            return self.auth_test(u, data)
         """Administrator POST routes. Also used by InternalCall for AI-proposed changes approved by an admin."""
         if path.startswith("/api/admin/uploads"):
             return self.upload_post(u, path, data)
@@ -1144,7 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.server_action(u, m.group(1), m.group(2), data)
         if path == "/api/admin/users":
             return self.create_user(u, data)
-        m = re.match(r"^/api/admin/users/([A-Za-z0-9_.-]+)/(update|reset-password|reset-mfa|revoke-sessions|delete)$", path)
+        m = re.match(r"^/api/admin/users/([A-Za-z0-9_.-]+)/(update|reset-password|reset-mfa|revoke-sessions|delete|sso-unbind)$", path)
         if m:
             return self.user_action(u, m.group(1), m.group(2), data)
         raise HttpError(404, "not found")
@@ -1397,7 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
         wait = THROTTLE.blocked(*keys)
         if wait:
             raise HttpError(429, "密码错误次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
-        if not row or not mdb.check_password(str(data.get("password", "")), row["pw_hash"]):
+        if not row or not password_ok(row, str(data.get("password", ""))):
             THROTTLE.fail(*keys)
             self.audit(u, "term_auth_failed", server["id"])
             raise HttpError(403, "控制台密码不正确")
@@ -1490,27 +1625,345 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row and username:                    # v2.17: directory accounts may type their directory name
+                row = conn.execute("SELECT * FROM users WHERE auth_source<>'local' AND ext_name<>'' AND "
+                                   "lower(ext_name)=lower(?)", (username,)).fetchone()
+            lcfg, rcfg = ldapauth.load(conn), radius.load(conn)
+        finally:
+            conn.close()
+
+        def fail(msg="用户名或密码错误", detail=""):
+            THROTTLE.fail(*keys)
+            mdb.audit(username, ip, "login_fail", "", detail)
+            raise HttpError(401, msg)
+
+        src = row["auth_source"] if row else ("ldap" if lcfg["enabled"] and lcfg["auto_create"] else "local")
+        if src == "local":
             ok = bool(row) and row["enabled"] and mdb.check_password(password, row["pw_hash"])
             if not row:
                 mdb.check_password(password, mdb.hash_password("x" * 12))   # equalise timing
-            if ok:
-                policy = mfa.load_policy(conn)["mfa"]
-                fx = mfa.factors(conn, row)
+            if not ok:
+                fail()
+            return self.after_primary(row, "密码", False, keys)
+        if src == "ldap":
+            if not lcfg["enabled"]:
+                fail("域账号登录未启用，请联系管理员", "目录登录未启用")
+            try:
+                info = ldapauth.authenticate(lcfg, (row["ext_name"] or row["username"]) if row else username, password)
+            except ldapauth.LDAPError as e:
+                fail(str(e) if "密码错误" not in str(e) else "用户名或密码错误", "域账号：%s" % e)
+            row = self.directory_user(row, info, lcfg, fail)
+            if not row["enabled"]:
+                fail()
+            return self.after_primary(row, "域账号", lcfg["mfa"] == "skip", keys)
+        if src == "radius":
+            if not rcfg["enabled"]:
+                fail("RADIUS 登录未启用，请联系管理员", "RADIUS 未启用")
+            if not row["enabled"]:
+                fail()
+            try:
+                res, msg, st = radius.authenticate(rcfg, row["ext_name"] or row["username"], password)
+            except radius.RadiusError as e:
+                fail(str(e), "RADIUS：%s" % e)
+            if res == "challenge":
+                tk = sso.new_ticket({"radius": True, "username": row["username"], "state": st.hex()})
+                return self.send(200, {"ok": True, "radius": "challenge", "message": msg, "radius_token": tk})
+            if res != "accept":
+                fail(msg or "用户名或密码错误", "RADIUS 拒绝")
+            return self.after_primary(row, "RADIUS", rcfg["mfa"] == "skip", keys)
+        fail()
+
+    def after_primary(self, row, how, skip_code, keys):
+        """First factor done (password, directory, RADIUS or an external account): ask for the platform's second
+        factor when required, otherwise start the session. skip_code: the administrator trusts the first factor
+        (e.g. RADIUS with a one-time code) - accounts that must enrol still have to enrol."""
+        conn = mdb.connect()
+        try:
+            policy = mfa.load_policy(conn)["mfa"]
+            fx = mfa.factors(conn, row)
         finally:
             conn.close()
-        if not ok:
-            THROTTLE.fail(*keys)
-            mdb.audit(username, ip, "login_fail")
-            raise HttpError(401, "用户名或密码错误")
-        if fx["enrolled"] and mfa.allowed(policy):
-            return self.send(200, {"ok": True, "mfa": "verify", "mfa_token": make_mfa_token(username, row["session_ver"]),
+        username = row["username"]
+        if fx["enrolled"] and mfa.allowed(policy) and not skip_code:
+            return self.send(200, {"ok": True, "mfa": "verify", "mfa_token": make_mfa_token(username, row["session_ver"], how),
                                    "methods": {"totp": fx["totp"], "passkey": fx["passkeys"] > 0}})
-        if mfa.required_for(policy, row["role"]):
-            return self.send(200, {"ok": True, "mfa": "setup", "mfa_token": make_mfa_token(username, row["session_ver"])})
+        if mfa.required_for(policy, row["role"]) and not fx["enrolled"]:
+            return self.send(200, {"ok": True, "mfa": "setup", "mfa_token": make_mfa_token(username, row["session_ver"], how)})
         THROTTLE.reset("user:" + username.lower())
-        mdb.audit(username, ip, "login")
-        self.send(200, {"ok": True, "user": {"username": row["username"], "role": row["role"]}},
-                  headers={"Set-Cookie": cookie_header(self.issue(row["username"], row["session_ver"], "密码"), SESSION_TTL)})
+        conn = mdb.connect()
+        try:
+            conn.execute("UPDATE users SET last_login=? WHERE username=?", (int(time.time()), username))
+            conn.commit()
+        finally:
+            conn.close()
+        mdb.audit(username, self.client_ip(), "login", "", "" if how == "密码" else how)
+        return self.session_reply(username, row["role"], how=how)
+
+    def directory_user(self, row, info, lcfg, fail):
+        """v2.17: after a successful directory sign-in - create the account (auto create) and keep the role in step
+        with the group mapping."""
+        mapped = bool(lcfg["admin_group"] or lcfg["viewer_group"])
+        if mapped and not info["role"] and (not row or lcfg["sync_role"]):
+            fail("你的域账号不在允许登录本平台的组中", "域账号不在映射组中")
+        conn = mdb.connect()
+        try:
+            if not row:
+                if not lcfg["auto_create"]:
+                    fail()
+                name = ldapauth.username_for(info)
+                base, n = name, 1
+                while conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (name,)).fetchone():
+                    n += 1
+                    name = (base[:29] + str(n))
+                conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups,"
+                             "email,auth_source,ext_name) VALUES(?,?,?,1,1,?,?,1,?,?,?)",
+                             (name, mdb.hash_password(secrets.token_urlsafe(24)), info["role"] or "viewer",
+                              "域账号自动开通：%s" % (info["name"] or info["login"]), int(time.time()),
+                              (info["email"] or "")[:200], "ldap", info["login"][:200]))
+                conn.commit()
+                mdb.audit(name, self.client_ip(), "user_create", name, "域账号首次登录自动开通（%s）" % (info["role"] or "viewer"))
+            else:
+                name = row["username"]
+                if mapped and lcfg["sync_role"] and info["role"] and info["role"] != row["role"]:
+                    others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>?",
+                                          (name,)).fetchone()[0]
+                    if not (row["role"] == "admin" and others == 0):
+                        conn.execute("UPDATE users SET role=? WHERE username=?", (info["role"], name))
+                        if info["role"] == "admin":
+                            conn.execute("DELETE FROM group_members WHERE username=?", (name,))
+                        mdb.audit(name, self.client_ip(), "user_update", name, "按域组同步角色：%s" % info["role"])
+                if info["email"] and not row["email"]:
+                    conn.execute("UPDATE users SET email=? WHERE username=?", (info["email"][:200], name))
+                conn.commit()
+            return conn.execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
+        finally:
+            conn.close()
+
+    def login_radius(self):
+        """Answer to a RADIUS Access-Challenge (one-time code)."""
+        data = self.body()
+        t = sso.take_ticket(data.get("radius_token"))
+        if not t or not t.get("radius"):
+            raise HttpError(401, "登录已超时，请重新输入用户名和密码")
+        username = t["username"]
+        keys = self.throttle_keys(username)
+        if THROTTLE.blocked(*keys):
+            raise HttpError(429, "失败次数过多，请稍后再试")
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            rcfg = radius.load(conn)
+        finally:
+            conn.close()
+        if not row or not row["enabled"]:
+            raise HttpError(401, "账号已停用")
+        try:
+            res, msg, st = radius.authenticate(rcfg, row["ext_name"] or username, str(data.get("code", "")).strip(),
+                                               bytes.fromhex(t["state"]))
+        except radius.RadiusError as e:
+            raise HttpError(502, str(e))
+        if res == "challenge":
+            tk = sso.new_ticket({"radius": True, "username": username, "state": st.hex()})
+            return self.send(200, {"ok": True, "radius": "challenge", "message": msg, "radius_token": tk})
+        if res != "accept":
+            THROTTLE.fail(*keys)
+            mdb.audit(username, self.client_ip(), "login_fail", "", "RADIUS 验证码错误")
+            raise HttpError(401, msg or "验证码不正确")
+        return self.after_primary(row, "RADIUS", rcfg["mfa"] == "skip", keys)
+
+    # ---- v2.17 external accounts (OAuth / OpenID Connect / SAML)
+    def form_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 256 * 1024:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        return {k: v[0] for k, v in parse_qs(raw).items()}
+
+    def sso_base(self, cfg):
+        site = self.site_name() or LAST_SITE[0]
+        return cfg["base_url"] or ("https://" + (site or "localhost"))
+
+    def sso_start(self):
+        data = self.body()
+        p, mode = str(data.get("provider", "")), "bind" if data.get("mode") == "bind" else "login"
+        conn = mdb.connect()
+        try:
+            cfg = sso.load(conn)
+            if p not in sso.active(cfg):
+                raise HttpError(400, "这种登录方式未启用")
+            if mode == "bind":
+                u = self.require()
+                keys = self.throttle_keys(u["username"])
+                if THROTTLE.blocked(*keys):
+                    raise HttpError(429, "失败次数过多，请稍后再试")
+                row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+                if mfa.factors(conn, row)["enrolled"] and mfa.allowed(u["mfa_policy"]):
+                    self.step_up(conn, u, row, data, keys)
+                    conn.commit()
+                elif not password_ok(row, str(data.get("password", ""))):
+                    THROTTLE.fail(*keys)
+                    raise HttpError(403, "控制台密码不正确")
+                st, state = sso.new_state(p, "bind", u["username"], row["session_ver"])
+            else:
+                st, state = sso.new_state(p, "login")
+        finally:
+            conn.close()
+        base = self.sso_base(cfg)
+        if p == "saml":
+            state["request_id"] = saml.new_request_id()
+            url = saml.authn_request_url(cfg["providers"]["saml"], base, st, state["request_id"])
+        else:
+            url = sso.authorize_url(cfg, p, base + "/api/sso/callback/" + p, st, state)
+        return self.send(200, {"url": url})
+
+    def sso_callback(self, p, params):
+        """The provider sends the browser back here; whatever happens, the browser goes on to the console with a
+        one-time ticket that the page exchanges at /api/login/sso (the session cookie is set by that same-site
+        request, so SameSite=Strict keeps working)."""
+        ip = self.client_ip()
+        try:
+            if p not in sso.PROVIDERS:
+                raise sso.SSOError("不支持的登录方式")
+            state = sso.take_state(params.get("RelayState") if p == "saml" else params.get("state"), p)
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+            finally:
+                conn.close()
+            if p not in sso.active(cfg):
+                raise sso.SSOError("这种登录方式已停用")
+            base = self.sso_base(cfg)
+            if p == "saml":
+                ident = saml.process_response(cfg["providers"]["saml"], base, params.get("SAMLResponse", ""),
+                                              state.get("request_id"))
+            else:
+                ident = sso.identity(cfg, p, params, base + "/api/sso/callback/" + p, state)
+            ticket = self.sso_complete(cfg, p, state, ident)
+        except sso.SSOError as e:
+            mdb.audit("", ip, "sso_login_fail", p[:20], str(e)[:300])
+            ticket = sso.new_ticket({"error": str(e)})
+        except Exception as e:
+            mdb.audit("", ip, "sso_login_fail", p[:20], "内部错误：%s" % type(e).__name__)
+            ticket = sso.new_ticket({"error": "登录处理出错（%s），请稍后再试" % type(e).__name__})
+        self.send_response(303)
+        self.send_header("Location", "/#sso=" + ticket)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def sso_complete(self, cfg, p, state, ident):
+        label = sso.label(cfg, p)
+        who = ident.get("email") or ident.get("name") or ""
+        conn = mdb.connect()
+        try:
+            if state["mode"] == "bind":
+                row = conn.execute("SELECT * FROM users WHERE username=?", (state["username"],)).fetchone()
+                if not row or not row["enabled"] or str(row["session_ver"]) != state["ver"]:
+                    raise sso.SSOError("账号状态已变化，请重新登录后再绑定")
+                sso.bind(conn, row["username"], p, ident)
+                mdb.audit(row["username"], self.client_ip(), "sso_bind", row["username"], "%s %s" % (label, who))
+                return sso.new_ticket({"mode": "bind", "message": "已绑定%s账号 %s" % (label, who)})
+            username, _ = sso.find_user(conn, p, ident["subjects"])
+            if not username and sso.auto_link_ok(cfg, p, ident):
+                cand = sso.auto_link_user(conn, ident)
+                if cand and not conn.execute("SELECT 1 FROM user_identities WHERE username=? AND provider=?",
+                                             (cand, p)).fetchone():
+                    sso.bind(conn, cand, p, ident)
+                    mdb.audit(cand, self.client_ip(), "sso_autolink", cand, "%s %s（邮箱一致自动绑定）" % (label, who))
+                    username = cand
+            if not username:
+                raise sso.SSOError("这个%s账号（%s）还没有绑定平台账号。请先用用户名和密码登录，在“个人设置 → 第三方账号”中绑定"
+                                   % (label, who or "未知"))
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row or not row["enabled"]:
+                raise sso.SSOError("账号已停用")
+            conn.execute("UPDATE user_identities SET last_used=? WHERE username=? AND provider=?",
+                         (int(time.time()), username, p))
+            conn.commit()
+        finally:
+            conn.close()
+        return sso.new_ticket({"mode": "login", "username": username, "how": label, "skip": cfg["mfa"] == "skip"})
+
+    def login_sso(self):
+        data = self.body()
+        t = sso.take_ticket(data.get("ticket"))
+        if not t or t.get("radius"):
+            raise HttpError(401, "登录结果已过期，请重新登录")
+        if t.get("error"):
+            raise HttpError(401, t["error"])
+        if t["mode"] == "bind":
+            return self.send(200, {"ok": True, "bind": True, "message": t["message"]})
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (t["username"],)).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["enabled"]:
+            raise HttpError(401, "账号已停用")
+        return self.after_primary(row, t["how"], t["skip"], self.throttle_keys(row["username"]))
+
+    # ---- v2.17 administrator: sign-in methods
+    def auth_overview(self):
+        conn = mdb.connect()
+        try:
+            cfg, lcfg, rcfg = sso.load(conn), ldapauth.load(conn), radius.load(conn)
+            counts = {r[0]: r[1] for r in conn.execute("SELECT provider, COUNT(*) FROM user_identities GROUP BY provider")}
+            sources = {r[0]: r[1] for r in conn.execute("SELECT auth_source, COUNT(*) FROM users GROUP BY auth_source")}
+            policy = mfa.load_policy(conn)["mfa"]
+        finally:
+            conn.close()
+        return {"sso": sso.admin_view(cfg, self.sso_base(cfg)), "ldap": ldapauth.view(lcfg), "radius": radius.view(rcfg),
+                "bound": counts, "sources": sources, "mfa_policy": policy, "site": self.site_name()}
+
+    def auth_save(self, u, data):
+        conn = mdb.connect()
+        changed = []
+        try:
+            if isinstance(data.get("sso"), dict):
+                sso.save(conn, data["sso"])
+                changed.append("第三方 / SAML")
+            if isinstance(data.get("ldap"), dict):
+                ldapauth.save(conn, data["ldap"])
+                changed.append("AD / LDAP")
+            if isinstance(data.get("radius"), dict):
+                radius.save(conn, data["radius"])
+                changed.append("RADIUS")
+        except (sso.SSOError, ldapauth.LDAPError, radius.RadiusError) as e:
+            raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        self.audit(u, "auth_config_update", "", "、".join(changed))
+        return self.send(200, dict(self.auth_overview(), ok=True))
+
+    def auth_test(self, u, data):
+        kind = data.get("kind")
+        conn = mdb.connect()
+        try:
+            cfg, lcfg, rcfg = sso.load(conn), ldapauth.load(conn), radius.load(conn)
+        finally:
+            conn.close()
+        try:
+            if kind == "ldap":
+                info = ldapauth.authenticate(lcfg, str(data.get("username", "")), data.get("password") or None)
+                role = {"admin": "管理员", "viewer": "只读用户"}.get(info["role"], "不在映射组中")
+                msg = "找到 %s（%s），邮箱 %s，角色：%s" % (info["name"] or info["login"], info["dn"], info["email"] or "无", role)
+                if data.get("password"):
+                    msg = "密码正确。" + msg
+            elif kind == "radius":
+                res, m, _ = radius.authenticate(rcfg, str(data.get("username", "")), str(data.get("password", "")))
+                msg = {"accept": "认证通过", "reject": "被拒绝", "challenge": "服务器要求输入验证码"}[res] + (
+                    "：%s" % m if m else "")
+            elif kind == "provider":
+                msg = sso.reach(cfg, str(data.get("provider", "")))
+            else:
+                raise HttpError(400, "未知测试")
+        except (ldapauth.LDAPError, radius.RadiusError, sso.SSOError) as e:
+            self.audit(u, "auth_test", str(kind), str(e)[:200])
+            return self.send(200, {"ok": False, "message": str(e)})
+        self.audit(u, "auth_test", str(kind), msg[:200])
+        return self.send(200, {"ok": True, "message": msg})
 
     def issue(self, username, ver, how=""):
         """Create a server-side session and return its token; note sign-ins from a new device."""
@@ -1713,8 +2166,9 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         THROTTLE.reset("user:" + username.lower())
         mdb.audit(username, ip, "login", "", how)
+        via = mfa_token_via(data.get("mfa_token", "")) or "密码"
         return self.session_reply(username, row["role"], {"recovery_left": left},
-                                  how="密码 + " + ("通行密钥" if how.startswith("通行密钥") else "恢复码" if left is not None else "验证码"))
+                                  how=via + " + " + ("通行密钥" if how.startswith("通行密钥") else "恢复码" if left is not None else "验证码"))
 
     # ---- step-up: confirm a sensitive action with the second factor (code, recovery code or passkey)
     def step_up(self, conn, u, row, data, keys, audit_target=""):
@@ -1777,7 +2231,7 @@ class Handler(BaseHTTPRequestHandler):
             required = mfa.required_for(u["mfa_policy"], u["role"])
 
             def need_password():
-                if not mdb.check_password(str(data.get("password", "")), row["pw_hash"]):
+                if not password_ok(row, str(data.get("password", ""))):
                     THROTTLE.fail(*keys)
                     raise HttpError(400, "控制台密码不正确")
 
@@ -1888,6 +2342,9 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            if row["auth_source"] != "local":
+                raise HttpError(400, "你的账号使用%s登录，请在%s上修改密码" % (AUTH_LABEL[row["auth_source"]],
+                                                                       AUTH_LABEL[row["auth_source"]]))
             if not mdb.check_password(old, row["pw_hash"]):
                 raise HttpError(400, "当前密码不正确")
             problem = mdb.password_problem(new, u["username"])
@@ -2624,7 +3081,7 @@ class Handler(BaseHTTPRequestHandler):
             if mfa.factors(conn, row)["enrolled"] and mfa.allowed(u["mfa_policy"]):
                 self.step_up(conn, u, row, data, keys)
                 conn.commit()
-            elif not mdb.check_password(str(data.get("password", "")), row["pw_hash"]):
+            elif not password_ok(row, str(data.get("password", ""))):
                 THROTTLE.fail(*keys)
                 raise HttpError(403, "控制台密码不正确")
         finally:
@@ -2773,7 +3230,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 secrets = data.get("secret") if isinstance(data.get("secret"), dict) else {}
                 res = ai.decide(int(m.group(1)), u["username"], u["sid"], lang, approve, audit,
-                                {k: str(v) for k, v in secrets.items() if k in ("password", "community") and v})
+                                {k: str(v)[:8000] for k, v in secrets.items() if k in AI_SECRET_KEYS and v})
             except mdb.ValidationError as e:
                 raise HttpError(400, str(e))
             return self.send(200, res)
@@ -2804,20 +3261,26 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "用户名 3~32 位，只能用字母、数字、点、下划线和连字符")
         if role not in mdb.ROLES:
             raise HttpError(400, "角色无效")
-        problem = mdb.password_problem(password, username)
-        if problem:
-            raise HttpError(400, problem)
+        af = user_auth_fields(data)
+        if af["auth_source"] == "local":
+            problem = mdb.password_problem(password, username)
+            if problem:
+                raise HttpError(400, problem)
+        else:
+            password = secrets.token_urlsafe(24)        # never used: the directory / RADIUS checks the password
         conn = mdb.connect()
         try:
             if conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
                 raise HttpError(400, "用户名已存在")
-            conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups) VALUES(?,?,?,1,1,?,?,?)",
+            conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups,email,"
+                         "auth_source,ext_name) VALUES(?,?,?,1,1,?,?,?,?,?,?)",
                          (username, mdb.hash_password(password), role, note, int(time.time()),
-                          0 if data.get("all_groups") in (False, 0, "0") else 1))
+                          0 if data.get("all_groups") in (False, 0, "0") else 1, af["email"], af["auth_source"],
+                          af["ext_name"]))
             conn.commit()
         finally:
             conn.close()
-        self.audit(u, "user_create", username, {"role": role})
+        self.audit(u, "user_create", username, {"role": role, "auth": af["auth_source"]})
         self.send(200, {"ok": True})
 
     def user_action(self, u, username, action, data):
@@ -2840,14 +3303,28 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, "至少需要保留一个启用的管理员")
                 ver = row["session_ver"] + (1 if (not enabled and row["enabled"]) else 0)
                 allg = row["all_groups"] if "all_groups" not in data else (0 if data.get("all_groups") in (False, 0, "0") else 1)
-                conn.execute("UPDATE users SET role=?, enabled=?, note=?, session_ver=?, all_groups=? WHERE username=?",
-                             (role, enabled, note, ver, allg, username))
+                af = user_auth_fields(data, row)
+                if af.get("auth_source", row["auth_source"]) != row["auth_source"]:
+                    ver += 1                               # changing how the account signs in ends its sessions
+                conn.execute("UPDATE users SET role=?, enabled=?, note=?, session_ver=?, all_groups=?, email=?, auth_source=?, "
+                             "ext_name=? WHERE username=?",
+                             (role, enabled, note, ver, allg, af.get("email", row["email"]),
+                              af.get("auth_source", row["auth_source"]), af.get("ext_name", row["ext_name"]), username))
                 if role == "admin":
                     conn.execute("DELETE FROM group_members WHERE username=?", (username,))
                 conn.commit()
-                self.audit(u, "user_update", username, {"role": role, "enabled": enabled, "all_groups": allg})
+                self.audit(u, "user_update", username, dict({"role": role, "enabled": enabled, "all_groups": allg}, **af))
+                return self.send(200, {"ok": True})
+            if action == "sso-unbind":
+                prov = str(data.get("provider", ""))
+                if not sso.unbind(conn, username, prov):
+                    raise HttpError(404, "没有绑定这个账号")
+                self.audit(u, "sso_unbind", username, prov)
                 return self.send(200, {"ok": True})
             if action == "reset-password":
+                if row["auth_source"] != "local":
+                    raise HttpError(400, "这个账号使用%s登录，密码由%s管理" % (AUTH_LABEL[row["auth_source"]],
+                                                                    AUTH_LABEL[row["auth_source"]]))
                 password = str(data.get("password", ""))
                 problem = mdb.password_problem(password, username)
                 if problem:
@@ -2877,6 +3354,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, "至少需要保留一个启用的管理员")
                 conn.execute("DELETE FROM users WHERE username=?", (username,))
                 conn.execute("DELETE FROM group_members WHERE username=?", (username,))
+                conn.execute("DELETE FROM user_identities WHERE username=?", (username,))
                 conn.commit()
                 self.audit(u, "user_delete", username)
                 return self.send(200, {"ok": True})
@@ -2916,6 +3394,69 @@ class InternalCall(Handler):
         mdb.audit(user["username"] if user else "", "AI", action, target, detail)
 
 
+AI_SECRET_KEYS = ("password", "community", "client_secret", "app_secret", "private_key", "alipay_public_key",
+                  "bind_password", "radius_secret")
+SSO_FIELDS = ("enabled", "client_id", "tenant", "team_id", "key_id", "app_id", "label", "idp_metadata", "idp_entity_id",
+              "idp_sso_url", "idp_cert", "sp_entity_id", "email_attr")
+LDAP_FIELDS = ("enabled", "servers", "security", "verify_tls", "ca_cert", "base_dn", "bind_dn", "login_attr", "upn_suffix",
+               "auto_create", "admin_group", "viewer_group", "sync_role", "mfa", "timeout")
+RADIUS_FIELDS = ("enabled", "servers", "nas_id", "timeout", "require_ma", "mfa")
+
+
+def _apply_auth(h, u, tool, a, secrets):
+    """v2.17: AI-proposed sign-in changes; secrets come from the approval dialog only."""
+    if tool == "configure_login_provider":
+        p = str(a.get("provider", ""))
+        if p not in sso.PROVIDERS:
+            return False, "未知的登录方式：%s" % p
+        d = {k: a[k] for k in SSO_FIELDS if k in a}
+        for k in ("client_secret", "app_secret", "private_key", "alipay_public_key"):
+            if secrets.get(k):
+                d[k] = secrets[k]
+        h.admin_post(u, "/api/admin/auth", {"sso": {"providers": {p: d}}})
+        st = h.result[1]["sso"]["providers"][p]
+        return True, "已保存%s登录设置（%s，%s）。回调地址：%s" % (sso.PROVIDERS[p]["label"], "已启用" if st["enabled"] else "未启用",
+                                                       "配置完整" if st["configured"] else "还缺必填项", st["callback"])
+    if tool == "configure_ldap":
+        d = {k: a[k] for k in LDAP_FIELDS if k in a}
+        if secrets.get("bind_password"):
+            d["bind_password"] = secrets["bind_password"]
+        h.admin_post(u, "/api/admin/auth", {"ldap": d})
+        return True, "已保存 AD / LDAP 登录设置（%s）" % ("已启用" if h.result[1]["ldap"]["enabled"] else "未启用")
+    if tool == "configure_radius":
+        d = {k: a[k] for k in RADIUS_FIELDS if k in a}
+        if secrets.get("radius_secret"):
+            d["secret"] = secrets["radius_secret"]
+        h.admin_post(u, "/api/admin/auth", {"radius": d})
+        return True, "已保存 RADIUS 登录设置（%s）" % ("已启用" if h.result[1]["radius"]["enabled"] else "未启用")
+    if tool == "set_login_policy":
+        d = {k: a[k] for k in ("auto_link", "base_url", "proxy") if k in a}
+        if "sso_mfa" in a:
+            d["mfa"] = a["sso_mfa"]
+        h.admin_post(u, "/api/admin/auth", {"sso": d})
+        return True, "已修改登录规则：%s" % "、".join(sorted(d))
+    if tool == "set_user_login":
+        name = str(a.get("username", ""))
+        d = {k: a[k] for k in ("auth_source", "ext_name", "email") if k in a}
+        h.admin_post(u, "/api/admin/users/%s/update" % name, d)
+        return True, "已修改账号 %s 的登录设置" % name
+    return None
+
+
+def ai_auth_overview():
+    h = InternalCall()
+    ov = h.auth_overview()
+    ov.pop("site", None)
+    return ov
+
+
+def ai_auth_test(args):
+    h = InternalCall()
+    h.auth_test({"username": "AI"}, {"kind": args.get("kind"), "username": args.get("username", ""),
+                                     "provider": args.get("provider", "")})
+    return h.result[1] if h.result else {"ok": False}
+
+
 def _steps_text(r):
     return "；".join("%s：%s%s" % (x.get("step"), "成功" if x.get("ok") else "失败", "（%s）" % x["message"] if x.get("message") else "")
                     for x in (r.get("steps") or []))
@@ -2935,6 +3476,9 @@ def apply_config(username, tool, args, secrets):
     h = InternalCall()
     a = dict(args)
     try:
+        res = _apply_auth(h, u, tool, a, secrets)
+        if res is not None:
+            return res
         if tool == "add_server":
             data = {k: a[k] for k in ("id", "name", "conn_type", "host", "port", "user", "jump", "note") if k in a}
             if data.get("conn_type") == "snmp":
@@ -3068,7 +3612,7 @@ def config_overview():
             "maintenance": maint, "templates": tpls}
 
 
-ai.register(config=apply_config, get_config=config_overview)
+ai.register(config=apply_config, get_config=config_overview, get_auth_config=ai_auth_overview, test_auth=ai_auth_test)
 
 
 SKILL_DIR = os.path.join(mdb.BASE_DIR, "integrations", "opspulse-skill")

@@ -900,3 +900,41 @@ body[data-page="ai"] .content{padding-bottom:16px}
   .ai-quick{grid-template-columns:1fr}
   .ai-item .icon-btn{opacity:.8}
 }
+
+/* ---------- v2.17 登录方式：第三方登录按钮、设置页 ---------- */
+.sso-box{margin-top:18px}
+.sso-sep{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;margin-bottom:12px}
+.sso-sep::before,.sso-sep::after{content:"";flex:1;height:1px;background:var(--border)}
+.sso-btns{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px}
+.sso-btn{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-height:40px;padding:8px 12px;font-size:13px;width:100%}
+.sso-btn span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sso-ic{flex:0 0 22px;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;
+  color:#fff;background:var(--accent)}
+.sso-ic svg{width:12px;height:12px}
+.sso-google .sso-ic{background:#4f6bed}.sso-microsoft .sso-ic,.sso-m365 .sso-ic{background:#2f6fd6}
+.sso-apple .sso-ic{background:#222}.sso-wechat .sso-ic{background:#1aad19}.sso-alipay .sso-ic{background:#1677ff}
+.sso-saml .sso-ic{background:#6d5bd0;font-size:8.5px}
+.auth-tabs{margin:4px 0 12px;flex-wrap:wrap}
+.auth-body .field{max-width:none}
+.auth-prov{border:1px solid var(--border);border-radius:10px;margin-bottom:10px;background:var(--bg)}
+.auth-prov>summary{cursor:pointer;padding:11px 14px;display:flex;align-items:center;gap:10px;list-style:none}
+.auth-prov>summary::-webkit-details-marker{display:none}
+.auth-prov>summary::before{content:"›";color:var(--muted);transition:transform .15s}
+.auth-prov[open]>summary::before{transform:rotate(90deg)}
+.auth-prov-body{padding:2px 14px 14px}
+.auth-test{margin-top:18px;padding-top:14px;border-top:1px dashed var(--border)}
+.auth-test>b{display:block;margin-bottom:8px}
+.auth-result{margin-top:10px;font-size:12.5px;line-height:1.6;overflow-wrap:anywhere}
+.auth-result.ok{color:var(--ok)}.auth-result.err{color:var(--err)}
+.ai-nick-row{display:flex;gap:8px;max-width:420px}
+.ai-nick-row .input{flex:1}
+.ai-rename{margin-top:12px;font-size:12.5px}
+@media (max-width:900px){
+  .sso-btns{grid-template-columns:1fr 1fr}
+  .auth-tabs{display:flex;overflow-x:auto;flex-wrap:nowrap}
+  .ai-nick-row{max-width:none}
+}
+.auth-body .check{display:flex;align-items:flex-start;gap:8px;margin:12px 0}
+.auth-body .check input{margin-top:3px}
+.auth-prov-body>.hint:first-child,.auth-body>.hint:first-child{display:block;margin:4px 0 14px;line-height:1.65}
+.auth-body .radio-row{flex-wrap:wrap}

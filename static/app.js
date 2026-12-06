@@ -190,14 +190,16 @@ function loginStep(step){
   LG.step = step;
   $('stepPw').hidden = step !== 'pw'; $('stepCode').hidden = step !== 'code';
   $('stepSetup').hidden = step !== 'setup'; $('stepRecovery').hidden = step !== 'recovery';
+  $('stepRadius').hidden = step !== 'radius';
+  $('ssoBox').hidden = step !== 'pw' || !SSO.list.length;
   $('loginBack').hidden = step === 'pw' || step === 'recovery';
   $('pkLogin').hidden = step !== 'pw' || !passkeySupported();
   $('useRecovery').hidden = step === 'code' && !!LG.methods && !LG.methods.totp;
   $('mfaPasskey').hidden = step !== 'code' || !(LG.methods && LG.methods.passkey) || !passkeySupported();
   $('setupPkWrap').hidden = !passkeySupported();
-  $('loginBtn').textContent = {pw:'登录', code:'验证', setup:'完成设置', recovery:'我已保存，进入控制台'}[step];
+  $('loginBtn').textContent = {pw:'登录', code:'验证', setup:'完成设置', recovery:'我已保存，进入控制台', radius:'验证'}[step];
   $('loginErr').textContent = '';
-  const f = {pw:$('u').value ? $('p') : $('u'), code:$('mfaCode'), setup:$('setupCode'), recovery:$('loginBtn')}[step];
+  const f = {pw:$('u').value ? $('p') : $('u'), code:$('mfaCode'), setup:$('setupCode'), recovery:$('loginBtn'), radius:$('radiusCode')}[step];
   setTimeout(()=>f.focus(), 0);
 }
 function setRecoveryMode(on){
@@ -227,6 +229,57 @@ async function finishLogin(res){
   enterApp((ses && ses.user) || res.user, ses && ses.version, ses && ses.terminal, ses && ses.ai, ses && ses.license, ses && ses.branding);
   if(res.recovery_left != null) toast(`已使用恢复码登录，还剩 ${res.recovery_left} 个。请在“个人设置”中重新生成恢复码`, res.recovery_left < 3 ? 'err' : '');
 }
+/* v2.17 第三方账号、SAML、RADIUS 挑战。第三方登录回来时地址是 #sso=<一次性票据>，页面用它换取会话。 */
+const SSO = {list: []};
+const SSO_ICON = {google:'G', microsoft:'M', m365:'M', apple:'', wechat:'微', alipay:'支', saml:'SSO'};
+function renderSso(list){
+  SSO.list = list || [];
+  const box = $('ssoBtns'); if(!box) return;
+  box.innerHTML = SSO.list.map(p=>`<button type="button" class="btn sso-btn sso-${esc(p.id)}" data-sso="${esc(p.id)}">
+    <span class="sso-ic" aria-hidden="true" data-i18n-skip>${p.id === 'apple' ? '<svg viewBox="0 0 16 16" fill="currentColor"><circle cx="8" cy="9" r="5"/></svg>' : esc(SSO_ICON[p.id] || '·')}</span>
+    <span ${p.custom ? 'data-i18n-skip' : ''}>${esc(p.label)}</span></button>`).join('');
+  $('ssoBox').hidden = LG.step !== 'pw' || !SSO.list.length;
+}
+async function ssoStart(provider, extra){
+  const r = await api('/api/sso/start', Object.assign({provider}, extra || {}));
+  location.href = r.url;
+}
+async function ssoReturn(){  // 返回 true 表示已处理
+  const m = /^#sso=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if(!m) return false;
+  history.replaceState(null, '', location.pathname);
+  try{
+    const res = await api('/api/login/sso', {ticket: m[1]});
+    if(res.bind){
+      const ses = await api('/api/session').catch(()=>null);
+      if(ses && ses.user){ enterApp(ses.user, ses.version, ses.terminal, ses.ai, ses.license, ses.branding); location.hash = '#/account'; toast(res.message); }
+      else showLogin(res.message);
+      return true;
+    }
+    showLogin(''); await handleFirstStep(res);
+  }catch(err){ showLogin(err.message); }
+  return true;
+}
+async function handleFirstStep(res){
+  if(res.radius === 'challenge'){
+    LG.radius = res.radius_token; $('radiusMsg').textContent = res.message || '请输入验证码'; $('radiusCode').value = '';
+    loginStep('radius'); return;
+  }
+  if(res.mfa === 'verify'){
+    LG.token = res.mfa_token; LG.methods = res.methods || {totp:true};
+    setRecoveryMode(!LG.methods.totp); loginStep('code');
+    if(!LG.methods.totp) $('codeHint').innerHTML = '用登记过的<b>通行密钥或安全密钥</b>确认身份；密钥不在身边时可输入恢复码。';
+    return;
+  }
+  if(res.mfa === 'setup'){
+    LG.token = res.mfa_token;
+    const info = await api('/api/login/mfa/setup', {mfa_token: LG.token});
+    $('setupQr').innerHTML = info.qr_svg; $('setupSecret').textContent = info.secret;
+    $('setupAccount').textContent = info.issuer + ' : ' + info.account; $('setupCode').value = '';
+    loginStep('setup'); return;
+  }
+  await finishLogin(res);
+}
 async function doLogin(e){
   e.preventDefault();
   const btn = $('loginBtn'); if(btn.disabled) return;
@@ -236,20 +289,11 @@ async function doLogin(e){
     if(LG.step === 'pw'){
       const res = await api('/api/login', {username:$('u').value.trim(), password:$('p').value});
       $('p').value = '';
-      if(res.mfa === 'verify'){
-        LG.token = res.mfa_token; LG.methods = res.methods || {totp:true};
-        setRecoveryMode(!LG.methods.totp); loginStep('code');
-        if(!LG.methods.totp) $('codeHint').innerHTML = '用登记过的<b>通行密钥或安全密钥</b>确认身份；密钥不在身边时可输入恢复码。';
-        return;
-      }
-      if(res.mfa === 'setup'){
-        LG.token = res.mfa_token;
-        const info = await api('/api/login/mfa/setup', {mfa_token: LG.token});
-        $('setupQr').innerHTML = info.qr_svg; $('setupSecret').textContent = info.secret;
-        $('setupAccount').textContent = info.issuer + ' : ' + info.account; $('setupCode').value = '';
-        loginStep('setup'); return;
-      }
-      await finishLogin(res);
+      await handleFirstStep(res);
+    }else if(LG.step === 'radius'){
+      const res = await api('/api/login/radius', {radius_token: LG.radius, code: $('radiusCode').value.trim()});
+      $('radiusCode').value = '';
+      await handleFirstStep(res);
     }else if(LG.step === 'code'){
       const res = await api('/api/login/mfa', {mfa_token: LG.token, code: $('mfaCode').value.trim()});
       await finishLogin(res);
@@ -266,7 +310,8 @@ async function doLogin(e){
     const msg = err.status ? err.message : '网络错误：'+err.message;
     if(LG.step !== 'pw' && /登录已超时/.test(msg)){ showLogin(msg); return; }
     $('loginErr').textContent = msg;
-    const f = {pw:$('p'), code:$('mfaCode'), setup:$('setupCode')}[LG.step]; if(f) f.select();
+    if(LG.step === 'radius' && /超时/.test(msg)){ showLogin(msg); return; }
+    const f = {pw:$('p'), code:$('mfaCode'), setup:$('setupCode'), radius:$('radiusCode')}[LG.step]; if(f) f.select();
   }finally{ btn.disabled = false; if(btn.textContent === '请稍候…') btn.textContent = LG.step === 'pw' ? '登录' : label; }
 }
 async function logout(){
@@ -368,6 +413,7 @@ function enterApp(user, version, term, aiOn, lic, brand){
   ME.username = user.username; applyTheme(themeEffective()); ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
   setAi(aiOn);
   ME.mfa = !!user.mfa; ME.mfa_policy = user.mfa_policy || ''; ME.totp = !!user.totp; ME.passkeys = user.passkeys || 0;
+  ME.auth_source = user.auth_source || 'local'; ME.ai_name = user.ai_name || ''; ME.ai_name_own = user.ai_name_own || ''; ME.ai_name_default = user.ai_name_default || '';
   $('meName').textContent = user.username;
   ME.scope = user.scope || null;
   $('meRole').textContent = user.role === 'admin' ? '管理员' : isManager() ? '分组管理员' : '只读';
@@ -1596,7 +1642,7 @@ window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, to
               pushLayer, popLayer, openService, recoveryHtml, copyCodes,
               passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
               handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH,
-              applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault};
+              applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault, ssoStart};
 buildSegs();
 initOverviewControls();
 $('loginForm').addEventListener('submit', doLogin);
@@ -1716,7 +1762,13 @@ document.addEventListener('DOMContentLoaded', async ()=>{
   applyBranding();                                         // 先用上次缓存的品牌，避免闪烁
   applyTheme(storedTheme() || themeDefault(), false);
   ['themeBtn', 'themeBtnTop'].forEach(id=>$(id).addEventListener('click', ()=>setMyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light')));
-  api('/api/branding').then(b=>{ applyBranding(b); if(!ME.username && !storedTheme()) applyTheme(themeDefault(), false); }).catch(()=>{});
+  api('/api/branding').then(b=>{ applyBranding(b); renderSso(b.sso); if(!ME.username && !storedTheme()) applyTheme(themeDefault(), false); }).catch(()=>{});
+  $('ssoBtns').addEventListener('click', async e=>{
+    const b = e.target.closest('[data-sso]'); if(!b || b.disabled) return;
+    b.disabled = true; $('loginErr').textContent = '';
+    try{ await ssoStart(b.dataset.sso); }catch(err){ $('loginErr').textContent = err.message; b.disabled = false; }
+  });
+  if(/^#sso=/.test(location.hash)){ showLogin(''); if(await ssoReturn()) return; }
   try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
   showLogin('');
 });

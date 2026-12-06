@@ -277,3 +277,9 @@ html[data-theme="light"] .ai-model{font-family:var(--tech-mono);background:rgba(
   html[data-theme="light"] .tbl.stack tr{border-bottom:1px solid var(--border)}
   html[data-theme="light"] .tbl.stack tr:last-child{border-bottom:0}
 }
+
+/* v2.17 登录方式（浅色玻璃） */
+html[data-theme="light"] .sso-btn{background:rgba(255,255,255,.72);border-color:rgba(148,163,184,.45);backdrop-filter:blur(8px)}
+html[data-theme="light"] .sso-btn:hover{border-color:rgba(59,130,246,.55);box-shadow:0 6px 18px -10px rgba(37,99,235,.55)}
+html[data-theme="light"] .auth-prov{background:rgba(255,255,255,.55);border-color:rgba(148,163,184,.4)}
+html[data-theme="light"] .auth-test{border-top-color:rgba(148,163,184,.5)}

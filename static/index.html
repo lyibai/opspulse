@@ -16,6 +16,7 @@
 <script src="/static/app-desc-en.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/admin.js" defer></script>
+<script src="/static/authcfg.js" defer></script>
 <script src="/static/devices.js" defer></script>
 <script src="/static/groups.js" defer></script>
 <script src="/static/security.js" defer></script>
@@ -69,6 +70,12 @@
       <div class="field"><label for="p">密码</label>
         <input class="input" id="p" name="password" type="password" autocomplete="current-password"></div>
     </div>
+    <div id="stepRadius" hidden>
+      <h2 class="step-title">身份验证</h2>
+      <p class="step-text" id="radiusMsg" data-i18n-skip></p>
+      <div class="field"><label for="radiusCode">验证码</label>
+        <input class="input code-input" id="radiusCode" autocomplete="one-time-code" maxlength="64" autocapitalize="off" spellcheck="false"></div>
+    </div>
     <div id="stepCode" hidden>
       <h2 class="step-title">二次验证</h2>
       <p class="step-text" id="codeHint">打开手机上的 <b>Microsoft Authenticator</b>，输入“OpsPulse”下显示的 6 位验证码。</p>
@@ -105,6 +112,10 @@
     <div class="form-err" id="loginErr" role="alert"></div>
     <button class="btn primary" id="loginBtn" type="submit">登录</button>
     <button type="button" class="btn passkey-btn wide" id="pkLogin" hidden>使用通行密钥登录</button>
+    <div class="sso-box" id="ssoBox" hidden>
+      <div class="sso-sep"><span>其他登录方式</span></div>
+      <div class="sso-btns" id="ssoBtns"></div>
+    </div>
     <button type="button" class="link-btn center" id="loginBack" hidden>返回重新登录</button>
   </form>
  </div>

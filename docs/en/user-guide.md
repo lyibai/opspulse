@@ -12,6 +12,8 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 | Passkeys | "My settings → MFA & passkeys" adds a passkey / security key (Windows Hello, Touch ID, YubiKey) that can replace the one-time code |
 | Change password | "My settings → Change password"; sessions on other devices are signed out |
 | Sessions | "My settings → Active sessions" lists and signs out other devices; a notification is sent when a new device signs in (if a channel is configured) |
+| Other sign-in methods (1.3) | When enabled, the sign-in page shows "Other ways to sign in": Google, Microsoft, Microsoft 365, Apple, WeChat, Alipay, enterprise SSO (SAML). Sign in with your user name and password first and bind the account under "My settings → External accounts"; then use its button. Domain (AD) and RADIUS accounts type their domain credentials into the normal fields (see 4.13) |
+| AI assistant nickname (1.3) | "My settings → AI assistant nickname" or "Give the assistant a nickname" on the AI page, for yourself only; administrators set the platform default in the AI settings |
 | Lost phone | Sign in with a recovery code and enrol again; if the recovery codes are lost too, another administrator resets MFA in "Accounts"; for the only administrator, run `python3 tools/mfa_reset.py <account>` on the server |
 
 ### Roles
@@ -51,6 +53,7 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 - On a phone, the list button at the left of the chat header opens previous chats and + starts a new one; the bottom navigation hides while you type so the input stays above the keyboard.
 - Ask questions such as "Why is CPU high on web-01?" or "Which alerts fired most last week?". The assistant reads monitoring data and, where needed, runs **read-only** commands on the server.
 - For changes (adding a device, generating a template, scheduling maintenance, fixing a security finding) the assistant only creates a **confirmation card**; an administrator confirms with a password or one-time code before anything runs. Every action is recorded in the audit log.
+- Administrators can ask the assistant to configure sign-in methods (for example "turn on Microsoft 365 sign-in"): it gives the callback URL to register and proposes the non-secret settings; client secrets, private keys, the domain service-account password and the RADIUS shared secret are entered in the approval dialog only and never reach the AI.
 - Read-only accounts receive advice only.
 
 ### 3.4 Terminal
@@ -174,9 +177,30 @@ Two interface styles: **Dark** (default) and **Light glass** (a bright frosted-g
 - Platform default: administrators set it under "Branding → Default interface style"; it applies to the sign-in page and to accounts that have not chosen.
 - The web terminal stays dark in both styles.
 
-### 4.13 Accounts and audit log (administrators)
+### 4.13 Sign-in methods (administrators, 1.3)
 
-- Accounts: add, role, enable / disable, reset password, reset MFA, delete.
+The "Sign-in methods" block at the bottom of "Alerts & notifications" has five tabs:
+
+| Tab | Contents |
+|---|---|
+| General | Site address (used for callback URLs; set it behind a reverse proxy or with several domain names); outbound proxy (when the server cannot reach Google / Apple / Microsoft directly); whether platform MFA is still required after an external / SAML sign-in (yes by default); automatic binding by e-mail (off by default) |
+| External accounts | Google, Microsoft (personal), Microsoft 365 / Entra ID (work or school), Apple, WeChat (website QR sign-in), Alipay. Each one shows where to register the app, the callback URL to copy and the fields to fill in; "Test connectivity" checks that the server can reach the provider |
+| Enterprise SSO (SAML) | For Entra ID, ADFS, Okta and others: enter the SP entity ID and ACS URL shown on the page at the IdP, then paste the IdP metadata XML (fills in the IdP entity ID, sign-in URL and certificate). Keep assertion signing on and assertion encryption off at the IdP. The button text can be customised |
+| Domain accounts (AD / LDAP) | Domain controllers, connection (LDAPS 636 recommended / StartTLS / plain for labs only), enterprise root CA, base DN, read-only service account, login attribute; administrator / read-only groups (nested groups included) decide the role; optional automatic account creation for group members. Test with a user name (without a password it only looks the user up) |
+| RADIUS | Primary and backup servers, shared secret, NAS identifier; answers must carry Message-Authenticator by default (BlastRADIUS protection). When the server asks for a code (Access-Challenge, e.g. FortiToken) the sign-in page shows a box for it; when RADIUS already checks a one-time code, the platform code can be skipped |
+
+Rules:
+
+- **External accounts only sign in to platform accounts they are bound to**; they never create accounts. Users bind them under "My settings → External accounts" (confirming their password or MFA again), or the administrator turns on automatic binding by e-mail, which applies to Google, Apple, SAML and Microsoft 365 with a fixed tenant only and needs an exact, unique match with the e-mail set under "Accounts". Personal Microsoft accounts, WeChat and Alipay provide no trusted e-mail and must be bound manually.
+- **Domain and RADIUS sign-in is set per account**: "Accounts → Edit → Sign-in method", with an optional directory / RADIUS user name (blank = same as the user name). The directory or RADIUS server owns these passwords; the platform keeps none and cannot reset them. Changing the method signs the account out everywhere. With automatic creation on, members of the mapped groups get an account on their first domain sign-in.
+- **MFA**: platform MFA is still required after an external, SAML, domain or RADIUS sign-in unless the administrator turns it off for that method; accounts that the policy requires to enrol must still enrol.
+- Leavers or compromised accounts: disable the account under "Accounts" or use "Unbind external accounts"; disabling the user in AD blocks domain sign-in immediately.
+- WeChat needs a verified "Website application" on the WeChat Open Platform; Alipay needs an Open Platform app with an RSA2 key; Apple needs a paid Apple Developer account and an https callback domain.
+- Binding, unbinding, failed sign-ins, configuration changes and tests are all in the audit log; secrets are write-only and only shown as "set".
+
+### 4.14 Accounts and audit log (administrators)
+
+- Accounts: add, role, sign-in method (local password / domain / RADIUS), e-mail, enable / disable, reset password, reset MFA, unbind external accounts, delete.
 - Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked.
 
 ## 5. Troubleshooting
@@ -188,4 +212,8 @@ Two interface styles: **Dark** (default) and **Light glass** (a bright frosted-g
 | Security score dropped | Look for new findings in the asset details; a database update can reveal new vulnerabilities |
 | Vulnerability scan fails with "out of memory" | Run Trivy on a scan node with more memory (installation guide section 3, step 5) |
 | Page looks wrong | Ctrl+F5 to force a refresh |
+| External sign-in says the account is not bound | Sign in with user name and password, then bind it under "My settings → External accounts"; or ask the administrator to set your e-mail and turn on automatic binding |
+| "Cannot connect to the identity provider" | The server cannot reach the provider: set the outbound proxy under "Sign-in methods → General" and use "Test connectivity" |
+| redirect_uri mismatch after the callback | The callback URL registered at the provider differs from the one shown on the page; behind a reverse proxy, set the site address under "General" |
+| Domain sign-in fails | Test the user name under "Sign-in methods → Domain accounts": not found → check the base DN and login attribute; "TLS handshake failed" → paste the enterprise root CA; "not in a group allowed" → add the user to a mapped group |
 | "Exceeds the number allowed by your licence" | Settings → Licence shows used / limit; disable objects you no longer need or import a larger licence |

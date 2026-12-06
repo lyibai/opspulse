@@ -233,9 +233,10 @@ function renderMain(scroll){
   chatShell();
   const d = A.data, busy = d && (d.status === 'running' || d.status === 'waiting');
   const box = $('aiMsgs'), stick = scroll === true || nearBottom(box);
-  const items = d ? d.items.map(itemHtml).join('') : `<div class="ai-hello"><div class="ai-orb" aria-hidden="true"></div><h3>有什么可以帮你？</h3>
+  const items = d ? d.items.map(itemHtml).join('') : `<div class="ai-hello"><div class="ai-orb" aria-hidden="true"></div>${M.ME.ai_name ? `<h3>你好，我是<span data-i18n-skip>${esc(M.ME.ai_name)}</span></h3>` : '<h3>有什么可以帮你？</h3>'}
       <p class="muted">我可以查看监控数据、在服务器上执行只读命令排查问题，并给出结论和建议。修改服务器的命令会先请${M.isAdmin() ? '你' : '管理员'}确认。</p>
-      <div class="ai-quick">${QUICK.map((q,i)=>`<button type="button" class="ai-chip" data-quick="${i}">${esc(tt(q.zh, q.en))}</button>`).join('')}</div></div>`;
+      <div class="ai-quick">${QUICK.map((q,i)=>`<button type="button" class="ai-chip" data-quick="${i}">${esc(tt(q.zh, q.en))}</button>`).join('')}</div>
+      <button type="button" class="link-btn ai-rename" data-rename>${M.ME.ai_name_own ? '改个昵称' : '给助手起个昵称'}</button></div>`;
   box.innerHTML = items +
     (d && d.status === 'running' ? '<div class="ai-thinking"><span class="ai-dots"><i></i><i></i><i></i></span>思考中…</div>' : '') +
     (d && d.status === 'error' ? `<div class="callout danger">出错了：${esc(d.error)}</div>` : '') +
@@ -254,21 +255,39 @@ function renderMain(scroll){
 }
 
 const TOOL_LABEL = {discover_device:'探测设备', snmp_walk:'SNMP 遍历', http_fetch:'HTTP 读取', modbus_read:'Modbus 读取', get_config:'读取平台配置', list_servers:'读取服务器列表', server_status:'读取服务器详情', alert_history:'读取告警历史', list_sites:'读取网站与证书',
-                    security_baseline:'读取安全检查结果'};
+                    security_baseline:'读取安全检查结果', get_auth_config:'读取登录方式配置', test_auth:'测试登录方式'};
 const STATE = {
   auto:['ok','只读 · 已执行'], done:['ok','已执行'], pending:['warn','待确认'], running:['info','执行中…'], rejected:['muted','已拒绝'],
   denied:['err','不允许'], failed:['err','执行失败'], error:['err','出错'],
 };
 const CONFIG_TOOLS = {add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
   add_maintenance:'安排维护窗口', end_maintenance:'结束维护窗口', add_site:'添加网站检查', delete_site:'删除网站检查', set_thresholds:'修改告警阈值',
-  save_template:'保存监控模板', delete_template:'删除监控模板'};
+  save_template:'保存监控模板', delete_template:'删除监控模板', configure_login_provider:'配置第三方 / SAML 登录',
+  configure_ldap:'配置 AD / LDAP 登录', configure_radius:'配置 RADIUS 登录', set_login_policy:'修改登录规则', set_user_login:'修改账号登录方式'};
+/* v2.17 登录方式配置：密钥只在确认对话框里填写，直接发到监控服务器，不经过 AI */
+function authSecretFields(it){
+  const a = it.args || {};
+  if(it.name === 'configure_login_provider') return ({
+    google:[['client_secret','客户端密钥（Client Secret）']], microsoft:[['client_secret','客户端密钥（Client Secret）']],
+    m365:[['client_secret','客户端密钥（Client Secret）']], apple:[['private_key','Apple 私钥（.p8 文件的全部内容）',1]],
+    wechat:[['app_secret','微信 AppSecret']], alipay:[['private_key','支付宝应用私钥（RSA2）',1], ['alipay_public_key','支付宝公钥（可选，用于校验应答签名）',1]]})[a.provider] || [];
+  if(it.name === 'configure_ldap') return [['bind_password','服务账号密码']];
+  if(it.name === 'configure_radius') return [['radius_secret','RADIUS 共享密钥']];
+  return [];
+}
 const ARG_LABEL = {id:'ID', name:'名称', conn_type:'类型', host:'地址', port:'端口号', user:'账号', jump:'跳板机', probe:'探针', vendor:'厂商',
   note:'备注', server_id:'对象', enabled:'启用', notify:'通知', kind:'类别', on:'监控', target:'对象', minutes:'时长（分钟）', url:'网址',
   keyword:'页面关键字', cert_warn:'证书警告天数', cert_crit:'证书严重天数', site_id:'网站 ID', cpu:'CPU', mem:'内存', disk:'磁盘', load:'负载倍数',
   swap:'Swap', purge_history:'清除历史数据', clear:'清除单独阈值',
   snmp_on:'SNMP', template:'监控模板', ping:'Ping', tcp_ports:'TCP 端口', http_url:'HTTP 检查', http_status:'期望状态码', http_keyword:'页面关键字',
   http_verify:'校验证书', http_base:'HTTP 接口地址', dns_name:'DNS 查询域名', ntp:'NTP', modbus_port:'Modbus 端口', modbus_unit:'Modbus 从站',
-  auth_user:'设备账号', descr:'说明', replace:'覆盖同名模板'};
+  auth_user:'设备账号', descr:'说明', replace:'覆盖同名模板',
+  provider:'登录方式', client_id:'Client ID', tenant:'租户', team_id:'Team ID', key_id:'Key ID', app_id:'App ID', label:'按钮文字',
+  idp_entity_id:'IdP 标识', idp_sso_url:'IdP 登录地址', idp_cert:'IdP 证书', idp_metadata:'IdP 元数据', sp_entity_id:'SP 标识', email_attr:'邮箱属性',
+  servers:'服务器', security:'连接方式', verify_tls:'校验证书', ca_cert:'CA 证书', base_dn:'搜索起点', bind_dn:'服务账号', login_attr:'登录名属性',
+  upn_suffix:'UPN 后缀', auto_create:'自动开通账号', admin_group:'管理员组', viewer_group:'只读组', sync_role:'按组同步角色', mfa:'平台二次验证',
+  timeout:'超时（秒）', nas_id:'NAS 标识', require_ma:'要求应答签名', sso_mfa:'第三方登录后二次验证', auto_link:'按邮箱自动绑定',
+  base_url:'站点地址', proxy:'出站代理', username:'账号', auth_source:'登录方式', ext_name:'目录登录名', email:'邮箱'};
 const PROTO_NAME = {snmp:'SNMP', http:'HTTP', modbus:'Modbus', command:'命令'};
 function itemSource(i){
   const p = i.proto || 'snmp';
@@ -384,7 +403,12 @@ async function decide(id, approve, btn){
       <input class="input" id="ai_tpw" type="password" autocomplete="new-password"><span class="hint">保存在监控服务器上用于读取设备，不会发给 AI</span></div>`
       : wantPw ? `<div class="field"><label for="ai_tpw">目标服务器 ${esc(a.user || (a.conn_type === 'windows' ? 'Administrator' : 'root'))} 的密码（用于自动部署监控公钥）</label>
       <input class="input" id="ai_tpw" type="password" autocomplete="new-password"><span class="hint">留空表示已手动放好公钥；密码只用这一次，不保存、不发给 AI</span></div>` : '');
-  const html = (cfg ? `<p>确认后将执行：<b>${esc(cfg)}</b>，与在页面上操作相同，确认和取消都会记入操作日志。</p>${secretHtml}`
+  const authF = cfg ? authSecretFields(it) : [];
+  const authHtml = authF.map(f=>`<div class="field"><label for="ai_s_${f[0]}">${esc(f[1])}（留空保持不变）</label>
+      ${f[2] ? `<textarea class="input mono" id="ai_s_${f[0]}" rows="4" data-sec="${f[0]}" spellcheck="false"></textarea>`
+        : `<input class="input mono" id="ai_s_${f[0]}" data-sec="${f[0]}" type="password" autocomplete="new-password">`}
+      <span class="hint">只保存在监控服务器上，不会发给 AI</span></div>`).join('');
+  const html = (cfg ? `<p>确认后将执行：<b>${esc(cfg)}</b>，与在页面上操作相同，确认和取消都会记入操作日志。</p>${secretHtml}${authHtml}`
     : `<p>确认后命令会立即在 <b>${esc(server ? server.name : a.server_id)}</b> 上执行，确认和取消都会记入操作日志。</p>
     <pre class="ai-cmd">$ ${esc(a.command || '')}</pre>`) + `
     ${it && it.risk ? `<div class="callout danger">${cfg ? '注意' : '高危命令'}：${esc(it.risk)}</div>` : ''}
@@ -401,6 +425,7 @@ async function decide(id, approve, btn){
     const cm = dd.body.querySelector('#ai_comm'), tp = dd.body.querySelector('#ai_tpw');
     if(cm && needComm && !cm.value.trim()){ cm.focus(); err.textContent = tt('请填写团体字', 'Enter the community'); return; }
     if(cm || tp) body.secret = {community: cm ? cm.value.trim() : '', password: tp ? tp.value : ''};
+    dd.body.querySelectorAll('[data-sec]').forEach(x=>{ if(x.value.trim()){ body.secret = body.secret || {}; body.secret[x.dataset.sec] = x.value.trim(); } });
     if(need){
       if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; }
       else{ if(code && !code.value.trim() && !dd.body.__assertion){ code.focus(); return; } M.stepUpBody(dd.body, body); }
@@ -417,12 +442,25 @@ async function decide(id, approve, btn){
   }
 }
 
+function renameAssistant(){
+  const d = M.dialog({title: '给 AI 助手起昵称', html: `<div class="field"><label for="ai_nick">昵称</label>
+      <input class="input" id="ai_nick" maxlength="20" value="${esc(M.ME.ai_name_own || '')}" placeholder="${esc(M.ME.ai_name_default || 'AI 助手')}" data-i18n-skip>
+      <span class="hint">只影响你自己；留空使用平台默认名称</span></div><div class="form-err" id="ai_nick_err"></div>`,
+    buttons: [{label: '取消'}, {label: '保存', cls: 'primary', onClick: async (dd, b)=>{
+      const v = dd.body.querySelector('#ai_nick').value.trim(); b.disabled = true;
+      try{ await M.api('/api/me/ai-name', {name: v}); M.ME.ai_name_own = v; M.ME.ai_name = v || M.ME.ai_name_default || '';
+        dd.close(true); renderMain(); }
+      catch(ex){ dd.body.querySelector('#ai_nick_err').textContent = ex.message; b.disabled = false; }
+    }}]});
+  setTimeout(()=>d.body.querySelector('#ai_nick').focus(), 0);
+}
 async function onClick(e){
   const t = e.target;
   let b;
   if(t.closest('[data-list]')){ setListOpen(!A.el.querySelector('.ai-wrap').classList.contains('list-open')); return; }
   if(t.closest('.ai-side-mask')){ setListOpen(false); return; }
   if(t.closest('[data-new]')){ setListOpen(false); newChat(); history.replaceState(null, '', '#/ai'); return; }
+  if(t.closest('[data-rename]')){ renameAssistant(); return; }
   if((b = t.closest('[data-del]'))){
     e.stopPropagation();
     if(!await M.confirmDlg('删除对话', '删除这个对话？', '删除', true)) return;
@@ -456,9 +494,11 @@ function renderSettings(){
   main.innerHTML = `<div class="ai-settings">
     <div class="section-head"><h2>AI 助手设置</h2><div class="tools"><button type="button" class="btn sm" data-back>返回对话</button></div></div>
     <label class="check" style="font-size:14px"><input type="checkbox" id="ai_on" ${c.enabled ? 'checked' : ''}> <b>启用 AI 助手</b></label>
+    <div class="field" style="max-width:320px"><label for="ai_name">助手默认昵称</label><input class="input" id="ai_name" maxlength="20" value="${esc(c.name || '')}" placeholder="AI 助手" data-i18n-skip>
+      <span class="hint">留空用“AI 助手”；每个人还可以在对话页或“个人设置”里给自己的助手另起昵称</span></div>
     <label class="check"><input type="checkbox" id="ai_viewer" ${c.viewer ? 'checked' : ''}> 只读账号也可使用（只能执行只读命令）</label>
     <label class="check"><input type="checkbox" id="ai_write" ${c.write ? 'checked' : ''}> 允许 AI 提出修改服务器的命令（每条需管理员确认后才执行）</label>
-    <label class="check"><input type="checkbox" id="ai_config" ${c.config !== false ? 'checked' : ''}> 允许 AI 提出平台配置变更：添加 / 修改 / 删除监控对象、监控项、维护窗口、网站检查、告警阈值（仅管理员；每条需确认后才执行）</label>
+    <label class="check"><input type="checkbox" id="ai_config" ${c.config !== false ? 'checked' : ''}> 允许 AI 提出平台配置变更：添加 / 修改 / 删除监控对象、监控项、维护窗口、网站检查、告警阈值、登录方式（第三方账号、SAML、AD、RADIUS）（仅管理员；每条需确认后才执行）</label>
     <div class="field" style="max-width:260px"><label for="ai_steps">每个问题最多步数（工具调用轮数）</label><input class="input" id="ai_steps" type="number" min="1" max="20" value="${c.max_steps}"></div>
     <div class="section-head" style="margin-top:14px"><h2>模型配置</h2><div class="tools"><button type="button" class="btn sm primary" id="ai_add">＋ 添加模型</button></div></div>
     <div class="panel table-wrap"><table class="tbl"><thead><tr><th>使用</th><th>名称</th><th>类型</th><th>模型</th><th>接口地址</th><th>API Key</th><th>操作</th></tr></thead><tbody>
@@ -494,6 +534,7 @@ function collect(){
   if(!q('#ai_on')) return;
   c.enabled = q('#ai_on').checked; c.viewer = q('#ai_viewer').checked; c.write = q('#ai_write').checked; c.config = q('#ai_config').checked;
   c.max_steps = +q('#ai_steps').value || 8;
+  c.name = q('#ai_name').value.trim();
   const act = main.querySelector('input[name=ai_active]:checked'); if(act) c.active = act.value;
 }
 function profilePayload(p){
@@ -508,7 +549,7 @@ async function saveSettings(btn){
   btn.disabled = true;
   try{
     const c = A.cfg;
-    await M.api('/api/admin/settings', {ai: {enabled: c.enabled, viewer: c.viewer, write: c.write, config: c.config, max_steps: c.max_steps,
+    await M.api('/api/admin/settings', {ai: {enabled: c.enabled, viewer: c.viewer, write: c.write, config: c.config, max_steps: c.max_steps, name: c.name,
       active: c.active, profiles: c.profiles.map(profilePayload)}});
     M.toast('设置已保存');
     const s = await M.api('/api/session').catch(()=>null);
