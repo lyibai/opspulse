@@ -8,6 +8,7 @@
 <title>OpsPulse</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/twin.css">
 <link rel="stylesheet" href="/static/theme-light.css">
 <script src="/static/theme-boot.js"></script>
 <script src="/static/lang-en.js"></script>
@@ -18,6 +19,8 @@
 <script src="/static/admin.js" defer></script>
 <script src="/static/authcfg.js" defer></script>
 <script src="/static/bigscreen.js" defer></script>
+<script src="/static/twin-core.js" defer></script>
+<script src="/static/twin.js" defer></script>
 <script src="/static/tickets.js" defer></script>
 <script src="/static/analysis.js" defer></script>
 <script src="/static/devices.js" defer></script>
@@ -136,9 +139,9 @@
         <a href="#/overview" data-route="overview">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg>
           监控总览 <span class="count" id="navAlertCount"></span></a>
-        <a href="#/screens" data-route="screens">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2" width="13" height="9" rx="1"/><path d="M5.5 14h5M8 11v3M4 8.5l2-2 2 1.5 3.5-3.5"/></svg>
-          监控大屏</a>
+        <a href="#/twin" data-route="twin" data-also="screens">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5l6 3.2v6.6L8 14.5l-6-3.2V4.7z"/><path d="M2 4.7l6 3.3 6-3.3M8 8v6.5"/></svg>
+          数字孪生</a>
         <a href="#/analysis" data-route="analysis">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.5 14.5h13"/><path d="M3 12V8.5M6.5 12V5M10 12V7M13.5 12V3"/></svg>
           运行分析</a>
@@ -302,6 +305,7 @@
       <section class="view" id="view-security" hidden></section>
       <section class="view" id="view-history" hidden></section>
       <section class="view" id="view-analysis" hidden></section>
+      <section class="view" id="view-twin" hidden></section>
       <section class="view" id="view-users" hidden></section>
       <section class="view" id="view-audit" hidden></section>
       <section class="view" id="view-account" hidden></section>

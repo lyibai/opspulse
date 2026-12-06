@@ -571,6 +571,31 @@ CONFIG_TOOLS += [
             "name": _S, "title": _S, "subtitle": _S, "theme": _S, "accent": {"type": "string", "description": "#RRGGBB or empty"},
             "refresh": {"type": "integer"}, "ticker": {"type": "boolean"}, "rows": {"type": "integer"},
             "widgets": {"type": "array", "items": _WIDGET}, "reason": _S}, "required": ["name", "widgets", "reason"]}}},
+    # 1.6.0 digital twin
+    {"type": "function", "function": {
+        "name": "get_twins",
+        "description": "Digital twin (数字孪生) sites: list of sites, the object kinds, room kinds, layout rules and every "
+                       "monitored object with its guessed kind and group. Call before designing or redrawing a site.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_twin",
+        "description": "Full layout of one digital twin site (rooms, racks with U positions, floor devices) to change with save_twin.",
+        "parameters": {"type": "object", "properties": {"id": _S}, "required": ["id"]}}},
+    {"type": "function", "function": {
+        "name": "save_twin",
+        "description": "Propose creating (no id) or replacing (existing id) a digital twin site. Grid cells (~0.6 m); give the "
+                       "COMPLETE rooms, racks and items lists. Racks: items {obj, u (lowest unit, 1 = bottom), h}, no overlaps. "
+                       "Items: {obj, kind, x, y, label}. Every obj must be a monitored object id from get_twins.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "existing site id to replace; omit to create"},
+            "name": _S, "w": {"type": "integer"}, "h": {"type": "integer"}, "group": {"type": "integer"},
+            "rooms": {"type": "array", "items": {"type": "object"}}, "racks": {"type": "array", "items": {"type": "object"}},
+            "items": {"type": "array", "items": {"type": "object"}}, "reason": _S}, "required": ["name", "w", "h", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "generate_twins",
+        "description": "Propose laying out digital twin sites automatically from the groups (one site per group). replace=true "
+                       "also redraws sites that already exist.",
+        "parameters": {"type": "object", "properties": {"replace": {"type": "boolean"}, "reason": _S}, "required": ["reason"]}}},
     {"type": "function", "function": {
         "name": "create_ticket",
         "description": "Propose opening a ticket (工单) in the built-in ticket system, e.g. for a problem found while "
@@ -590,14 +615,15 @@ CONFIG_TOOLS += [
             "required": ["no", "reason"]}}},
 ]
 CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth", "get_screens",
-                                                                 "get_screen"}
+                                                                 "get_screen", "get_twins", "get_twin"}
 CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监控对象", "delete_server": "删除监控对象",
                 "set_watch": "设置监控项", "add_maintenance": "安排维护窗口", "end_maintenance": "结束维护窗口",
                 "add_site": "添加网站检查", "delete_site": "删除网站检查", "set_thresholds": "修改告警阈值",
                 "save_template": "保存监控模板", "delete_template": "删除监控模板",
                 "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
                 "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式",
-                "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单"}
+                "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单",
+                "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生"}
 SECRET_KEYS = ("password", "community", "api_key", "secret", "token", "private_key")
 LONG_ARGS = {"widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
 
@@ -635,6 +661,10 @@ def config_risk(name, args):
         return "改变登录方式后该账号的现有会话会被结束"
     if name == "save_screen":
         return "替换大屏 %s 的全部布局" % args.get("id") if args.get("id") else ""
+    if name == "save_twin":
+        return "替换数字孪生站点 %s 的全部布局" % args.get("id") if args.get("id") else ""
+    if name == "generate_twins" and args.get("replace"):
+        return "按分组重画全部数字孪生站点，已有布局会被覆盖"
     if name == "update_ticket" and args.get("status") == "closed":
         return "关闭工单"
     if name == "save_template":
@@ -768,6 +798,29 @@ def tool_data(name, args, scope=None):
                     "oncall_now": tickets.oncall_now(conn)["now"]}
         finally:
             conn.close()
+    if name == "get_twins":                                        # 1.6.0
+        import twin
+        conn = mdb.connect()
+        try:
+            sites = twin.visible_sites(scope, twin.list_sites(conn))
+            cat = twin.catalog(conn, scope)
+            groups = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
+        finally:
+            conn.close()
+        return {"sites": [{"id": x["id"], "name": x["name"], "group": x["cfg"].get("group"), "w": x["cfg"].get("w"), "h": x["cfg"].get("h"),
+                           "racks": len(x["cfg"].get("racks") or []), "items": len(x["cfg"].get("items") or [])} for x in sites],
+                "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "rack_units": twin.RACK_KINDS, "rules": twin.SCHEMA_HELP,
+                "objects": [dict(o, group=groups.get(o["group_id"], "")) for o in cat]}
+    if name == "get_twin":
+        import twin
+        conn = mdb.connect()
+        try:
+            x = twin.get_site(conn, str(args.get("id") or ""))
+        finally:
+            conn.close()
+        if not x or (scope is not None and not twin.visible_sites(scope, [x])):
+            return {"error": "unknown site id"}
+        return dict(x["cfg"], id=x["id"], name=x["name"])
     if name == "get_screens":
         import screens
         conn = mdb.connect()

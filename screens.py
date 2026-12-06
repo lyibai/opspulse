@@ -400,8 +400,13 @@ def clean_share(conn, data, old=None):
         raise mdb.ValidationError("格式错误")
     ids = data.get("screens", None if old is None else json.loads(old["screens"]))
     if not isinstance(ids, list) or not ids:
-        raise mdb.ValidationError("请至少选择一块大屏")
+        raise mdb.ValidationError("请至少选择一块大屏或一个数字孪生站点")
     known = {r["id"] for r in conn.execute("SELECT id FROM screens")}
+    try:                                                     # 1.6.0: digital twin sites can be shared too
+        import twin
+        known |= {twin.screen_id(x) for x in twin.list_sites(conn)}
+    except Exception:
+        pass
     ids = [str(x) for x in ids if str(x) in known][:12]
     if not ids:
         raise mdb.ValidationError("选择的大屏不存在")

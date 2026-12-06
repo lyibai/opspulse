@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 — 07/12/2026
+
+- Digital twin: a 3D model of every site — machine rooms, offices, production and solar areas, racks with each device at its rack units, and field devices (UPS, precision air conditioning, PDUs, sensors, cameras, door access, PLCs, inverters, meters, printers, access points) — coloured by live monitoring status, with glowing status rings, pulsing critical items, hover metrics, click-to-fly details, rack elevations and trends. A 2.5D isometric view is used for editing and when WebGL is not available.
+- Sites are generated from the groups in one click and edited by dragging (racks, devices, areas, rack units, site size); the built-in AI assistant can design or redraw a site (approved by an administrator), and external AI tools can use `list_twins`, `get_twin`, `save_twin` and `generate_twins`.
+- Sites open as wall displays (status, zones, live alerts, slow auto-rotation) and can be shared like big screens, with password, expiry, rotation and colour scheme; one link can mix screens and sites.
+- The sidebar item "Big screens" becomes "Digital twin", with "Digital twin" and "Big screens" as tabs.
+- The 3D view uses three.js 0.187 (MIT), bundled locally (about 800 KB on disk, 200 KB compressed, downloaded only when the 3D view opens); nothing is loaded from external sites. See THIRD_PARTY_NOTICES.md.
+
 ## 1.5.0 — 07/12/2026
 
 - Long-term trends: hourly summaries (kept 1 year by default, 90 days – 3 years) and daily summaries (5 years, 1 – 10 years) of every server, device and website — average, peak and availability. They are built by the collector every hour; after an upgrade the existing history is summarised automatically.

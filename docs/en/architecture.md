@@ -59,6 +59,8 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `snmp_poll.py` / `snmp_probe.py` | SNMP collection and generic probes (Ping, TCP, HTTP, DNS, NTP, Modbus TCP, Redfish, commands) |
 | `baseline.py` / `secscan.py` / `secsched.py` / `scan_node.py` | Configuration baselines and OS lifecycle / Lynis, Trivy, exposure scans / scan scheduling / Trivy runner on a scan node |
 | `storage.py` | Retention, down-sampling, clean-up, disk guard |
+| `twin.py` | Digital twin (1.6): site layouts (areas, rack units, field devices), device kinds, automatic layout from groups, live status, sites as screens and share links |
+| `static/twin.js`, `twin-core.js`, `twin3d.js`, `three-bundle.js` | Digital twin page, 2.5D drawing and editor, 3D view (three.js bundled locally, see THIRD_PARTY_NOTICES.md) |
 | `rollup.py` | Long-term trends (1.5): hourly / daily summaries (build, backfill, purge), reads at a resolution picked for the span, period summaries |
 | `ai.py` | Built-in AI assistant: OpenAI-compatible API, tool calls, read-only commands, changes that need confirmation |
 | `agentapi.py` | External AI access: tokens, MCP / REST tools, fix and operations requests (confirmation, execution, reports) |
@@ -90,6 +92,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 |---|---|
 | `servers`, `templates`, `known_devices` | Monitored objects, monitoring templates, device detection cache |
 | `snapshots` | Collected data (detail → down-sampled → removed, see `storage.py`) |
+| `twin_sites` | Digital twin sites (1.6): name, order, layout JSON |
 | `rollups` | Hourly / daily summaries (1.5): samples, successes, average and peak per metric for servers and websites |
 | `alert_state`, `alert_events`, `maintenance` | Current alerts, history, maintenance windows |
 | `sites`, `site_checks` | Websites and results |

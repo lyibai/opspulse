@@ -133,6 +133,7 @@ async def main():
             tip = await pg.get_attribute("#nav a[data-route=history]", "title")
             check("收起侧边栏：变为图标栏，悬停显示名称", w0 > 200 and w1 < 80 and tip and "告警历史" in tip, (w0, w1, tip))
             await pg.screenshot(path=SH + "/02_collapsed.png")
+            await pg.evaluate("r => { const g = document.querySelector('#nav a[data-route=' + r + ']').closest('.nav-group.folded'); if(g) g.querySelector('.nav-sec').click(); }", "history")   # 菜单分组折叠后先展开
             await pg.click("#nav a[data-route=history]")
             await pg.wait_for_timeout(300)
             check("收起状态下仍可导航", "history" in pg.url and await pg.is_visible("#view-history"))

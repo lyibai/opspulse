@@ -24,11 +24,11 @@ function copy(text){
 const fullUrl = u => /^https?:/.test(u) ? u : location.origin + u;
 
 M.views.screens = {
-  async enter(el){
+  async enter(el, params){
     B.el = el;
     if(!el.__init){
       el.__init = true;
-      el.innerHTML = `
+      el.innerHTML = (M.twinTabs ? M.twinTabs('screens') : '') + `
         <div class="section"><div class="section-head"><h2>IT 信息系统运行状态监控中心</h2>
           <span class="muted" style="font-size:12px">投到会议室 / 值班室大屏的监控画面；打开后按 F 全屏，窗口大小不同也会自动铺满</span>
           <div class="tools admin-only-x"><button class="btn primary" type="button" id="scNew" hidden>＋ 新建大屏</button></div></div>
@@ -45,6 +45,8 @@ M.views.screens = {
       el.querySelector('#scShares').addEventListener('click', onShare);
     }
     await load();
+    const want = params && params.get('share');                     // 1.6.0：从数字孪生页点“分享”过来
+    if(want && B.data && B.data.can_edit){ history.replaceState(null, '', '#/screens'); shareForm(null, want); }
   }
 };
 
@@ -103,7 +105,7 @@ function newScreen(){
 
 /* ---------------- 分享链接 ---------------- */
 function renderShares(){
-  const el = B.el.querySelector('#scShares'), names = {}; B.data.screens.forEach(s => { names[s.id] = s.name; });
+  const el = B.el.querySelector('#scShares'), names = {}; B.data.screens.concat(B.data.twins || []).forEach(s => { names[s.id] = '数字孪生 · ' + s.name; }); B.data.screens.forEach(s => { names[s.id] = s.name; });
   if(!B.shares.length){ el.innerHTML = '<div class="empty">还没有分享链接</div>'; return; }
   const now = Date.now() / 1000;
   el.innerHTML = `<table class="tbl"><thead><tr><th>名称</th><th>包含的大屏</th><th>访问</th><th>有效期</th><th>访问次数</th><th>状态</th><th></th></tr></thead><tbody>${B.shares.map(s => {
@@ -132,6 +134,7 @@ function shareForm(s, only){
   const html = `
     <div class="field"><label for="sh_name">名称</label><input class="input" id="sh_name" maxlength="40" value="${esc(s ? s.name : '')}" placeholder="例如：一楼值班室电视"></div>
     <div class="field"><label>包含的大屏（多选时页头可切换，也可自动轮播）</label>${r.screens.map(x => `<label class="check"><input type="checkbox" class="sh_sc" value="${esc(x.id)}" ${ids.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>
+    ${(r.twins || []).length ? `<div class="field"><label>数字孪生站点（3D 实景，按状态实时着色）</label>${r.twins.map(x => `<label class="check"><input type="checkbox" class="sh_sc" value="${esc(x.id)}" ${ids.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>` : ''}
     <div class="row2"><div class="field"><label for="sh_rot">自动轮播（秒，0 = 不轮播）</label><input class="input" id="sh_rot" type="number" min="0" max="3600" value="${s ? s.rotate : 0}"></div>
       <div class="field"><label for="sh_theme">色系</label><select class="input" id="sh_theme"><option value="">按各大屏设置</option>${Object.entries(r.themes).filter(([k]) => k !== 'auto').map(([k, n]) => `<option value="${k}" ${s && s.theme === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>
     <div class="field"><label for="sh_pw">访问密码${s && s.password ? '（已设置；留空不修改）' : '（留空 = 打开链接即可查看）'}</label><input class="input" id="sh_pw" type="password" autocomplete="new-password" minlength="4" maxlength="64">
@@ -147,7 +150,7 @@ function shareForm(s, only){
     const exp = b.querySelector('#sh_exp').value; body.expires = exp ? Math.floor(new Date(exp).getTime() / 1000) : 0;
     const pw = b.querySelector('#sh_pw').value; if(pw) body.password = pw;
     if(s){ body.enabled = b.querySelector('#sh_en').checked; body.new_token = b.querySelector('#sh_new').checked; const c = b.querySelector('#sh_clear'); if(c && c.checked) body.clear_password = true; }
-    if(!body.screens.length){ err.textContent = '请至少选择一块大屏'; return; }
+    if(!body.screens.length){ err.textContent = '请至少选择一块大屏或一个数字孪生站点'; return; }
     btn.disabled = true;
     try{
       const x = await M.api(s ? `/api/admin/screens/shares/${s.id}/update` : '/api/admin/screens/shares', body);

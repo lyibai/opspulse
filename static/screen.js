@@ -395,18 +395,115 @@ function shell(){
     <div class="clock"><div class="t num" id="clkT">--:--:--</div><div class="d" id="clkD"></div></div></div></header>
     <main class="grid-main" id="gm"></main>
     <footer class="ft"><span class="st0" id="ftSt"><i></i><span>系统运行正常</span></span><div class="mq" id="mq"><div></div></div><span class="rf num">DATA REFRESH ${c.refresh || 30}s</span></footer></div>
-  <div class="tools" id="tools">${MODE === 'user' ? '<a href="/#/screens">返回控制台</a>' : ''}${S.canEdit && !S.editing ? '<button type="button" id="tEdit">编辑大屏</button>' : ''}<button type="button" id="tFs">全屏（F）</button></div>`;
+  <div class="tools" id="tools">${MODE === 'user' ? `<a href="/#/${isTwin() ? 'twin' : 'screens'}">返回控制台</a>` : ''}${S.canEdit && !S.editing ? '<button type="button" id="tEdit">编辑大屏</button>' : ''}<button type="button" id="tFs">全屏（F）</button></div>`;
   document.title = (c.name || '') + ' · ' + title;
   $('.themes').addEventListener('click', e => { const b = e.target.closest('button'); if(!b) return;
-    try{ localStorage.setItem(themeKey(), b.dataset.t); }catch(x){} if(S.editing){ S.cfg.theme = b.dataset.t; markDirty(); renderEditor(); } applyTheme(); paint(); });
+    try{ localStorage.setItem(themeKey(), b.dataset.t); }catch(x){} if(S.editing){ S.cfg.theme = b.dataset.t; markDirty(); renderEditor(); } applyTheme();
+    if(isTwin()){ twMount(); } paint(); });
   const tabsEl = $('.hd-tabs'); if(tabsEl) tabsEl.addEventListener('click', e => { const a = e.target.closest('a[data-i]'); if(!a) return;
     if(MODE === 'share'){ e.preventDefault(); switchTo(+a.dataset.i); } else if(S.dirty && !confirm('有未保存的修改，确定离开？')) e.preventDefault(); });
   $('#tFs').onclick = toggleFs;
   const te = $('#tEdit'); if(te) te.onclick = () => { location.search = (location.search ? location.search + '&' : '?') + 'edit=1'; };
   applyTheme(); fit(); grid(); tick();
 }
+/* ------------------------------------------------------------------ 1.6.0 数字孪生站点（/screen/twin-<id>、分享链接） */
+const TWS = {r3:null, light:null, sel:null, mode:null, view:null};
+let tw3P = null;
+function twLoad3d(){
+  if(window.Twin3D) return Promise.resolve(true);
+  if(tw3P) return tw3P;
+  const one = src => new Promise((ok, no) => { const x = document.createElement('script'); x.src = src; x.onload = ok; x.onerror = no; document.head.appendChild(x); });
+  tw3P = one('/static/three-bundle.js').then(() => one('/static/twin3d.js')).then(() => true).catch(() => false);
+  return tw3P;
+}
+const isTwin = () => S.cfg && S.cfg.kind === 'twin';
+function twinLayout(){
+  return `<div class="tw-scr"><div class="tw-stage" id="twStage"><div class="tw3" id="tw3"></div><svg id="twSvg"></svg>
+      <div class="tw-legend">${['ok','warn','crit','offline','maint'].map(k => `<span><i class="tw-dot st-${k}"></i>${TwinCore.ST_LABEL[k]}</span>`).join('')}</div>
+      <div class="tw-tip" id="twTip" hidden></div><div id="twCard"></div></div>
+    <div class="tw-scr-side">
+      <section class="pn"><div class="pn-h"><i class="bar"></i><b>站点概况</b><span class="en">SITE STATUS</span></div><div class="pn-b" id="twK"></div></section>
+      <section class="pn"><div class="pn-h"><i class="bar"></i><b>区域状态</b><span class="en">ZONES</span></div><div class="pn-b" id="twZ"></div></section>
+      <section class="pn grow"><div class="pn-h"><i class="bar"></i><b>实时告警</b><span class="en">LIVE ALERTS</span></div><div class="pn-b"><div class="tw-scr-list scroll" id="twA"></div></div></section></div></div>`;
+}
+function twObj(id){ return S.data && S.data.objects && S.data.objects[id]; }
+function twMount(){
+  const stage = $('#twStage'); if(!stage) return;
+  const light = document.documentElement.dataset.theme === 'glacier', c = S.cfg.site;
+  const use3d = window.Twin3D && Twin3D.supported() && Q.get('mode') !== '2d';
+  if(use3d){
+    $('#twSvg').style.display = 'none'; $('#tw3').style.display = '';
+    if(TWS.r3 && TWS.light === light && TWS.site === c && TWS.host === $('#tw3')){ TWS.r3.resize(); return; }
+    if(TWS.r3) TWS.r3.dispose();
+    TWS.light = light; TWS.site = c; TWS.host = $('#tw3');
+    TWS.r3 = Twin3D.create($('#tw3'), {light, autoRotate: !S.editing && Q.get('rotate3d') !== '0', roomKinds: S.cfg.room_kinds,
+      nameOf: id => (twObj(id) || {}).name || '',
+      onPick: h => { TWS.sel = h; TWS.r3.setSel(h); twCard(); },
+      onHover: (h, e) => twTip(h, e)});
+    TWS.r3.setSite(c);
+    if(S.data) TWS.r3.setData(S.data);
+  } else {
+    $('#tw3').style.display = 'none'; $('#twSvg').style.display = '';
+    const W = stage.clientWidth, H = stage.clientHeight;
+    TWS.view = TwinCore.fit(c, W, H, 40);
+    TwinCore.render($('#twSvg'), {cfg: c, data: S.data, view: TWS.view, sel: TWS.sel, roomKinds: S.cfg.room_kinds, W, H});
+  }
+}
+function twTip(h, e){
+  const el = $('#twTip'); if(!el) return;
+  if(!h || !(h.obj || h.t === 'item')){ el.hidden = true; return; }
+  const c = S.cfg.site, id = h.obj || ((c.items || []).find(i => i.id === h.id) || {}).obj, o = twObj(id);
+  if(!o){ el.hidden = true; return; }
+  const st = o.maint ? 'maint' : o.st;
+  el.innerHTML = `<b>${esc(o.name)}</b> <i class="tw-dot st-${st}"></i> ${TwinCore.ST_LABEL[st]}${o.alerts ? o.alerts.slice(0, 2).map(a => `<div>${esc(a.t)}</div>`).join('') : ''}`;
+  el.hidden = false;
+  const r = $('#twStage').getBoundingClientRect();
+  el.style.left = Math.min(e.clientX - r.left + 14, r.width - el.offsetWidth - 6) + 'px'; el.style.top = Math.max(6, e.clientY - r.top - el.offsetHeight - 10) + 'px';
+}
+function twCard(){
+  const box = $('#twCard'); if(!box) return;
+  const h = TWS.sel, c = S.cfg.site;
+  if(!h){ box.innerHTML = ''; return; }
+  let html = '';
+  if(h.t === 'rack' && !h.obj){ const k = (c.racks || []).find(x => x.id === h.id); if(!k){ box.innerHTML = ''; return; }
+    html = `<h4>机柜 ${esc(k.name)}</h4><div class="kv">${(k.items || []).map(i => { const o = twObj(i.obj), st = o ? (o.maint ? 'maint' : o.st) : 'none';
+      return `<span>${i.u + i.h - 1}U</span><b><i class="tw-dot st-${st}"></i> ${esc(o ? o.name : '—')}</b>`; }).join('') || '<span>空机柜</span><b></b>'}</div>`; }
+  else { const id = h.obj || ((c.items || []).find(i => i.id === h.id) || {}).obj, o = twObj(id); if(!o){ box.innerHTML = ''; return; }
+    const st = o.maint ? 'maint' : o.st, kv = [];
+    if(o.cpu != null) kv.push(['CPU', o.cpu + '%']); if(o.mem != null) kv.push(['内存', o.mem + '%']); if(o.disk != null) kv.push(['磁盘', Math.round(o.disk) + '%']);
+    (o.items || []).forEach(i => kv.push([i.n, i.v + (i.u ? ' ' + i.u : '')]));
+    html = `<h4><i class="tw-dot st-${st}"></i>${esc(o.name)}</h4><div class="kv">${kv.map(x => `<span>${esc(x[0])}</span><b>${esc(String(x[1]))}</b>`).join('')}</div>
+      ${(o.alerts || []).map(a => `<div style="margin-top:6px;color:var(--${a.lv === 'crit' ? 'danger' : 'warn'})">${esc(a.t)}</div>`).join('')}`; }
+  box.innerHTML = `<div class="tw-scr-card"><span class="x" id="twX">×</span>${html}</div>`;
+  $('#twX').onclick = () => { TWS.sel = null; if(TWS.r3) TWS.r3.setSel(null); twCard(); };
+}
+function twPaint(){
+  const D = S.data, c = S.cfg.site; if(!D) return;
+  if(TWS.r3) TWS.r3.setData(D); else if(Q.get('mode') === '2d' || tw3P === null || window.Twin3D) twMount();
+  const cnt = D.counts || {}, tot = Object.values(cnt).reduce((a, b) => a + b, 0);
+  const kpi = (n, v, st) => `<div class="tw-scr-kpi ${st ? 'st-' + st : ''}"><b class="num">${v}</b><span>${n}</span></div>`;
+  $('#twK').innerHTML = `<div class="tw-scr-kpis">${kpi('设备', tot)}${kpi('正常', cnt.ok || 0, 'ok')}${kpi('告警', (cnt.warn || 0) + (cnt.crit || 0), cnt.crit ? 'crit' : cnt.warn ? 'warn' : '')}${kpi('离线', cnt.offline || 0, cnt.offline ? 'offline' : '')}</div>`;
+  const inRoom = (r, o) => o.x >= r.x && o.x < r.x + r.w && o.y >= r.y && o.y < r.y + r.h;
+  $('#twZ').innerHTML = `<div class="tw-scr-rooms">${(c.rooms || []).map(r => {
+    const ids = (c.racks || []).filter(k => inRoom(r, k)).flatMap(k => (k.items || []).map(i => i.obj)).concat((c.items || []).filter(i => inRoom(r, i)).map(i => i.obj));
+    const sts = ids.map(id => { const o = twObj(id); return o ? (o.maint ? 'maint' : o.st) : 'none'; }), st = TwinCore.worst(sts);
+    return `<div class="tw-scr-room"><i class="tw-dot st-${st}"></i><span>${esc(r.name || S.cfg.room_kinds[r.kind] || '')}</span><b>${ids.length}</b></div>`; }).join('') || '<div class="empty">未划分区域</div>'}</div>`;
+  const al = D.alerts || [];
+  $('#twA').innerHTML = al.length ? al.map(a => `<div class="tw-scr-li"><i class="tw-dot st-${a.lv}"></i><span>${esc(a.target)}</span><em class="st-${a.lv}">${a.lv === 'crit' ? '严重' : '警告'}</em><small>${esc(a.t)}</small></div>`).join('')
+    : '<div class="empty">站点运行正常，暂无告警</div>';
+  if(TWS.sel) twCard();
+  status();
+}
 function grid(){
   const c = S.cfg, gm = $('#gm'); gm.style.setProperty('--rows', c.rows || 20);
+  if(isTwin()){
+    if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
+    gm.innerHTML = twinLayout(); TWS.sel = null;
+    const go = () => { twMount(); if(S.data) twPaint(); };
+    if(Q.get('mode') !== '2d') twLoad3d().then(go); else go();
+    return;
+  }
+  if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
   gm.innerHTML = (c.widgets || []).map(w => { const d = W[w.type] || {}; const cat = S.cat[w.type] || {};
     return `<section class="pn ${d.bare ? 'bare' : ''} ${S.sel === w.id ? 'sel' : ''}" data-id="${esc(w.id)}" style="${place(w)}">${d.bare ? '' :
       `<div class="pn-h"><i class="bar"></i><b>${esc(w.title || cat.name || w.type)}</b><span class="en">${esc(d.en || '')}</span><span class="x"></span></div>`}
@@ -417,6 +514,7 @@ function grid(){
 function place(w){ return `grid-column:${w.x + 1} / span ${w.w};grid-row:${w.y + 1} / span ${w.h}`; }
 function paint(only){
   const D = S.data; if(!D) return;
+  if(isTwin()){ if($('#twK')) twPaint(); return; }
   (S.cfg.widgets || []).forEach(w => {
     if(only && only !== w.id) return;
     const sec = document.querySelector(`.pn[data-id="${CSS.escape(w.id)}"]`); if(!sec) return;
@@ -741,7 +839,7 @@ async function boot(){
   if(rot >= 10 && S.screens.length > 1 && MODE === 'share'){ clearInterval(S.rot); S.rot = setInterval(() => switchTo((S.idx + 1) % S.screens.length), rot * 1000); }
 }
 let rz = 0;
-window.addEventListener('resize', () => { fit(); clearTimeout(rz); rz = setTimeout(() => { if(S.editing) gridBg(); [...document.querySelectorAll('.pn-b')].forEach(b => { b.__html = null; }); paint(); }, 120); });
+window.addEventListener('resize', () => { fit(); clearTimeout(rz); rz = setTimeout(() => { if(isTwin()){ twMount(); return; } if(S.editing) gridBg(); [...document.querySelectorAll('.pn-b')].forEach(b => { b.__html = null; }); paint(); }, 120); });
 document.addEventListener('keydown', e => { if((e.key === 'f' || e.key === 'F') && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName || '') && !e.ctrlKey && !e.metaKey) toggleFs(); });
 document.addEventListener('fullscreenchange', () => setTimeout(() => window.dispatchEvent(new Event('resize')), 60));
 let idle = 0;

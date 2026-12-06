@@ -81,6 +81,38 @@ Overview → **Big screens** is the "IT Systems Operations Monitoring Center" fo
 - **Design with AI**: opens the AI assistant with the screen attached; its layout is saved after an administrator approves it. External AI: copy the JSON brief from "JSON / external AI" and paste the answer back, or call `list_screens` / `get_screen` / `save_screen` with an AI access token.
 - **Share links** (administrators): one or more screens, optional access password (remembered for 30 days in that browser), expiry, rotation, fixed scheme and on-call phone numbers. Shared data follows the creating administrator's scope but leaves out collection errors, website addresses and ticket descriptions; the link stops working if that administrator is disabled.
 
+### 3.5a Digital twin (1.6)
+
+The "Digital twin" menu item has two tabs: "Digital twin" and "Big screens" (all existing big screens are kept).
+
+- **Sites**: each site is a 3D model of a machine room or plant, made of:
+  - areas: machine room, office, production, solar and power, cloud;
+  - racks: the front shows each device's panel and indicator light at its rack units;
+  - field devices: UPS, precision air conditioning, PDU, temperature and humidity sensor, camera, door access, production-line PLC, solar inverter, energy meter, printer, access point.
+  The overview has one card per site with object, rack and status counts.
+- **Live status**:
+  - devices, indicator lights and floor rings take the monitoring status colour; critical and offline items pulse;
+  - hovering shows key metrics;
+  - clicking a device or rack flies the camera to it and shows its details, the rack elevation and a "Trend" button on the right;
+  - "Needs attention" lists every object with an alert.
+- **3D and 2.5D**:
+  - 3D is the default; you can rotate, pan and zoom;
+  - 2.5D is an isometric plan, used automatically when the browser has no WebGL;
+  - the three.js library used for 3D is served by this installation (about 200 KB compressed, downloaded only when 3D opens), so nothing is loaded from external sites.
+- **Generate and edit** (administrators):
+  - "Generate from groups" creates one site per group: servers, switches and firewalls go into racks; other devices are placed in the machine room, office, production or solar area by type;
+  - "Edit layout" lets you drag racks, devices and areas, add or remove racks, areas and devices, mount objects at chosen rack units, and change the site size and group;
+  - a layout with overlapping rack units cannot be saved.
+- **Design with AI**:
+  - "AI design" draws a new site from a description;
+  - "AI redraw" redraws the current site.
+  The layout is saved after an administrator approves it. External AI tools use `list_twins` / `get_twin` / `save_twin` / `generate_twins` with an AI access token.
+- **Wall display and sharing**:
+  - "Wall display" opens the site full screen with site status, zones and live alerts beside it; the 3D view turns slowly;
+  - "Share" creates a link that opens without signing in, with the same options as big screens: password, expiry, rotation and colour scheme;
+  - one link can combine big screens and sites.
+- **Permissions**: read-only and group accounts see only their objects; sites without visible objects are hidden.
+
 ### 3.6 Tickets and on-call (1.4)
 
 Operations → **Tickets & On-call**.

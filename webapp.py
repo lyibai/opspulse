@@ -52,6 +52,7 @@ import ldapauth
 import radius
 import reports
 import rollup
+import twin
 import sites as sitesmod
 import webauthn
 import monitor_db as mdb
@@ -491,6 +492,7 @@ def get_trend_summary(q, scope=None):
 
 ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+twin.register(latest=lambda scope=None: get_latest(scope))
 
 
 def server_status_map(conn):
@@ -812,6 +814,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"groups": grp.tree_view(conn, sc), "scope": sc.summary()})
             finally:
                 conn.close()
+        if path == "/api/twins" or path.startswith("/api/twins/"):   # 1.6.0: digital twin
+            return self.twins_get(u, sc, path)
         if path == "/api/trend":                                     # 1.5.0: long-term trends
             return self.send(200, get_trend(q, None if sc.everything else sc))
         if path == "/api/trend/summary":
@@ -1224,7 +1228,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
         data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
-                                               path.startswith("/api/admin/screens")) and u["role"] == "admin" else MAX_BODY)
+                                               path.startswith("/api/admin/screens") or path.startswith("/api/admin/twins")) and u["role"] == "admin" else MAX_BODY)
         msg = demo.post_denied(u["username"], path, data)               # 1.4.1: demo visitors
         if msg:
             raise HttpError(403, msg)
@@ -1263,6 +1267,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(403, msg)
         if path.startswith("/api/admin/screens"):
             return self.screens_admin_post(u, path, data)
+        if path.startswith("/api/admin/twins"):                          # 1.6.0: digital twin
+            return self.twins_admin_post(u, path, data)
         if path.startswith("/api/admin/tickets") or path.startswith("/api/admin/oncall"):
             return self.tickets_admin_post(u, path, data)
         if path == "/api/admin/auth":
@@ -1464,6 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/screens":
                 items = screens.list_screens(conn)
                 return self.send(200, {"screens": items, "catalog": screens.catalog(), "themes": screens.THEME_LABEL,
+                                       "twins": [{"id": twin.screen_id(x), "name": x["name"]} for x in twin.list_sites(conn)],
                                        "branding": self.screen_branding(conn), "can_edit": u["role"] == "admin",
                                        "cols": screens.COLS, "help": screens.SCHEMA_HELP})
             if path == "/api/screens/catalog":
@@ -1471,6 +1478,17 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/screens/([a-z0-9-]{2,32})(/data)?$", path)
             if not m:
                 raise HttpError(404, "not found")
+            site = twin.site_for_screen(conn, m.group(1))                  # 1.6.0: a digital twin site as a screen
+            if site is not None:
+                scope = None if sc.everything else sc
+                if scope is not None and not twin.visible_sites(scope, [site]):
+                    raise HttpError(404, "站点不存在或无权查看")
+                if m.group(2):
+                    return self.send(200, twin.screen_data(scope, site, cache_key="u:" + u["username"]))
+                return self.send(200, {"screen": twin.as_screen(site), "branding": self.screen_branding(conn), "catalog": screens.catalog(),
+                                       "themes": screens.THEME_LABEL, "can_edit": False, "cols": screens.COLS,
+                                       "tabs": [{"id": twin.screen_id(x), "name": x["name"]} for x in twin.visible_sites(scope, twin.list_sites(conn))],
+                                       "help": "", "user": u["username"], "groups": []})
             s = screens.get_screen(conn, m.group(1))
             if not s:
                 raise HttpError(404, "大屏不存在")
@@ -1507,6 +1525,69 @@ class Handler(BaseHTTPRequestHandler):
     def public_base(self):
         host = self.site_name()
         return ("https://" + host) if host else ""
+
+    # ---- 1.6.0: digital twin
+    def twins_get(self, u, sc, path):
+        scope = None if sc.everything else sc
+        conn = mdb.connect()
+        try:
+            sites = twin.list_sites(conn)
+            if path == "/api/twins":
+                vis = twin.visible_sites(scope, sites)
+                return self.send(200, {"sites": twin.overview(scope, vis), "can_edit": u["role"] == "admin",
+                                       "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS})
+            m = re.match(r"^/api/twins/([a-z0-9]{2,20})(/data)?$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            site = next((x for x in sites if x["id"] == m.group(1)), None)
+            if not site or (scope is not None and site not in twin.visible_sites(scope, [site])):
+                raise HttpError(404, "站点不存在或无权查看")
+            if m.group(2):
+                return self.send(200, twin.data(scope, site, cache_key="u:" + u["username"]))
+            cfg = site["cfg"]
+            if scope is not None:                                  # leave out objects the viewer may not see
+                seen = {s["id"] for s in mdb.list_servers(conn) if scope.sees(s)}
+                cfg = dict(cfg, racks=[dict(k, items=[i for i in k.get("items") or [] if i["obj"] in seen]) for k in cfg.get("racks") or []],
+                           items=[i for i in cfg.get("items") or [] if not i.get("obj") or i["obj"] in seen])
+            out = {"site": dict(site, cfg=cfg), "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "can_edit": u["role"] == "admin",
+                   "tabs": [{"id": x["id"], "name": x["name"]} for x in twin.visible_sites(scope, sites)]}
+            if u["role"] == "admin":
+                out["catalog"] = twin.catalog(conn)
+                out["groups"] = screens.groups_list(conn)
+            return self.send(200, out)
+        finally:
+            conn.close()
+
+    def twins_admin_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/twins":
+                    sid = twin.save_site(conn, data, u["username"])
+                    self.audit(u, "twin_create", sid, str(data.get("name") or "")[:40])
+                    return self.send(200, {"ok": True, "id": sid})
+                if path == "/api/admin/twins/generate":
+                    ids = twin.generate(conn, u["username"], replace=bool(data.get("replace")))
+                    self.audit(u, "twin_generate", "", "%d 个站点%s" % (len(ids), "（覆盖）" if data.get("replace") else ""))
+                    return self.send(200, {"ok": True, "ids": ids})
+                if path == "/api/admin/twins/order":
+                    twin.reorder(conn, data.get("ids") or [])
+                    return self.send(200, {"ok": True})
+                m = re.match(r"^/api/admin/twins/([a-z0-9]{2,20})(/delete)?$", path)
+                if not m:
+                    raise HttpError(404, "not found")
+                if m.group(2):
+                    if not twin.delete_site(conn, m.group(1)):
+                        raise HttpError(404, "站点不存在")
+                    self.audit(u, "twin_delete", m.group(1), "")
+                    return self.send(200, {"ok": True})
+                twin.save_site(conn, data, u["username"], m.group(1))
+                self.audit(u, "twin_update", m.group(1), str(data.get("name") or "")[:40])
+                return self.send(200, {"ok": True, "id": m.group(1)})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
 
     def screens_admin_post(self, u, path, data):
         conn = mdb.connect()
@@ -1611,7 +1692,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(401 if data_part else 200, {"need_password": True, "name": r["name"],
                                                              "branding": {"logo": br["logo"], "theme_default": br["theme_default"]}})
             ids = json.loads(r["screens"] or "[]")
-            items = [s for s in (screens.get_screen(conn, i) for i in ids) if s]
+            items = []
+            for i in ids:                                                  # 1.6.0: screens and digital twin sites
+                t = twin.site_for_screen(conn, i)
+                x = (twin.as_screen(t) if t else None) if str(i).startswith(twin.SCREEN_PREFIX) else screens.get_screen(conn, i)
+                if x:
+                    if t:
+                        x["_site"] = t
+                    items.append(x)
             if not items:
                 raise HttpError(404, "分享的大屏已被删除")
             if not data_part:
@@ -1625,6 +1713,9 @@ class Handler(BaseHTTPRequestHandler):
             if not s:
                 raise HttpError(404, "这个分享链接不包含该大屏")
             sc = grp.scope_for(conn, {"username": owner["username"], "role": owner["role"]})
+            if s.get("_site"):
+                site = s["_site"]
+                return self.send(200, twin.screen_data(None if sc.everything else sc, site, cache_key="s:%s" % r["id"], public=True))
             sc = screens.group_scope(conn, None if sc.everything else sc, s["cfg"].get("group") or 0)
         finally:
             conn.close()
@@ -4150,6 +4241,24 @@ def apply_config(username, tool, args, secrets):
                 sid = h.result[1]["id"]
             return True, "已%s大屏「%s」（%d 个组件），打开：/screen/%s" % ("更新" if exists else "创建", a.get("name"),
                                                                len(a.get("widgets") or []), sid)
+        if tool == "save_twin":                         # 1.6.0
+            sid = str(a.get("id") or "")
+            body = {"name": a.get("name"), "cfg": {k: a[k] for k in ("w", "h", "group", "rooms", "racks", "items") if k in a}}
+            conn = mdb.connect()
+            try:
+                exists = bool(sid and twin.get_site(conn, sid))
+            finally:
+                conn.close()
+            if exists:
+                h.admin_post(u, "/api/admin/twins/%s" % sid, body)
+            else:
+                h.admin_post(u, "/api/admin/twins", body)
+                sid = h.result[1]["id"]
+            return True, "已%s数字孪生站点「%s」（%d 个机柜、%d 台现场设备），打开：/#/twin?site=%s" % (
+                "更新" if exists else "创建", a.get("name"), len(a.get("racks") or []), len(a.get("items") or []), sid)
+        if tool == "generate_twins":
+            h.admin_post(u, "/api/admin/twins/generate", {"replace": bool(a.get("replace"))})
+            return True, "已按分组生成 %d 个数字孪生站点" % len(h.result[1]["ids"])
         if tool == "create_ticket":
             h.tickets_post(u, "/api/tickets", {k: a[k] for k in ("title", "descr", "priority", "category", "target", "assignee")
                                                if k in a})

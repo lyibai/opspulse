@@ -55,6 +55,8 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 | `secsched.py` | 安全检查排期：频率、时段、不检查日期、按分组 / 服务器覆盖 |
 | `scan_node.py` | 扫描节点上执行 Trivy 的脚本（由平台上传执行，只回传精简结果） |
 | `storage.py` | 数据保留、精简、清理、磁盘空间保护 |
+| `twin.py` | 数字孪生（1.6）：站点布局（区域、机柜 U 位、现场设备）、设备类型推测、按分组自动布局、实时状态、作为大屏与分享 |
+| `static/twin.js`、`twin-core.js`、`twin3d.js`、`three-bundle.js` | 数字孪生页面、2.5D 绘制与编辑、3D 视图（three.js 本地打包，见 THIRD_PARTY_NOTICES.md） |
 | `rollup.py` | 长期趋势（1.5）：小时 / 日汇总的生成、补算、清理，按时间跨度自动选精度读取，区间汇总 |
 | `ai.py` | 内置 AI 助手：OpenAI 兼容接口、工具调用、只读命令、需确认的变更 |
 | `agentapi.py` | 外部 AI 接入：访问令牌、MCP / REST 工具、漏洞修复与运维申请（确认、执行、报告） |
@@ -95,6 +97,7 @@ Nginx（宝塔或系统 Nginx）── 反向代理 ──▶ 127.0.0.1:8899（-
 |---|---|
 | `servers`、`templates`、`known_devices` | 监控对象、监控模板、设备识别缓存 |
 | `snapshots` | 采集快照（明细 → 精简 → 清理，见 `storage.py`） |
+| `twin_sites` | 数字孪生站点（1.6）：名称、排序、布局 JSON |
 | `rollups` | 小时 / 日汇总（1.5）：服务器和网站每个时段的样本数、成功数、各指标平均值与峰值 |
 | `alert_state`、`alert_events`、`maintenance` | 当前告警、告警历史、维护窗口 |
 | `sites`、`site_checks` | 网站与检查结果 |

@@ -1607,6 +1607,31 @@ def t_save_screen(ctx, a):
                                                          "ticker", "rows", "widgets") if k in a})
 
 
+def t_twins(ctx, a):                                           # 1.6.0 digital twin
+    import ai
+    return ai.tool_data("get_twins", {}, ctx["scope"])
+
+
+def t_twin(ctx, a):
+    import ai
+    return ai.tool_data("get_twin", {"id": a.get("id")}, ctx["scope"])
+
+
+def t_save_twin(ctx, a):
+    if ctx["scope"] is not None:
+        raise ToolError("只有管理员账号的令牌可以修改数字孪生")
+    for k in ("rooms", "racks", "items"):
+        if k in a and not isinstance(a[k], list):
+            raise ToolError("%s 必须是完整列表" % k)
+    return _apply(ctx, "save_twin", {k: a[k] for k in ("id", "name", "w", "h", "group", "rooms", "racks", "items") if k in a})
+
+
+def t_generate_twins(ctx, a):
+    if ctx["scope"] is not None:
+        raise ToolError("只有管理员账号的令牌可以生成数字孪生")
+    return _apply(ctx, "generate_twins", {"replace": bool(a.get("replace"))})
+
+
 def t_tickets(ctx, a):
     import ai
     return ai.tool_data("list_tickets", {"status": a.get("status"), "q": a.get("q")}, ctx["scope"])
@@ -1660,6 +1685,16 @@ TOOLS = [
     ("list_screens", "read", t_screens, "大屏（运行状态监控中心）：已有大屏列表、组件目录（类型、默认 / 最小尺寸、属性选项）和布局规则。设计或修改大屏前先调用。",
      {}, []),
     ("get_screen", "read", t_screen, "一块大屏的完整布局 JSON（修改后用 save_screen 整体保存）。", {"id": _S}, ["id"]),
+    ("list_twins", "read", t_twins, "数字孪生：站点列表、设备类型、区域类型、布局规则，以及所有监控对象（推测的设备类型、分组）。设计或重画站点前先调用。", {}, []),
+    ("get_twin", "read", t_twin, "一个数字孪生站点的完整布局（区域、机柜及 U 位、地面设备），修改后用 save_twin 整体保存。", {"id": _S}, ["id"]),
+    ("save_twin", "manage", t_save_twin,
+     "创建（不传 id）或整体替换（传已有 id）一个数字孪生站点（需管理员账号的令牌）。坐标单位为格（约 0.6 m）；rooms、racks、items 必须是完整列表；"
+     "机柜 items 为 {obj, u（最下面一格，1 = 底部）, h}，U 位不能重叠；地面设备为 {obj, kind, x, y, label}；obj 必须是 list_twins 里的监控对象 ID。",
+     {"id": _S, "name": _S, "w": {"type": "integer"}, "h": {"type": "integer"}, "group": {"type": "integer"},
+      "rooms": {"type": "array", "items": {"type": "object"}}, "racks": {"type": "array", "items": {"type": "object"}},
+      "items": {"type": "array", "items": {"type": "object"}}}, ["name", "w", "h"]),
+    ("generate_twins", "manage", t_generate_twins, "按分组自动生成数字孪生站点（每个分组一个站点）；replace=true 时同时重画已有站点（需管理员账号的令牌）。",
+     {"replace": {"type": "boolean"}}, []),
     ("list_tickets", "read", t_tickets, "工单列表（编号、标题、优先级 P1–P4、状态、处理人、关联对象、SLA）和当前值班人员。",
      {"status": {"type": "string", "enum": ["open", "all", "new", "processing", "pending", "resolved", "closed"]}, "q": _S}, []),
     ("save_screen", "manage", t_save_screen,

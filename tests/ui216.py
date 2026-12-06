@@ -114,6 +114,7 @@ async def main():
             pg.on("pageerror", lambda e: errs.append(str(e)))
             await login(pg, "admin", "Bootstrap-Pass-1")
             check("侧边栏有“AI 接入”", await pg.locator('#nav a[data-route=agent]').count() == 1)
+            await pg.evaluate("r => { const g = document.querySelector('#nav a[data-route=' + r + ']').closest('.nav-group.folded'); if(g) g.querySelector('.nav-sec').click(); }", "agent")   # 菜单分组折叠后先展开
             await pg.click('#nav a[data-route=agent]')
             await pg.wait_for_selector("#agConn code")
             t = await pg.inner_text("#agConn")

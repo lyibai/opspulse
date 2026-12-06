@@ -37,7 +37,7 @@ const ROUTES = {
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  system:{title:'系统设置',admin:true}, screens:{title:'监控大屏'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'},
+  system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -480,7 +480,7 @@ function route(){
   let r = ROUTES[name] ? name : 'overview';
   if(ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) r = 'overview';
   Object.keys(ROUTES).forEach(k=>{ $('view-'+k).hidden = k !== r; });
-  document.querySelectorAll('#nav a[data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route === r));
+  document.querySelectorAll('#nav a[data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route === r || (a.dataset.also || '').split(',').includes(r)));
   const ag = document.querySelector('#nav a.active') && document.querySelector('#nav a.active').closest('.nav-group.folded');
   if(ag) setNavFold(ag, false, true);                                  // 打开的页面所在分组自动展开
   document.querySelectorAll('#tabbar a[data-tab]').forEach(a=>a.classList.toggle('active', a.dataset.tab === r));
