@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 — 07/12/2026 (Standard line, branch `release/1.6`)
+
+- Commercial pack in `docs/commercial/`: editions and product lines, system requirements from load tests, ordering and activation, support policy, privacy and data handling, security overview, upgrade and rollback, deployment guide; licence agreement 1.1 (draft for legal review). Developer: Lyibai.com.
+- One-command deployment per product line: `deploy/get.sh` downloads the line's code into a new folder and runs the installer (install, `--upgrade`, `--uninstall`, `--dry-run`, `--ref`).
+- System → Licence shows the software version and the developer.
+- Load test tool `tools/loadtest.py` and the 1.6 baseline reports (`docs/loadtest/`).
+
 ## 1.6.0 — 07/12/2026
 
 - Digital twin: a 3D model of every site — machine rooms, offices, production and solar areas, racks with each device at its rack units, and field devices (UPS, precision air conditioning, PDUs, sensors, cameras, door access, PLCs, inverters, meters, printers, access points) — coloured by live monitoring status, with glowing status rings, pulsing critical items, hover metrics, click-to-fly details, rack elevations and trends. A 2.5D isometric view is used for editing and when WebGL is not available.

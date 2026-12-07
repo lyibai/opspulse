@@ -2,6 +2,10 @@
 
 **Server monitoring · Security · AI operations — self-hosted, in one small package.**
 
+Developed by [Lyibai.com](https://lyibai.com).
+
+**Product lines:** Standard 1.6 (`release/1.6`, up to ~200 objects) · Scale 1000 1.7 (`scale-1000`) · Scale 5000 2.0 (`scale-5000`) — see [docs/commercial](docs/commercial/README.md).
+
 [中文说明](README.zh-CN.md)
 
 OpsPulse is a self-hosted console for monitoring Linux / Windows servers, network devices and websites, finding security problems on them, and fixing them — by hand or through an AI assistant that works only with an administrator's confirmation.
@@ -84,3 +88,7 @@ Linux with systemd, Python 3.6+, 1 GB RAM (2 GB+ if Trivy runs on the same serve
 ## Licence
 
 OpsPulse is commercial, source-available software. The Free edition may be used at no cost within its limits; larger use requires a paid licence. See [LICENSE](LICENSE). Bundled xterm.js is MIT-licensed (`static/LICENSE-xterm*.txt`).
+
+Commercial pack (editions, requirements, activation, support, privacy, security, upgrade): [docs/commercial](docs/commercial/README.md).
+
+© 2026 Kai Fu (Lyibai.com). OpsPulse is developed by Lyibai.com.

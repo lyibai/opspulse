@@ -23,6 +23,7 @@ import monitor_db as mdb
 
 FREE_NODES = 5
 EDITIONS = {"free": "免费版", "pro": "专业版", "enterprise": "企业版"}
+DEVELOPER = "Lyibai.com"                      # shown on the licence page and in the documents
 
 # Vendor public key (RSA-2048). The matching private key is kept by the vendor only and is never part of the source.
 PUBLIC_N = int(

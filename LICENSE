@@ -1,80 +1,119 @@
 OpsPulse Commercial Licence / OpsPulse 商业许可协议
-Version 1.0 — 04/12/2026
+Version 1.1 — 07/12/2026
+DRAFT — to be reviewed by a qualified Australian lawyer before it is offered to customers.
+草稿 —— 对客户使用前须由具备资质的澳大利亚律师审阅。
 
-Copyright (c) 2026 Kai Fu. All rights reserved.
+Copyright (c) 2026 Kai Fu (Lyibai.com). All rights reserved.
+Developed by Lyibai.com — https://lyibai.com
 
 ENGLISH
 
 1. Definitions
-   "Software" means OpsPulse, including its source code, documentation and updates.
-   "Licensor" means the copyright holder named above.
+   "Software" means OpsPulse in every product line (Standard 1.6, Scale 1000 1.7, Scale 5000 2.0), including its
+   source code, documentation and updates.
+   "Licensor" means Kai Fu, trading as Lyibai.com.
    "Licence File" means a licence text block signed by the Licensor.
-   "Monitored Object" means an enabled server or device configured in the Software. Websites are not
-   Monitored Objects.
+   "Monitored Object" means an enabled server or device configured in the Software. Websites are not Monitored
+   Objects.
+   "Installation" means one running copy of the Software with its own database (remote collector nodes of that copy
+   are part of the same Installation).
 
 2. Free edition
-   You may install and use the Software at no cost for your own internal purposes with up to five (5)
-   Monitored Objects per installation, without a Licence File.
+   You may install and use the Software at no cost for your own internal purposes with up to five (5) Monitored
+   Objects per Installation, without a Licence File.
 
 3. Paid editions
-   Use beyond the Free edition limit requires a Licence File purchased from the Licensor. The Licence File
-   states the licensee, edition, number of Monitored Objects and term. One Licence File may be used for one
-   installation at a time.
+   Use beyond the Free edition limit requires a Licence File obtained from the Licensor. The Licence File states the
+   licensee, edition, number of Monitored Objects, term and the date until which updates and support are included.
+   One Licence File may be used for one Installation at a time. Fees and payment terms are set in the order.
 
-4. Source availability
-   The source code is published for transparency, security review and self-hosting. You may read it and
-   modify it for your own internal use. You may not:
+4. Updates and support
+   Versions released before the support date in the Licence File are covered by the licence. Support is provided as
+   described in the Licensor's support policy (docs/commercial/SUPPORT.md) or a separate support agreement. When the
+   term of a Licence File ends, the Installation continues as the Free edition.
+
+5. Source availability
+   The source code is published for transparency, security review and self-hosting. You may read it and modify it for
+   your own internal use. You may not:
    (a) remove, disable or circumvent the licence verification or the Monitored Object limit;
-   (b) sell, sublicense, rent or offer the Software (original or modified) as a hosted service to third
-       parties without the Licensor's written permission;
-   (c) remove copyright or licence notices.
+   (b) sell, sublicense, rent or offer the Software (original or modified) as a hosted service to third parties
+       without the Licensor's written permission;
+   (c) remove copyright, licence or developer notices.
 
-5. Third-party components
-   xterm.js and xterm-addon-fit are distributed under the MIT licence (see static/LICENSE-xterm*.txt).
+6. Your data
+   The Software runs on systems you control and stores its data there. The Licensor does not receive, access or
+   process that data unless you grant access for a support case. You are responsible for your data, its backups and
+   compliance with the laws that apply to it. See docs/commercial/PRIVACY.md.
 
-6. No warranty
-   The Software is provided "as is", without warranty of any kind. To the maximum extent permitted by law,
-   the Licensor is not liable for any damages arising from its use. Nothing in this licence excludes rights
-   that cannot be excluded under the Australian Consumer Law.
+7. Third-party components
+   The Software includes third-party components under their own licences (xterm.js, xterm-addon-fit and three.js under
+   the MIT licence). See THIRD_PARTY_NOTICES.md.
 
-7. Termination
-   This licence ends automatically if you breach it. On termination you must stop using paid features and
-   delete copies obtained in breach.
+8. Warranty and liability
+   The Software is provided "as is", without warranty of any kind beyond the guarantees that cannot be excluded under
+   the Australian Consumer Law. Where the law allows the Licensor's liability to be limited, it is limited, at the
+   Licensor's option, to supplying the Software again or paying the cost of having it supplied again, and in any case
+   to the fees paid for the Licence File in the twelve (12) months before the claim [cap to be confirmed by a lawyer].
+   The Licensor is not liable for indirect or consequential loss, including loss caused by alerts that are missed or
+   delayed. Monitoring software supports, but does not replace, your own operational procedures.
 
-8. Governing law
-   This licence is governed by the laws of Queensland, Australia.
+9. Termination
+   This licence ends automatically if you breach it. On termination you must stop using paid features and delete
+   copies obtained in breach. Clauses 6, 8 and 11 survive termination.
+
+10. Assignment
+    You may transfer a Licence File to a successor of your business with written notice to the Licensor. Otherwise a
+    Licence File may not be transferred without the Licensor's consent.
+
+11. Governing law
+    This licence is governed by the laws of Queensland, Australia, and the courts of Queensland have non-exclusive
+    jurisdiction.
 
 中文
 
 1. 定义
-   “本软件”指 OpsPulse，包括源代码、文档及更新。“许可方”指上述版权人。“许可证文件”指由许可方签名的许可证文本。
+   “本软件”指 OpsPulse 的所有产品线（标准版 1.6、千台版 1.7、五千台版 2.0），包括源代码、文档及更新。
+   “许可方”指以 Lyibai.com 名义经营的 Kai Fu。“许可证文件”指由许可方签名的许可证文本。
    “监控对象”指在本软件中已启用的服务器或设备；网站不属于监控对象。
+   “一套安装”指一个运行中的本软件副本及其自有数据库（该副本的远程采集节点属于同一套安装）。
 
 2. 免费版
    无需许可证文件，即可为自身内部用途免费安装和使用本软件，每套安装最多 5 个监控对象。
 
 3. 付费版本
-   超出免费版限额的使用，须向许可方购买许可证文件。许可证文件载明被许可人、版本、监控对象数量和期限。
-   一份许可证文件同一时间只能用于一套安装。
+   超出免费版限额的使用，须向许可方取得许可证文件。许可证文件载明被许可人、版本、监控对象数量、期限及更新与技术支持截止日期。
+   一份许可证文件同一时间只能用于一套安装。费用与付款条件以订单为准。
 
-4. 源代码公开
+4. 更新与技术支持
+   技术支持截止日期之前发布的版本属于许可范围。技术支持按许可方的支持政策（docs/commercial/SUPPORT.md）或另行签订的支持协议提供。
+   许可证期限届满后，该安装按免费版继续运行。
+
+5. 源代码公开
    源代码公开用于透明、安全审查和自托管。你可以阅读并为自身内部用途修改源代码，但不得：
    (a) 删除、禁用或绕过许可证校验或监控对象数量限制；
    (b) 未经许可方书面同意，向第三方出售、转授权、出租本软件（原版或修改版），或以托管服务形式提供；
-   (c) 删除版权或许可声明。
+   (c) 删除版权、许可或开发者声明。
 
-5. 第三方组件
-   xterm.js 与 xterm-addon-fit 采用 MIT 许可（见 static/LICENSE-xterm*.txt）。
+6. 你的数据
+   本软件运行在你控制的系统上并在其中保存数据。除非你为某个支持事项授予访问权限，许可方不接收、不访问、不处理这些数据。
+   你对自己的数据、备份及适用法律的合规负责。详见 docs/commercial/PRIVACY.md。
 
-6. 免责
-   本软件按“现状”提供，不作任何明示或默示保证。在法律允许的最大范围内，许可方不对使用本软件造成的任何损失承担责任。
-   本许可不排除依《澳大利亚消费者法》不可排除的权利。
+7. 第三方组件
+   本软件包含按其自身许可发布的第三方组件（xterm.js、xterm-addon-fit、three.js，均为 MIT 许可），详见 THIRD_PARTY_NOTICES.md。
 
-7. 终止
-   违反本许可即自动终止。终止后须停止使用付费功能，并删除违约取得的副本。
+8. 保证与责任
+   除依《澳大利亚消费者法》不可排除的保证外，本软件按“现状”提供，不作任何保证。在法律允许限制责任的范围内，许可方的责任以
+   （由许可方选择）重新提供本软件或支付重新提供的费用为限，且无论如何不超过索赔前十二（12）个月内为许可证文件支付的费用
+   [责任上限待律师确认]。许可方不对间接或后果性损失负责，包括告警遗漏或延迟造成的损失。监控软件用于辅助而非取代你自己的运维流程。
 
-8. 适用法律
-   本许可适用澳大利亚昆士兰州法律。
+9. 终止
+   违反本许可即自动终止。终止后须停止使用付费功能，并删除违约取得的副本。第 6、8、11 条在终止后继续有效。
+
+10. 转让
+    你的业务由继承方承接时，可书面通知许可方后转让许可证文件；其他情况下，未经许可方同意不得转让。
+
+11. 适用法律
+    本许可适用澳大利亚昆士兰州法律，昆士兰州法院具有非专属管辖权。
 
 If the English and Chinese versions differ, the English version prevails.
 中英文版本不一致时，以英文版本为准。
