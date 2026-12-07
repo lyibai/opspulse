@@ -21,6 +21,8 @@ in-place upgrade. 三条产品线使用同一种许可证文件、账号和配�
 
 ## Documents / 文件
 
+**Start here / 先看这里：** [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md) — product lines, load tests, one-command deployment, open items (Chinese) / 产品线总览、压测、一键部署、待办事项。
+
 | Document / 文件 | Purpose / 用途 | Status / 状态 |
 |---|---|---|
 | [../../LICENSE](../../LICENSE) | End-user licence agreement / 最终用户许可协议 | Draft — legal review required / 草稿，需法律审阅 |
