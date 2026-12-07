@@ -182,6 +182,7 @@ body.side-collapsed .nav-chev{display:none}
 
 /* ---------- 服务器状态：卡片 ---------- */
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px}
+.tiles .tile{content-visibility:auto;contain-intrinsic-size:auto 170px}   /* 1.7.0: off-screen tiles skip layout and paint */
 .tile{background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--ok);border-radius:var(--radius);
   padding:14px 16px;cursor:pointer;transition:border-color .15s,background .15s;min-width:0}
 .tile:hover{background:#161d27;border-color:var(--border2);border-left-color:inherit}
@@ -1010,3 +1011,6 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .tk-ev{font-size:13px}
 .tk-ev .muted{font-size:11.5px}
 .tk-ev.status div,.tk-ev.assign div{color:var(--warn)}
+/* 1.7.0: pager under long lists */
+.pager{display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0 4px;font-size:13px;color:var(--muted)}
+.pager .pager-txt b{color:var(--text);font-variant-numeric:tabular-nums}

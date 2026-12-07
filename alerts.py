@@ -352,6 +352,19 @@ def _latest(conn):
     return out
 
 
+def upstream_down(servers, latest, sid, depth=8):
+    """1.7.0: name of the nearest upstream object (servers[sid]["parent"], then its parent ...) whose latest collection
+    failed, or "" - an object behind a failed switch / firewall / link is then not notified on its own."""
+    cur, seen = (servers.get(sid) or {}).get("parent") or "", {sid}
+    while cur and cur not in seen and depth > 0:
+        seen.add(cur)
+        snap = latest.get(cur)
+        if snap is not None and snap.get("ok") == 0:
+            return (servers.get(cur) or {}).get("name") or cur
+        cur, depth = (servers.get(cur) or {}).get("parent") or "", depth - 1
+    return ""
+
+
 def silenced_targets(conn, now=None):
     """Targets (server ids, "site:<id>", or "*" = everything) inside an active maintenance window."""
     now = int(now or time.time())
@@ -381,6 +394,10 @@ def run_notifications(now=None):
                     continue
                 if a["key"] == "offline" and _consecutive_failures(conn, sid, thr["offline_after"]) < thr["offline_after"]:
                     continue
+                if a["key"] == "offline":                             # 1.7.0: suppressed behind a failed upstream
+                    up = upstream_down(servers, latest, sid)
+                    if up:
+                        a = dict(a, t=a["t"] + "（上游 %s 不可达）" % up, upstream=up)
                 current[(sid, a["key"])] = a
         # v2.4: websites and certificates, tracked as pseudo-servers "site:<id>"
         import sites as sitesmod
@@ -403,7 +420,7 @@ def run_notifications(now=None):
         repeat = int(ncfg["repeat_minutes"] or 0) * 60
         for key, a in current.items():
             st = state.get(key)
-            silenced = is_silenced(quiet, key[0])
+            silenced = is_silenced(quiet, key[0]) or bool(a.get("upstream"))   # 1.7.0: recorded, not notified
             notify_it = a["lv"] in levels and not silenced   # still alerting after the window → notified then
             if not st:
                 conn.execute("INSERT INTO alert_state(server_id,key,level,message,since,last_notified) VALUES(?,?,?,?,?,?)",

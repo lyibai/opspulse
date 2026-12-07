@@ -38,6 +38,7 @@ import branding
 import secscan
 import secsched
 import storage
+import apicache
 import screens
 import tickets
 import groups as grp
@@ -316,12 +317,16 @@ def latest_rows(conn, ids, cols="server_id, ts, ok, data, error"):
     return out
 
 
-def get_latest(scope=None):
-    """Latest snapshot of every enabled server the user may see (servers without data yet are included with ts=0)."""
+LATEST_TTL = 5          # 1.7.0: seconds the overview result is shared between requests
+HISTORY_TTL = 60
+SUMMARY_TTL = 300
+
+
+def _latest_all():
     conn = mdb.connect()
     try:
         maint = history.active_map(conn)
-        servers = [s for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)]
+        servers = mdb.list_servers(conn, enabled_only=True)
         snap = latest_rows(conn, [s["id"] for s in servers])
         cfg, _ = alerts.load_settings(conn)
     finally:
@@ -341,8 +346,25 @@ def get_latest(scope=None):
         item["alerts"] = alerts.evaluate(s, item if r else None, thr, now)
         item["watch"] = mdb.watch_of(s)
         item["maint"] = maint.get(s["id"]) or maint.get("*")
+        item["parent"] = s.get("parent") or ""
         out[s["id"]] = item
+    byid = {s["id"]: s for s in servers}
+    for sid, item in out.items():                       # 1.7.0: offline because the upstream object is down
+        if item["ok"] == 0 and item["parent"]:
+            up = alerts.upstream_down(byid, {k: {"ok": v["ok"]} for k, v in out.items()}, sid)
+            if up:
+                item["upstream_down"] = up
+                for a in item["alerts"]:
+                    if a.get("key") == "offline":
+                        a["t"] += "（上游 %s 不可达，已抑制通知）" % up
     return out
+
+
+def get_latest(scope=None):
+    """Latest snapshot of every enabled server the user may see (servers without data yet are included with ts=0).
+    1.7.0: computed once every LATEST_TTL seconds for everyone and filtered per user."""
+    allv = apicache.get("latest", LATEST_TTL, _latest_all)
+    return {k: dict(v) for k, v in allv.items() if scope is None or scope.sees(v)}
 
 
 def get_sites(scope=None):
@@ -374,34 +396,90 @@ def get_sites(scope=None):
     return {"sites": out, "ts": now}
 
 
-def get_history(hours=72, server_id=None, scope=None):
-    hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
-    since = int(time.time()) - hours * 3600
+def _history_point(ts, ok, d):
+    return {"ts": ts, "ok": ok, "mem_pct": d.get("mem_pct", 0), "load1": d.get("load1", 0), "disk_pct": d.get("disk_pct", "?"),
+            # v2.1 additions (absent in older snapshots)
+            "cpu_pct": d.get("cpu_pct"), "net_rx_rate": d.get("net_rx_rate"),
+            "net_tx_rate": d.get("net_tx_rate"), "tcp_est": d.get("tcp_est")}
+
+
+def _history_rows(conn, since, server_id=None):
+    cols = "server_id, ts, ok, m, CASE WHEN m IS NULL THEN data END AS data"   # old rows: full JSON
+    if server_id:
+        return conn.execute("SELECT %s FROM snapshots WHERE server_id=? AND ts>=? ORDER BY ts" % cols,
+                            (server_id, since)).fetchall()
+    return conn.execute("SELECT %s FROM snapshots WHERE ts>=? ORDER BY ts" % cols, (since,)).fetchall()
+
+
+def _history_all(hours):
+    """Every enabled server. 1.7.0: spans longer than HISTORY_RAW_HOURS use the hourly summaries for the older part
+    (one point per hour) and raw samples only after the last summarised hour - the overview sparklines of 1,000
+    objects over 72 hours were ~860,000 points, now ~75,000."""
+    now = int(time.time())
+    since = now - hours * 3600
     conn = mdb.connect()
     try:
-        enabled = {s["id"] for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)}
-        cols = "server_id, ts, ok, m, CASE WHEN m IS NULL THEN data END AS data"   # old rows: full JSON
-        if server_id:
-            rows = conn.execute("SELECT %s FROM snapshots WHERE server_id=? AND ts>=? ORDER BY ts" % cols,
-                                (server_id, since)).fetchall()
-        else:
-            rows = conn.execute("SELECT %s FROM snapshots WHERE ts>=? ORDER BY ts" % cols, (since,)).fetchall()
+        enabled = {s["id"] for s in mdb.list_servers(conn, enabled_only=True)}
+        raw_from = since
+        out = {}
+        if hours > HISTORY_RAW_HOURS:
+            upto = int(mdb.get_meta(conn, "rollup_h") or 0)
+            if upto > since:
+                raw_from = max(since, min(upto, now - 3600))
+                for r in conn.execute("SELECT obj, ts, n, ok, v FROM rollups WHERE kind='s' AND res=3600 AND ts>=? AND ts<? "
+                                      "ORDER BY ts", (since, raw_from)):
+                    if r["obj"] not in enabled:
+                        continue
+                    try:
+                        v = json.loads(r["v"] or "{}")
+                    except ValueError:
+                        v = {}
+                    d = {k: x[0] for k, x in v.items() if isinstance(x, list) and x}
+                    ok = 1 if r["ok"] and r["ok"] * 2 >= (r["n"] or 1) else 0
+                    out.setdefault(r["obj"], []).append(_history_point(r["ts"], ok, d))
+        rows = _history_rows(conn, raw_from)
     finally:
         conn.close()
-    out = {}
     loads = json.loads
     for r in rows:
         sid = r["server_id"]
         if sid not in enabled:
             continue
         raw = r["m"] or r["data"]
-        d = loads(raw) if raw else {}
-        out.setdefault(sid, []).append({
-            "ts": r["ts"], "ok": r["ok"], "mem_pct": d.get("mem_pct", 0),
-            "load1": d.get("load1", 0), "disk_pct": d.get("disk_pct", "?"),
-            # v2.1 additions (absent in older snapshots)
-            "cpu_pct": d.get("cpu_pct"), "net_rx_rate": d.get("net_rx_rate"),
-            "net_tx_rate": d.get("net_tx_rate"), "tcp_est": d.get("tcp_est")})
+        out.setdefault(sid, []).append(_history_point(r["ts"], r["ok"], loads(raw) if raw else {}))
+    return out
+
+
+HISTORY_RAW_HOURS = 6
+
+
+def get_history(hours=72, server_id=None, scope=None):
+    hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
+    if not server_id:
+        allv = apicache.get("history:%d" % hours, HISTORY_TTL if hours > 1 else 15, lambda: _history_all(hours))
+        if scope is None:
+            return allv
+        conn = mdb.connect()
+        try:
+            vis = {s["id"] for s in mdb.list_servers(conn, enabled_only=True) if scope.sees(s)}
+        finally:
+            conn.close()
+        return {k: v for k, v in allv.items() if k in vis}
+    since = int(time.time()) - hours * 3600
+    conn = mdb.connect()
+    try:
+        enabled = {s["id"] for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)}
+        rows = _history_rows(conn, since, server_id)
+    finally:
+        conn.close()
+    loads = json.loads
+    out = {}
+    for r in rows:
+        sid = r["server_id"]
+        if sid not in enabled:
+            continue
+        raw = r["m"] or r["data"]
+        out.setdefault(sid, []).append(_history_point(r["ts"], r["ok"], loads(raw) if raw else {}))
     return out
 
 
@@ -462,17 +540,13 @@ def get_trend(q, scope=None):
     return out
 
 
-def get_trend_summary(q, scope=None):
+def _trend_summary_all(start, end, now):
     """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page)."""
-    now = int(time.time())
-    start, end = _span(q, now)
     conn = mdb.connect()
     try:
         cfg = storage.current(conn)
-        servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+        servers = mdb.list_servers(conn)
         sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled FROM sites ORDER BY id")]
-        if scope is not None:
-            sites = [x for x in sites if scope.sees(x)]
         gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
         ss = rollup.summary(conn, "s", [s["id"] for s in servers], start, end, now, cfg)
         ws = rollup.summary(conn, "w", [str(x["id"]) for x in sites], start, end, now, cfg)
@@ -483,11 +557,25 @@ def get_trend_summary(q, scope=None):
     none = {"n": 0, "av": None, "v": {}}
     return {"from": start, "to": end, "oldest": oldest, "fy_start": cfg["fy_start"],
             "servers": [dict(ss.get(s["id"]) or none, id=s["id"], name=s["name"], enabled=bool(s.get("enabled", 1)),
-                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}))
+                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}), _g=s.get("group_id"))
                         for s in servers],
             "sites": [dict(ws.get(str(x["id"])) or none, id=x["id"], name=x["name"], url=x["url"], enabled=bool(x["enabled"]),
-                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}))
+                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}), _g=x.get("group_id"))
                       for x in sites]}
+
+
+def get_trend_summary(q, scope=None):
+    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page).
+    1.7.0: computed once per 5-minute-aligned span for everyone and filtered per user."""
+    now = int(time.time())
+    start, end = _span(q, now)
+    a, b = start // 300 * 300, (end + 299) // 300 * 300
+    full = apicache.get("summary:%d:%d" % (a, b), SUMMARY_TTL, lambda: _trend_summary_all(start, end, now))
+    strip = lambda x: {k: v for k, v in x.items() if k != "_g"}          # noqa: E731
+    out = dict(full)
+    out["servers"] = [strip(x) for x in full["servers"] if scope is None or scope.sees({"group_id": x["_g"]})]
+    out["sites"] = [strip(x) for x in full["sites"] if scope is None or scope.sees({"group_id": x["_g"]})]
+    return out
 
 
 ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
@@ -665,6 +753,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             self.route_post()
+            p = urlsplit(self.path).path
+            if p.startswith("/api/admin/") or p.startswith("/api/maint") or p.startswith("/api/groups"):
+                apicache.bump()                     # 1.7.0: configuration changed - drop cached overview data
         except HttpError as e:
             self.send(e.code, {"error": e.msg})
         except Exception as e:
@@ -3083,10 +3174,14 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             sort = (conn.execute("SELECT MAX(sort) FROM servers").fetchone()[0] or 0) + 10
-            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            try:
+                parent = mdb.check_parent(conn, s["id"], s.get("parent", ""))
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id,parent)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (s["id"], s["name"], s["conn_type"], s["host"], s["port"], s["user"], s["jump"],
-                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"]))
+                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"], parent))
             mdb.request_collect(conn)
         finally:
             conn.close()
@@ -3472,10 +3567,14 @@ class Handler(BaseHTTPRequestHandler):
                     users = mdb.jump_users_of(conn, s) + mdb.probe_users_of(conn, s)
                     if users:
                         raise HttpError(400, "%s 正被用作跳板机或探针（%s），不能停用" % (sid, "、".join(users)))
-                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,updated_at=?
+                try:
+                    parent = mdb.check_parent(conn, sid, new.get("parent", ""))
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,parent=?,updated_at=?
                                 WHERE id=?""", (new["name"], new["conn_type"], new["host"], new["port"], new["user"],
                                                 new["jump"], new["enabled"], new["note"], new["notify"], new["snmp"],
-                                                new["group_id"], int(time.time()), sid))
+                                                new["group_id"], parent, int(time.time()), sid))
                 if new["enabled"] and not s["enabled"]:
                     mdb.request_collect(conn)
                 conn.commit()

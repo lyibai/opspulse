@@ -265,6 +265,9 @@ function serverForm(s){
           <span class="hint">目标服务器没有公网时，经跳板机连接；跳板机必须已在监控列表中</span></div>
       </div>
       <div class="field"><label for="f_note">备注</label><input class="input" id="f_note" maxlength="200" value="${esc(s.note)}"></div>
+      <div class="field"><label for="f_parent">上游设备（可选）</label>
+        <select class="input" id="f_parent"><option value="">无</option>${(S.list||[]).filter(x=>x.id !== s.id).map(x=>`<option value="${esc(x.id)}" ${x.id === (s.parent||'') ? 'selected' : ''}>${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
+        <span class="hint">这台设备经由哪台交换机、防火墙或链路设备连接。上游设备采集失败时，这台的离线告警照常记录但不单独发通知，避免告警风暴</span></div>
       <label class="check" style="margin-bottom:14px"><input type="checkbox" id="f_notify" ${s.notify === 0 ? '' : 'checked'}> 此服务器的告警发送通知（关闭后页面仍显示告警，只是不推送）</label>
       ${isNew ? `
       <div id="deployFields" class="field"><label>监控公钥</label>
@@ -297,7 +300,7 @@ function serverForm(s){
     const ct = body.querySelector('input[name=f_ct]:checked').value;
     const v = {name:q('#f_name').value.trim(), id:q('#f_id').value.trim(), conn_type:ct, host:q('#f_host').value.trim(),
       port:parseInt(q('#f_port').value,10)||22, user:q('#f_user').value.trim(), jump:q('#f_jump').value.trim(), note:q('#f_note').value.trim(),
-      notify:q('#f_notify').checked};
+      notify:q('#f_notify').checked, parent:q('#f_parent') ? q('#f_parent').value : ''};
     if(q('#f_group')) v.group_id = q('#f_group').value ? +q('#f_group').value : null;
     if(isNew && SSH_CT.includes(ct)){ const dep = q('input[name=f_dep]:checked').value; if(dep === 'pw') v.password = q('#f_pw').value; }
     if(ct === 'snmp'){

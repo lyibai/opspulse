@@ -44,7 +44,8 @@ def export_config(conn):
         servers.append({"id": s["id"], "name": s["name"], "conn_type": s["conn_type"], "host": s["host"], "port": s["port"],
                         "user": s["user"], "jump": s["jump"], "enabled": bool(s["enabled"]), "notify": bool(s["notify"]),
                         "sort": s["sort"], "note": s["note"], "snmp": sn if s.get("snmp") else None,
-                        "watch": mdb.watch_of(s), "group": paths.get(s.get("group_id")) or ""})
+                        "watch": mdb.watch_of(s), "group": paths.get(s.get("group_id")) or "",
+                        "parent": s.get("parent") or ""})
     sites = [{"name": r["name"], "url": r["url"], "enabled": bool(r["enabled"]), "notify": bool(r["notify"]),
               "cert_warn": r["cert_warn"], "cert_crit": r["cert_crit"], "keyword": r["keyword"], "sort": r["sort"],
               "group": paths.get(r["group_id"]) or ""}
@@ -191,6 +192,15 @@ def import_config(conn, data, options=None):
             if cs["conn_type"] in ("ssh", "windows"):
                 rep["keys"].append({"id": sid, "name": cs["name"], "target": "%s@%s:%s" % (cs["user"], cs["host"], cs["port"]),
                                     "jump": cs["jump"], "type": cs["conn_type"]})
+        if apply:                                   # 1.7.0: upstream objects, once every object exists
+            for d in data.get("servers") or []:
+                sid = str(d.get("id") or "")
+                if sid in imported_ids and "parent" in d:
+                    try:
+                        conn.execute("UPDATE servers SET parent=? WHERE id=?",
+                                     (mdb.check_parent(conn, sid, str(d.get("parent") or "")[:64]), sid))
+                    except mdb.ValidationError:
+                        rep["servers"]["skipped"].append({"id": sid, "why": "上游设备无效，未设置"})
         # websites (matched by URL)
         for st in data.get("sites") or []:
             try:

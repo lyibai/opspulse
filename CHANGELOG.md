@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0 — 07/12/2026 (scale-1000 line: up to 1,000 monitored objects on one server)
+
+- Collection scheduler: every object is collected on a long-lived worker pool and written as soon as its result arrives, so a slow or unreachable object no longer holds back the round, website checks, reports or alert notifications. The pool grows with the number of objects (about one worker per 20 objects, 8–96; `MONITOR_COLLECT_WORKERS` fixes it); an object still running is not started twice; objects that keep failing are tried every third round (always on "Collect now"); the timeout per object is `MONITOR_COLLECT_TIMEOUT` (default 120 s).
+- Upstream objects: each server or device can name the switch, firewall or link it depends on. When the upstream object fails, the objects behind it still record their offline alert (marked "upstream … unreachable") but are not notified individually; if they are still down after the upstream recovers, they are notified then. Kept in configuration export / import.
+- Faster console with many objects: the overview, the history of all objects and the analysis summary are computed once and shared by every user for a few seconds (filtered per user's groups) and refreshed after configuration changes. The overview history uses hourly summaries for its older part (about a tenth of the data). Overview tiles, table and trend thumbnails are paged (200 per page).
+- Storage: after two hours one full snapshot per object and hour is kept (every trend value stays); about 5 GB for 1,000 objects at the default retention. `MONITOR_DETAIL_SAMPLE=300` keeps every snapshot as before.
+- Load test tool `tools/loadtest.py` (simulated objects, throw-away database) with reports in `docs/loadtest/`: 1,000 objects pass — 95% of a round written in about 40 s, slowest console API p95 under 0.6 s with 10 users while collection writes.
+
 ## 1.6.0 — 07/12/2026
 
 - Digital twin: a 3D model of every site — machine rooms, offices, production and solar areas, racks with each device at its rack units, and field devices (UPS, precision air conditioning, PDUs, sensors, cameras, door access, PLCs, inverters, meters, printers, access points) — coloured by live monitoring status, with glowing status rings, pulsing critical items, hover metrics, click-to-fly details, rack elevations and trends. A 2.5D isometric view is used for editing and when WebGL is not available.

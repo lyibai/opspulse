@@ -11,11 +11,12 @@ Host keys are verified (StrictHostKeyChecking=yes); new hosts are trusted when t
 """
 import base64
 import json
+import os
 import shlex
 import sqlite3
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 
 import alerts
@@ -30,7 +31,31 @@ import monitor_db as mdb
 
 INTERVAL = 300      # seconds between scheduled cycles
 POLL = 5            # how often to check for a "collect now" request
-MAX_WORKERS = 8
+MAX_WORKERS = 8     # minimum pool size; 1.7.0: grows with the number of objects (see worker_count)
+MAX_POOL = 96       # upper bound of the automatic pool size
+TIMEOUT = 120       # seconds per object (SSH / PowerShell)
+BACKOFF_EVERY = 3   # 1.7.0: objects that keep failing are tried every 3rd round (always on "collect now")
+FLUSH_SECS = 2      # results are written in batches at most this often
+
+
+def _env_int(name, default, lo, hi):
+    try:
+        v = int(os.environ.get(name) or default)
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+def worker_count(n):
+    """1.7.0: pool size. MONITOR_COLLECT_WORKERS fixes it; otherwise about one worker per 20 objects (8..96)."""
+    fixed = _env_int("MONITOR_COLLECT_WORKERS", 0, 0, 256)
+    if fixed:
+        return fixed
+    return max(MAX_WORKERS, min(MAX_POOL, (n + 19) // 20))
+
+
+def collect_timeout():
+    return _env_int("MONITOR_COLLECT_TIMEOUT", TIMEOUT, 15, 600)
 VIRTUAL_IF = ("docker", "veth", "ifb", "br-", "virbr", "cni", "flannel", "tailscale", "tun", "wg", "vnet", "kube")
 
 # Pure-shell collector. Emits key=value lines with section markers.
@@ -215,11 +240,11 @@ def ssh_collect(server):
     """Run the remote collector on one server and parse its output."""
     script = REMOTE_SCRIPT.replace('echo "@@END@@"', watch_script(server) + 'echo "@@END@@"')
     if server["conn_type"] == "local":
-        rc, out, err = mdb.run(["/bin/bash", "-c", script], timeout=120)
+        rc, out, err = mdb.run(["/bin/bash", "-c", script], timeout=collect_timeout())
     else:
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         remote_cmd = "echo %s | base64 -d | /bin/bash" % encoded
-        rc, out, err = mdb.run(mdb.ssh_cmd(server, remote_cmd), timeout=120)
+        rc, out, err = mdb.run(mdb.ssh_cmd(server, remote_cmd), timeout=collect_timeout())
     data = parse_remote(out)
     if data:
         return True, data, None
@@ -332,7 +357,7 @@ def parse_windows(out, server):
 def win_collect(server):
     names = mdb.watch_of(server)["services"]
     script = WIN_SCRIPT.replace("__WATCH__", ",".join("'%s'" % n.replace("'", "") for n in names))
-    rc, out, err = mdb.run_input(mdb.ssh_cmd(server, mdb.PS_STDIN), script.encode("utf-8"), timeout=120)
+    rc, out, err = mdb.run_input(mdb.ssh_cmd(server, mdb.PS_STDIN), script.encode("utf-8"), timeout=collect_timeout())
     data = parse_windows(out, server)
     if data:
         return True, data, None
@@ -350,17 +375,22 @@ def collect_one(server):
         return False, None, "%s: %s" % (type(e).__name__, e)
 
 
-def collect_all():
-    ts = int(time.time())
+def due_servers():
     conn = mdb.connect()
-    servers = mdb.list_servers(conn, enabled_only=True)
-    servers = licensing.allowed(servers, conn)
-    conn.close()
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        results = list(pool.map(collect_one, servers))
+    try:
+        servers = mdb.list_servers(conn, enabled_only=True)
+        return licensing.allowed(servers, conn)
+    finally:
+        conn.close()
+
+
+def write_results(results):
+    """results: [(server, ts, (ok, data, error))] - one transaction per batch (1.7.0)."""
+    if not results:
+        return
     conn = mdb.connect()
     c = conn.cursor()
-    for s, (ok, data, error) in zip(servers, results):
+    for s, ts, (ok, data, error) in results:
         if ok and data:
             add_rates(c, s["id"], ts, data)
             if data.get("kind") == "device":
@@ -369,11 +399,106 @@ def collect_all():
                   (ts, s["id"], 1 if ok else 0,
                    json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, error,
                    mdb.trend_metrics(data) if data else None))
-        print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
-                              s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
-    mdb.set_meta(conn, "last_cycle", str(ts))
+        if not QUIET:
+            print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
+                                  s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
+    mdb.set_meta(conn, "last_cycle", str(int(time.time())))
     conn.commit()
     conn.close()
+
+
+QUIET = os.environ.get("MONITOR_COLLECT_QUIET") == "1"
+
+
+class Scheduler(object):
+    """1.7.0: rounds are dispatched to a long-lived pool and written as results arrive, so one slow or hung object
+    no longer holds back everything else; an object still running from an earlier round is not started twice;
+    objects that keep failing are tried every BACKOFF_EVERY rounds (always when someone asks to collect now)."""
+
+    def __init__(self):
+        self.pool, self.size = None, 0
+        self.running = {}            # sid -> future
+        self.fails = {}              # sid -> consecutive failures
+        self.done = []               # finished results waiting to be written
+        self.lock = threading.Lock()
+        self.round_no = 0
+        self.round_futs = []
+        self.round_ts = 0
+        self.backoff_after = 3
+
+    def _ensure_pool(self, n):
+        want = worker_count(n)
+        if self.pool is None or want != self.size:
+            if self.pool is not None:
+                self.pool.shutdown(wait=False)
+            self.pool, self.size = ThreadPoolExecutor(max_workers=want), want
+
+    def _run(self, server, ts):
+        res = collect_one(server)
+        with self.lock:
+            self.done.append((server, ts, res))
+            self.running.pop(server["id"], None)
+            self.fails[server["id"]] = 0 if res[0] else self.fails.get(server["id"], 0) + 1
+        return res
+
+    def start_round(self, forced=False):
+        servers = due_servers()
+        try:
+            conn = mdb.connect()
+            try:
+                cfg, _ = alerts.load_settings(conn)
+                self.backoff_after = max(3, int(alerts.thresholds_for(cfg, "")["offline_after"]))
+            finally:
+                conn.close()
+        except Exception:
+            self.backoff_after = 3
+        self._ensure_pool(len(servers))
+        self.round_no += 1
+        ts = int(time.time())
+        self.round_ts, self.round_futs = ts, []
+        skipped = 0
+        for s in servers:
+            sid = s["id"]
+            with self.lock:
+                if sid in self.running:
+                    skipped += 1
+                    continue
+                if not forced and self.fails.get(sid, 0) >= self.backoff_after and self.round_no % BACKOFF_EVERY:
+                    skipped += 1
+                    continue
+                f = self.pool.submit(self._run, s, ts)
+                self.running[sid] = f
+            self.round_futs.append(f)
+        return len(self.round_futs), skipped
+
+    def flush(self):
+        with self.lock:
+            batch, self.done = self.done, []
+        write_results(batch)
+        return len(batch)
+
+    def round_finished(self):
+        return all(f.done() for f in self.round_futs)
+
+    def wait_round(self, timeout=None):
+        """Block until the current round has finished (used by collect_all and tools); writes as it goes."""
+        end = time.time() + (timeout if timeout is not None else 10 ** 9)
+        while time.time() < end:
+            pending = [f for f in self.round_futs if not f.done()]
+            if not pending:
+                break
+            wait(pending, timeout=min(FLUSH_SECS, max(0.05, end - time.time())))
+            self.flush()
+        self.flush()
+
+
+SCHED = Scheduler()
+
+
+def collect_all():
+    """One complete round (dispatch, wait, write). Kept for tools and tests; the service uses loop()."""
+    SCHED.start_round(forced=True)
+    SCHED.wait_round()
 
 
 def add_rates(c, sid, ts, data):
@@ -445,32 +570,55 @@ def start_baseline():
     _baseline_thread.start()
 
 
+def after_round():
+    try:
+        sites.check_all()
+    except Exception as e:
+        print("site check error:", e, flush=True)
+    start_baseline()
+    try:
+        reports.send_if_due()
+    except Exception as e:
+        print("report error:", e, flush=True)
+    try:
+        events = alerts.run_notifications()
+        if events:
+            print("alerts: %d event(s)" % len(events), flush=True)
+    except Exception as e:
+        print("notify error:", e, flush=True)
+
+
 def loop():
-    last = 0
+    """1.7.0: a round every INTERVAL (or on "collect now"); results are written every FLUSH_SECS as they arrive;
+    the follow-up work (websites, baseline, reports, alert notifications) runs once the round has finished, or at
+    the latest after 90% of the interval so a few hung objects never delay alerts for everything else."""
+    last, open_round, last_flush = 0, False, 0
     while True:
         now = time.time()
-        if now - last >= INTERVAL or collect_requested(int(last)):
+        forced = collect_requested(int(last))
+        if now - last >= INTERVAL or forced:
             last = time.time()
             try:
-                collect_all()
+                n, skipped = SCHED.start_round(forced=forced)
+                print("round %d: %d object(s) started, %d skipped (still running / backing off), pool %d"
+                      % (SCHED.round_no, n, skipped, SCHED.size), flush=True)
+                open_round = True
             except Exception as e:
                 print("collect error:", e, flush=True)
+        if now - last_flush >= FLUSH_SECS:
+            last_flush = now
             try:
-                sites.check_all()
+                SCHED.flush()
             except Exception as e:
-                print("site check error:", e, flush=True)
-            start_baseline()
+                print("write error:", e, flush=True)
+        if open_round and (SCHED.round_finished() or time.time() - last >= INTERVAL * 0.9):
+            open_round = False
             try:
-                reports.send_if_due()
+                SCHED.flush()
             except Exception as e:
-                print("report error:", e, flush=True)
-            try:
-                events = alerts.run_notifications()
-                if events:
-                    print("alerts: %d event(s)" % len(events), flush=True)
-            except Exception as e:
-                print("notify error:", e, flush=True)
-        time.sleep(POLL)
+                print("write error:", e, flush=True)
+            after_round()
+        time.sleep(1 if open_round else POLL)
 
 
 if __name__ == "__main__":

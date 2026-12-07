@@ -205,6 +205,43 @@ def compact_snapshots(conn, cfg, now):
     return n
 
 
+DETAIL_FULL_SECS = 2 * 3600        # 1.7.0: every sample keeps its full detail for the latest two hours ...
+def detail_sample():
+    """... after that one full snapshot per object per DETAIL_SAMPLE seconds (default an hour; 300 = keep all).
+    The trend metrics (column m) of every sample are kept regardless."""
+    try:
+        v = int(os.environ.get("MONITOR_DETAIL_SAMPLE") or 3600)
+    except ValueError:
+        v = 3600
+    return max(300, min(86400, v))
+
+
+def sample_detail(conn, now):
+    """1.7.0: drop the full JSON of all but one snapshot per object and hour once it is older than two hours, an
+    hour at a time from where the last run stopped. With 1,000 objects this keeps ~2.4 GB of detail per three days
+    down to ~0.2 GB; the latest snapshot, the hourly detail and every trend value stay."""
+    step = detail_sample()
+    if step <= 300:
+        return 0
+    cut = (now - DETAIL_FULL_SECS) // step * step
+    start = int(mdb.get_meta(conn, "detail_upto") or 0)
+    if not start:
+        first = conn.execute("SELECT MIN(ts) FROM snapshots WHERE data IS NOT NULL").fetchone()[0]
+        start = (first or cut) // step * step
+    done, steps = 0, 0
+    while start < cut and steps < 200:
+        end = start + step
+        done += conn.execute(
+            "UPDATE snapshots SET data=NULL WHERE ts >= ? AND ts < ? AND data IS NOT NULL AND m IS NOT NULL AND id NOT IN "
+            "(SELECT MIN(id) FROM snapshots WHERE ts >= ? AND ts < ? AND data IS NOT NULL GROUP BY server_id)",
+            (start, end, start, end)).rowcount
+        start, steps = end, steps + 1
+        if steps % 20 == 0:
+            conn.commit()
+    mdb.set_meta(conn, "detail_upto", str(int(start)))
+    return done
+
+
 def thin_snapshots(conn, now):
     """One row per server per 10 minutes (per ok / failed) for data older than 7 days, a day at a time."""
     cut = now - THIN_AFTER_DAYS * DAY
@@ -397,6 +434,8 @@ def run(force=False, now=None):
         res["orphans"] = orphans(conn)
         conn.commit()
         res["thinned"] = thin_snapshots(conn, now)
+        conn.commit()
+        res["sampled"] = sample_detail(conn, now)        # 1.7.0
         conn.commit()
         res["compacted"] = compact_snapshots(conn, eff, now)
         conn.commit()
