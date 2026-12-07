@@ -627,6 +627,9 @@ class Handler(BaseHTTPRequestHandler):
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
 
     def send(self, code, body, ctype="application/json; charset=utf-8", headers=None, cache="no-store", gz=None):
+        if getattr(self, "_bump", False):
+            self._bump = False
+            apicache.bump()
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         elif isinstance(body, str):
@@ -752,10 +755,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self.route_post()
             p = urlsplit(self.path).path
-            if p.startswith("/api/admin/") or p.startswith("/api/maint") or p.startswith("/api/groups"):
-                apicache.bump()                     # 1.7.0: configuration changed - drop cached overview data
+            # 1.7.0: a configuration change drops the cached overview data - just before the answer is written (send),
+            # so a request that follows the answer never sees the old data
+            self._bump = p.startswith("/api/admin/") or p.startswith("/api/maint") or p.startswith("/api/groups")
+            self.route_post()
         except HttpError as e:
             self.send(e.code, {"error": e.msg})
         except Exception as e:

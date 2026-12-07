@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1 — 07/12/2026 (scale-1000 line)
+
+- A configuration change now drops the shared overview cache before the answer is sent, so a page that reloads right after saving never shows the old values.
+
 ## 1.7.0 — 07/12/2026 (scale-1000 line: up to 1,000 monitored objects on one server)
 
 - Collection scheduler: every object is collected on a long-lived worker pool and written as soon as its result arrives, so a slow or unreachable object no longer holds back the round, website checks, reports or alert notifications. The pool grows with the number of objects (about one worker per 20 objects, 8–96; `MONITOR_COLLECT_WORKERS` fixes it); an object still running is not started twice; objects that keep failing are tried every third round (always on "Collect now"); the timeout per object is `MONITOR_COLLECT_TIMEOUT` (default 120 s).
