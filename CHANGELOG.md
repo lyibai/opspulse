@@ -10,6 +10,7 @@
 - Warm standby: `tools/standby.py push` sends a consistent online copy of the database (and the session signing key, monitor key and known hosts) to a second server every 5 minutes; `tools/standby.py promote` takes over there.
 - Alert storms: one notification lists at most 40 alerts plus a summary line.
 - The admin object list (with search) and the analysis table are paged (200 per page).
+- Includes the 1.7.1 fix: a configuration change drops the shared overview cache before the answer is sent.
 - Load test (`docs/loadtest/scale-2.0.0-5000.md`): 5,000 objects through 10 collector nodes with 2 read workers and 10 console users.
 
 ## 1.7.0 — 07/12/2026 (scale-1000 line: up to 1,000 monitored objects on one server)
