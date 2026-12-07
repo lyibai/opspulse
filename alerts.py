@@ -73,8 +73,17 @@ def load_settings(conn):
     return alerts, _merge(DEFAULT_NOTIFY, n)
 
 
+def _plain_copy(v):
+    """Deep copy of JSON-like data (dicts, lists, scalars) - 2.0: several times faster than copy.deepcopy."""
+    if isinstance(v, dict):
+        return {k: _plain_copy(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_plain_copy(x) for x in v]
+    return v
+
+
 def thresholds_for(alerts, sid):
-    t = copy.deepcopy(alerts["defaults"])
+    t = _plain_copy(alerts["defaults"])
     for k, v in (alerts["overrides"].get(sid) or {}).items():
         t[k] = v
     return t
@@ -385,6 +394,15 @@ def run_notifications(now=None):
         latest = _latest(conn)
         state = {(r["server_id"], r["key"]): dict(r) for r in conn.execute("SELECT * FROM alert_state")}
         current = {}
+        try:                                                  # 2.0: collector nodes that stopped reporting
+            import nodes as nodesmod
+            node_down = nodesmod.offline_map(conn, now)
+        except Exception:
+            node_down = {}
+        for nid, nname in node_down.items():
+            servers["node:" + nid] = {"id": "node:" + nid, "name": "采集节点 " + nname, "notify": 1}
+            current[("node:" + nid, "offline")] = {"key": "offline", "lv": "crit",
+                                                   "t": "采集节点 %s 超过 %d 分钟未上报" % (nname, nodesmod.ONLINE_SECS // 60)}
         for sid, s in servers.items():
             if not s.get("notify", 1):
                 continue
@@ -394,7 +412,11 @@ def run_notifications(now=None):
                     continue
                 if a["key"] == "offline" and _consecutive_failures(conn, sid, thr["offline_after"]) < thr["offline_after"]:
                     continue
-                if a["key"] == "offline":                             # 1.7.0: suppressed behind a failed upstream
+                if a["key"] == "offline":
+                    nd = s.get("node") or ""
+                    if nd and nd in node_down:                        # 2.0: its collector node is offline
+                        a = dict(a, t=a["t"] + "（采集节点 %s 离线）" % node_down[nd], upstream=node_down[nd])
+                if a["key"] == "offline" and not a.get("upstream"):  # 1.7.0: suppressed behind a failed upstream
                     up = upstream_down(servers, latest, sid)
                     if up:
                         a = dict(a, t=a["t"] + "（上游 %s 不可达）" % up, upstream=up)
@@ -493,8 +515,15 @@ def format_events(events, servers, ncfg, now):
         else:
             tag = "（仍未恢复）" if kind == "repeat" else ("（级别变化）" if kind == "change" else "")
             lines.append("%s %s｜%s｜%s%s" % (LV_ICON[a["lv"]], LV_NAME[a["lv"]], name, a["t"], tag))
+    if len(lines) > MAX_LINES:                    # 2.0: an alert storm becomes one readable message
+        rest = lines[MAX_LINES:]
+        more_crit = sum(1 for x in rest if x.startswith(LV_ICON["crit"]))
+        lines = lines[:MAX_LINES] + ["…… 另有 %d 条（其中严重 %d 条），请在控制台“告警”中查看全部" % (len(rest), more_crit)]
     stamp = time.strftime("%d/%m/%Y %H:%M", time.localtime(now))
     return title, lines, stamp
+
+
+MAX_LINES = 40
 
 
 def watchdog_check(now=None):

@@ -34,9 +34,9 @@ The same licence works on every line. Choose the line by the number of objects; 
 | Branch / 分支 | `release/1.6` | `scale-1000` | `scale-5000` |
 | Objects / 规模 | up to ~200 / 约 200 台以内 | up to 1,000 / 1000 台以内 | 1,000 – 5,000 |
 | Collection / 采集 | central, one round every 5 min; a hung object delays the round / 中心轮询，超时设备会拖慢整轮 | central scheduler, results written as they arrive, back-off for failing objects / 中心调度，结果即到即写，失败退避 | central scheduler plus remote collector nodes per site / 中心调度 + 各站点采集节点 |
-| Database / 数据库 | SQLite (one file) / 单文件 | SQLite, hourly detail, shared API cache / 小时明细、接口缓存 | see deploy-2.0.md on `scale-5000` / 见该分支说明 |
-| Alert storms / 告警风暴 | maintenance windows / 维护窗口 | + upstream device suppression / + 上游设备抑制 | + upstream suppression / + 上游抑制 |
-| Load test / 压测 | 100: pass · 300: history API 4 s · 1000: fail / 100 通过 · 300 历史接口 4 秒 · 1000 不通过 | 1000: pass / 1000 通过 | see report on `scale-5000` / 见该分支报告 |
+| Database / 数据库 | SQLite (one file) / 单文件 | SQLite, hourly detail, shared API cache / 小时明细、接口缓存 | SQLite (WAL) + read workers, incremental overview, warm standby / 读取进程、增量概览、热备 |
+| Alert storms / 告警风暴 | maintenance windows / 维护窗口 | + upstream device suppression / + 上游设备抑制 | + node-offline suppression, 40 lines per message / + 节点离线抑制、单条通知最多 40 行 |
+| Load test / 压测 | 100: pass · 300: history API 4 s · 1000: fail / 100 通过 · 300 历史接口 4 秒 · 1000 不通过 | 1000: pass / 1000 通过 | 5000: pass (10 nodes, 2 read workers) / 5000 通过 |
 
 Moving up a line is an in-place upgrade (UPGRADE.md); data, accounts, settings and the licence are kept.
 升级到更高产品线为原地升级，数据、账号、设置和许可证均保留。

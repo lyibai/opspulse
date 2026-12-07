@@ -4,10 +4,10 @@
 #  Developed by Lyibai.com
 #
 #  New installation / 新安装:
-#      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/scale-1000/deploy/get.sh | sudo bash -s -- \
+#      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/scale-5000/deploy/get.sh | sudo bash -s -- \
 #           --domain monitor.example.com --email admin@example.com
 #  Upgrade an existing installation / 升级已有安装:
-#      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/scale-1000/deploy/get.sh | sudo bash -s -- --upgrade
+#      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/scale-5000/deploy/get.sh | sudo bash -s -- --upgrade
 #  Preview only / 只预览:  add --dry-run      Pin a commit or tag / 指定版本:  --ref <commit|tag>
 #
 #  Every other option is passed to deploy/install.sh (see its --help). The code is unpacked into a new, empty folder
@@ -15,7 +15,7 @@
 # =====================================================================================================================
 set -Eeuo pipefail
 
-LINE="scale-1000"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
+LINE="scale-5000"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
 REPO="${OPSPULSE_REPO:-lyibai/opspulse}"
 REF="$LINE"
 ARGS=()
@@ -45,4 +45,7 @@ tar -xzf "$TMP/src.tar.gz" -C "$DEST" --strip-components=1
 rm -rf "$DEST/vendor"                       # never ship a vendor key into a customer installation
 VER="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DEST/monitor_db.py" | head -1)"
 echo "OpsPulse $VER ($LINE) → $DEST"
+for a in ${ARGS[@]+"${ARGS[@]}"}; do
+  if [ "$a" = "--node" ]; then exec bash "$DEST/deploy/install-node.sh" ${ARGS[@]+"${ARGS[@]}"}; fi
+done
 exec bash "$DEST/deploy/install.sh" ${ARGS[@]+"${ARGS[@]}"}          # the installer uses its own folder as the source

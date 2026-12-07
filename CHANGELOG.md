@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.0 — 07/12/2026 (scale-5000 line: 1,000 – 5,000 monitored objects)
+
+- Collector nodes: a small service (`node.py`) at each site or network segment collects the objects assigned to it with the same collector code and uploads the results over HTTPS (gzip, batches of 2,000). When the central server cannot be reached the results stay in the node's spool (7 days / 300,000 results by default) and are uploaded in order later; several central URLs can be listed for failover. New SSH host keys are pinned on first contact and their fingerprints shown in the console. One-command install: `deploy/get.sh --node --central URL --token TOKEN` (or `deploy/install-node.sh`).
+- System → Collector nodes: create (the token is shown once; only its hash is stored), renew the token, disable, delete (objects go back to the central server), assign whole groups, view each node's status, queued results, version and SSH public key. Each object can be collected by the central server or a node. Results for objects not assigned to a node are rejected.
+- A node that stops reporting raises one "collector node offline" alert; its objects are not notified one by one and the overview says why.
+- Read workers: `install.sh --readers N|auto` starts extra web processes for the read-only monitoring APIs (overview, history, trends, groups, digital twin, websites); Nginx sends those requests there (least connections, main process as backup); sign-in, the terminal, AI and every change stay on the main process.
+- Incremental overview: the console asks only for the objects that changed since its last refresh (`/api/latest?since=`); shared answers are encoded and compressed once.
+- Warm standby: `tools/standby.py push` sends a consistent online copy of the database (and the session signing key, monitor key and known hosts) to a second server every 5 minutes; `tools/standby.py promote` takes over there.
+- Alert storms: one notification lists at most 40 alerts plus a summary line.
+- The admin object list (with search) and the analysis table are paged (200 per page).
+- Load test (`docs/loadtest/scale-2.0.0-5000.md`): 5,000 objects through 10 collector nodes with 2 read workers and 10 console users.
+
 ## 1.7.0 — 07/12/2026 (scale-1000 line: up to 1,000 monitored objects on one server)
 
 - Collection scheduler: every object is collected on a long-lived worker pool and written as soon as its result arrives, so a slow or unreachable object no longer holds back the round, website checks, reports or alert notifications. The pool grows with the number of objects (about one worker per 20 objects, 8–96; `MONITOR_COLLECT_WORKERS` fixes it); an object still running is not started twice; objects that keep failing are tried every third round (always on "Collect now"); the timeout per object is `MONITOR_COLLECT_TIMEOUT` (default 120 s).

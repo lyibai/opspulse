@@ -13,6 +13,7 @@ const $ = id => document.getElementById(id);
 
 /* ============================== 1 配置 ============================== */
 const REFRESH_MS = 30000;
+let latestBuild = '';
 const COLLECT_INTERVAL = 300;
 const STALE_AFTER = 3 * COLLECT_INTERVAL;
 const GAP = 3 * COLLECT_INTERVAL;
@@ -604,8 +605,13 @@ async function refresh(force){
   if(refreshing) return;
   refreshing = true;
   try{
-    const [lat, st] = await Promise.all([api('/api/latest'), api('/api/sites').catch(e=>{ if(e instanceof AuthError) throw e; return null; })]);
-    latestCache = lat || {};
+    const [lat, st] = await Promise.all([api('/api/latest?since=' + encodeURIComponent(force || !latestBuild ? '0' : latestBuild)),
+      api('/api/sites').catch(e=>{ if(e instanceof AuthError) throw e; return null; })]);
+    if(lat && typeof lat.build === 'string' && lat.items){          // 2.0: only the objects that changed
+      if(lat.full) latestCache = lat.items;
+      else { Object.assign(latestCache, lat.items); (lat.removed || []).forEach(id=>{ delete latestCache[id]; }); }
+      latestBuild = lat.build;
+    } else latestCache = lat || {};
     if(st) sitesCache = st.sites || [];
     const snapTs = Math.max(0, ...Object.values(latestCache).map(s=>s.ts||0));
     const cacheOld = !histFetchedAt || nowSec()-histFetchedAt > FULL_RELOAD_AFTER;

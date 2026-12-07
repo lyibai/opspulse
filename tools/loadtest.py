@@ -59,6 +59,11 @@ def parse_args(argv=None):
     p.add_argument("--out", default="", help="write a Markdown report here")
     p.add_argument("--json", default="", help="write the raw results as JSON here")
     p.add_argument("--port", type=int, default=0, help="port for the web app (default: a free one)")
+    p.add_argument("--nodes", type=int, default=0, help="2.0+: objects split over N simulated collector nodes that upload "
+                   "through the node API during the web load (instead of the central collector writing)")
+    p.add_argument("--readers", type=int, default=0, help="extra read-worker processes (2.0+), routed like Nginx does")
+    p.add_argument("--bg-every", type=float, default=60.0,
+                   help="during the web load start a collection round every N seconds (real interval 300; default 60 = 5x)")
     return p.parse_args(argv)
 
 
@@ -105,9 +110,26 @@ class Estate(object):
                                  "group": i % self.args.groups, "flag": flags[i],
                                  "median": dict((k, m) for k, _, m in MIX)[kind]})
 
+    def _base(self, key):
+        """Template snapshot of one kind, padded once to the target size (kept as JSON text)."""
+        cache = self.__dict__.setdefault("_bases", {})
+        if key not in cache:
+            d = copy.deepcopy(self.tpl[key]["data"])
+            if not key.startswith("device:") and key == "ssh":
+                target = int(self.args.payload_kb * 1024)
+                svc = list(d.get("services") or [])
+                i = 0
+                while len(json.dumps(d, separators=(",", ":"))) < target and i < 400:
+                    svc.append({"name": "app-%03d.service" % i, "state": "active"} if not svc or isinstance(svc[0], dict)
+                               else "app-%03d.service" % i)
+                    d["services"] = svc
+                    i += 1
+            cache[key] = json.dumps(d, separators=(",", ":"))
+        return cache[key]
+
     def payload(self, obj, ts):
         """A snapshot like the real collector produces, with values that move over time."""
-        d = copy.deepcopy(self.tpl[obj["tpl"]]["data"])
+        d = json.loads(self._base(obj["tpl"]))
         h = (hash(obj["id"]) % 1000) / 1000.0
         wave = 0.5 + 0.5 * math.sin(ts / 3600.0 / 4 + h * 6.28)
         for k in ("cpu_pct", "mem_pct", "disk_pct"):
@@ -120,14 +142,6 @@ class Estate(object):
             d["load1"] = round(4 * wave, 2)
         if obj["kind"] == "ssh":
             d["hostname"] = obj["name"].lower()
-            target = int(self.args.payload_kb * 1024)
-            svc = list(d.get("services") or [])
-            i = 0
-            while len(json.dumps(d, separators=(",", ":"))) < target and i < 400:
-                svc.append({"name": "app-%03d.service" % i, "state": "active"} if not svc or isinstance(svc[0], dict)
-                           else "app-%03d.service" % i)
-                d["services"] = svc
-                i += 1
         return d
 
 
@@ -164,6 +178,18 @@ def seed(estate, log):
                       22 if o["kind"] in ("ssh", "windows") else 161, "monitor", "", i, "", now, now,
                       json.dumps(tpl.get("snmp") or {}), gids[o["group"]] if gids else None))
     conn.commit()
+    if estate.args.nodes:                                   # 2.0: simulated collector nodes
+        import nodes as nodesmod
+        nodesmod.ensure_schema(conn)
+        estate.node_tokens = {}
+        for k in range(estate.args.nodes):
+            nid, tok = nodesmod.create(conn, "lt-node-%d" % k, "Load test node %d" % k)
+            estate.node_tokens[nid] = tok
+        nids = sorted(estate.node_tokens)
+        for i, o in enumerate(estate.objects):
+            o["node"] = nids[i % len(nids)]
+            conn.execute("UPDATE servers SET node=? WHERE id=?", (o["node"], o["id"]))
+        conn.commit()
     t0 = time.time()
     rows, hours = 0, estate.args.hours
     start = (now - hours * 3600) // 300 * 300
@@ -314,6 +340,15 @@ def run_cycles(estate, log):
 
 
 # ---------------------------------------------------------------- web load
+def proc_cpu(pid):
+    """CPU seconds used by a process (Linux /proc; 0 elsewhere)."""
+    try:
+        f = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / float(os.sysconf("SC_CLK_TCK"))
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 class Client(object):
     def __init__(self, port):
         self.port, self.cookie = port, ""
@@ -335,19 +370,31 @@ class Client(object):
         return r.status, data
 
 
+READ_PATHS = ("/api/latest", "/api/history", "/api/trend", "/api/groups", "/api/twins", "/api/sites")
+
+
 def web_load(estate, port, log):
     env = dict(os.environ)
     web = subprocess.Popen([sys.executable, os.path.join(ROOT, "webapp.py")], env=env, cwd=ROOT,
                            stdout=open(os.path.join(os.environ["MONITOR_TMP"], "web.log"), "w"), stderr=subprocess.STDOUT)
+    readers, rports = [], []
+    for i in range(estate.args.readers):
+        rp = free_port()
+        renv = dict(env, MONITOR_PORT=str(rp), MONITOR_ROLE="reader")
+        readers.append(subprocess.Popen([sys.executable, os.path.join(ROOT, "webapp.py")], env=renv, cwd=ROOT,
+                                        stdout=open(os.path.join(os.environ["MONITOR_TMP"], "reader%d.log" % i), "w"),
+                                        stderr=subprocess.STDOUT))
+        rports.append(rp)
     try:
-        for _ in range(120):
-            try:
-                socket.create_connection(("127.0.0.1", port), 1).close()
-                break
-            except OSError:
-                time.sleep(0.25)
+        for pt in [port] + rports:
+            for _ in range(120):
+                try:
+                    socket.create_connection(("127.0.0.1", pt), 1).close()
+                    break
+                except OSError:
+                    time.sleep(0.25)
         one, now = estate.objects[0]["id"], int(time.time())
-        paths = [("overview /api/latest", "/api/latest", 4),
+        paths = [("overview /api/latest (incremental)", "/api/latest?since=", 4),
                  ("groups /api/groups", "/api/groups", 1),
                  ("history 72h, one object", "/api/history?hours=72&server=" + one, 2),
                  ("history 24h, all objects", "/api/history?hours=24", 1),
@@ -360,6 +407,16 @@ def web_load(estate, port, log):
         stop = time.time() + estate.args.duration
         lock = threading.Lock()
 
+        rr = [0]
+
+        def route(path):
+            """Like the Nginx site of 2.0: read-only monitoring APIs go to the read workers (round robin)."""
+            if rports and any(path == x or path.startswith(x + "?") or path.startswith(x + "/") for x in READ_PATHS):
+                with lock:
+                    rr[0] += 1
+                    return rports[rr[0] % len(rports)]
+            return port
+
         def user(n):
             c = Client(port)
             st, _ = c.req("POST", "/api/login", {"username": "admin", "password": ADMIN_PW})
@@ -368,28 +425,36 @@ def web_load(estate, port, log):
                     errors["login"] = errors.get("login", 0) + 1
                 return
             rng = random.Random(n)
+            build = "0"
             while time.time() < stop:
                 name, path, _ = rng.choice(weighted)
+                if path.endswith("since="):                 # the console keeps the last build and asks for changes
+                    path += build
                 t0 = time.time()
                 try:
+                    c.port = route(path)
                     st, data = c.req("GET", path)
                 except Exception as e:  # noqa: BLE001
                     st, data = 0, b""
                     with lock:
                         errors[name + " " + type(e).__name__] = errors.get(name + " " + type(e).__name__, 0) + 1
                 dt = time.time() - t0
+                if name.startswith("overview") and data[:9] == b'{"build":':
+                    build = data[10:data.index(b'"', 10)].decode()
                 with lock:
                     stats[name].append(dt)
                     sizes[name] = len(data)
                     if st != 200:
                         errors["%s HTTP %s" % (name, st)] = errors.get("%s HTTP %s" % (name, st), 0) + 1
         threads = [threading.Thread(target=user, args=(i,)) for i in range(estate.args.users)]
+        cpu0 = proc_cpu(web.pid) + sum(proc_cpu(r.pid) for r in readers)
         t0 = time.time()
         for t in threads:
             t.start()
         for t in threads:
             t.join()
         wall = time.time() - t0
+        cpu = (proc_cpu(web.pid) + sum(proc_cpu(r.pid) for r in readers) - cpu0) / wall if wall else 0
         out = {}
         total = 0
         for name, v in stats.items():
@@ -397,14 +462,15 @@ def web_load(estate, port, log):
             out[name] = {"requests": len(v), "p50_ms": int(pct(v, 50) * 1000), "p95_ms": int(pct(v, 95) * 1000),
                          "max_ms": int(max(v) * 1000) if v else 0, "kb": round(sizes.get(name, 0) / 1024.0, 1)}
         log("web: %d requests in %.0fs, errors %s" % (total, wall, errors or "none"))
-        return {"endpoints": out, "requests": total, "seconds": round(wall, 1), "rps": round(total / wall, 1) if wall else 0,
+        return {"web_cpu_pct": round(cpu * 100), "endpoints": out, "requests": total, "seconds": round(wall, 1), "rps": round(total / wall, 1) if wall else 0,
                 "errors": errors}
     finally:
-        web.terminate()
-        try:
-            web.wait(10)
-        except Exception:  # noqa: BLE001
-            web.kill()
+        for w in [web] + readers:
+            w.terminate()
+            try:
+                w.wait(10)
+            except Exception:  # noqa: BLE001
+                w.kill()
 
 
 # ---------------------------------------------------------------- report
@@ -427,17 +493,19 @@ def markdown(res):
          "Result: **%s** - collection cycle (projected) %.0f s of a %d s interval; slowest console API p95 %d ms." %
          ("PASS" if v["pass"] else "FAIL", v["worst_cycle_secs"], 300, v["worst_p95_ms"]), "",
          "## Settings", "",
-         "| Objects | History | Slow | Timeouts | Timeout | Time scale | Users | Web load |",
-         "|---|---|---|---|---|---|---|---|",
-         "| %d | %d h | %.0f%% | %.0f%% | %ds | %s | %d | %ds |" % (a["servers"], a["hours"], a["slow"] * 100, a["timeouts"] * 100,
-                                                          a["timeout_secs"], a["time_scale"], a["users"], a["duration"]), "",
+         "| Objects | History | Slow | Timeouts | Timeout | Time scale | Users | Web load | Rounds during web load |",
+         "|---|---|---|---|---|---|---|---|---|",
+         "| %d | %d h | %.0f%% | %.0f%% | %ds | %s | %d | %ds | every %ds (real: 300 s) |" % (
+             a["servers"], a["hours"], a["slow"] * 100, a["timeouts"] * 100, a["timeout_secs"], a["time_scale"], a["users"],
+             a["duration"], a.get("bg_every", 0)), "",
          "## Collection cycles", "",
          "| Cycle | Workers | 95% of objects written (projected) | Whole round (projected) | Write | Alerts |",
          "|---|---|---|---|---|---|"]
     for c in res["cycles"]:
         L.append("| %d | %d | %.1f s | %.1f s | %.2f s | %.2f s |" % (c["cycle"], c["workers"], c.get("p95_written_real", c["net_secs_real"]),
                                                                      c["net_secs_real"], c["write_secs"], c["alert_secs"]))
-    L += ["", "## Console APIs while collection is writing (%d users, %.0f req/s)" % (a["users"], res["web"]["rps"]), "",
+    L += ["", "## Console APIs while collection is writing (%d users, %.0f req/s, web processes CPU %d%% of one core, %d read workers)" % (
+        a["users"], res["web"]["rps"], res["web"].get("web_cpu_pct", 0), a.get("readers", 0)), "",
           "| API | Requests | p50 | p95 | Max | Response |", "|---|---|---|---|---|---|"]
     for name, e in res["web"]["endpoints"].items():
         L.append("| %s | %d | %d ms | %d ms | %d ms | %.1f KB |" % (name, e["requests"], e["p50_ms"], e["p95_ms"], e["max_ms"], e["kb"]))
@@ -446,6 +514,10 @@ def markdown(res):
     L += ["", "## Database", "", "| Size | History rows | Seed time | Summaries |", "|---|---|---|---|",
           "| %.1f MB | %d | %.1f s | %.1f s |" % (res["db_mb"], res["seed"]["history_rows"], res["seed"]["history_secs"],
                                                  res["seed"]["rollup_secs"]), "",
+          ] + ([("", "Collector nodes: %d, each object uploaded once per round through the node API; upload of all %d objects took "
+                 "%.1f s on average, %.1f s at most (%d rounds during the web load)." % (a["nodes"], a["servers"], res["ingest"]["avg_secs"] or 0,
+                                                                                       res["ingest"]["max_secs"] or 0, res["ingest"]["rounds"]))[1]]
+                if res.get("ingest") else []) + [
           "", "Projected size at the default retention (%d days of samples, %d days of detail%s): **%.1f GB** "
           "(snapshot %d B, trend values %d B per sample)." % (res["storage"]["snapshot_days"], res["storage"]["detail_days"],
                                                              ", detail hourly after 2 h" if res["storage"]["detail_hourly"] else "",
@@ -461,7 +533,7 @@ def main(argv=None):
     port = args.port or free_port()
     log = lambda s: print("[loadtest] " + s, flush=True)  # noqa: E731
     try:
-        db = setup_env(work, port)
+        setup_env(work, port)
         estate = Estate(args)
         estate.make_objects()
         res = {"args": vars(args), "python": sys.version.split()[0], "host": "%d CPU" % (os.cpu_count() or 0)}
@@ -473,9 +545,45 @@ def main(argv=None):
         # web load while collection keeps writing (as in production)
         bg_stop = threading.Event()
 
+        ingest = []
+
+        def node_round():
+            """Every node uploads one result per object in batches of 2000, like node.py does."""
+            import gzip as gz
+            t0 = time.time()
+            by = {}
+            for o in estate.objects:
+                if o["flag"] == "timeout":
+                    by.setdefault(o["node"], []).append({"sid": o["id"], "ts": int(time.time()), "ok": 0, "error": "timeout"})
+                else:
+                    by.setdefault(o["node"], []).append({"sid": o["id"], "ts": int(time.time()), "ok": 1,
+                                                         "data": estate.payload(o, int(time.time()))})
+            for nid, res in by.items():
+                for i in range(0, len(res), 2000):
+                    body = gz.compress(json.dumps({"version": "loadtest", "backlog": 0, "results": res[i:i + 2000]}).encode(), 5)
+                    import http.client
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+                    c.request("POST", "/api/node/results", body, {"Authorization": "Bearer " + estate.node_tokens[nid],
+                                                                  "Content-Encoding": "gzip", "Content-Type": "application/json"})
+                    r = c.getresponse()
+                    r.read()
+                    c.close()
+                    if r.status != 200:
+                        log("node upload HTTP %d" % r.status)
+            ingest.append(time.time() - t0)
+
         def background():
             import collector
             while not bg_stop.is_set():
+                t_round = time.time()
+                if estate.args.nodes:
+                    try:
+                        node_round()
+                    except Exception as e:  # noqa: BLE001
+                        if not bg_stop.is_set():
+                            log("node upload error: %s" % e)
+                    bg_stop.wait(max(0.0, args.bg_every - (time.time() - t_round)))
+                    continue
                 try:
                     if getattr(collector, "SCHED", None) is not None:
                         collector.SCHED.start_round(forced=True)
@@ -484,13 +592,27 @@ def main(argv=None):
                         collector.collect_all()
                 except Exception as e:  # noqa: BLE001
                     log("background collection error: %s" % e)
+                bg_stop.wait(max(0.0, args.bg_every - (time.time() - t_round)))
         bg = threading.Thread(target=background, daemon=True)
+        if args.nodes:                    # node uploads need the web app: start them once it listens
+            def delayed():
+                for _ in range(240):
+                    try:
+                        socket.create_connection(("127.0.0.1", port), 1).close()
+                        break
+                    except OSError:
+                        time.sleep(0.25)
+                background()
+            bg = threading.Thread(target=delayed, daemon=True)
         bg.start()
         try:
             res["web"] = web_load(estate, port, log)
         finally:
             bg_stop.set()
-            bg.join(120)                 # let the last round finish before the temporary folder goes
+            bg.join(300)                 # let the last round finish before the temporary folder goes
+        if args.nodes:
+            res["ingest"] = {"rounds": len(ingest), "max_secs": round(max(ingest), 1) if ingest else None,
+                             "avg_secs": round(sum(ingest) / len(ingest), 1) if ingest else None}
         res["db_mb"] = round(sum(os.path.getsize(os.path.join(work, f)) for f in os.listdir(work)
                                  if f.startswith("monitor.db")) / 1048576.0, 1)
         res["verdict"] = verdict(res)

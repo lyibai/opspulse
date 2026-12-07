@@ -30,7 +30,9 @@ for backups and maintenance.
 | Standard 1.6 / 标准版 | up to 200 | 2 vCPU | 4 GB | 40 GB (≈1.5 GB) |
 | Scale 1000 · 1.7 / 千台版 | up to 500 | 4 vCPU | 8 GB | 40 GB (≈2.6 GB) |
 | Scale 1000 · 1.7 / 千台版 | up to 1,000 | 4 vCPU | 8 GB | 60 GB (≈5.1 GB) |
-| Scale 5000 · 2.0 / 五千台版 | 1,000 – 5,000 | see `deploy-2.0.md` on branch `scale-5000` / 见该分支说明 | | |
+| Scale 5000 · 2.0 / 五千台版 | up to 2,500 | 4 vCPU | 8 GB | 80 GB SSD (≈13 GB) |
+| Scale 5000 · 2.0 / 五千台版 | up to 5,000 | 8 vCPU | 16 GB | 120 GB SSD (≈26 GB) |
+| Collector node / 采集节点 (2.0) | per ~1,000 objects / 每约 1000 台 | 2 vCPU | 2 GB | 20 GB |
 
 - SSD storage is recommended from 200 objects. 200 台以上建议使用 SSD。
 - Per object about 7.4 MB on 1.6 (full detail for 3 days) and 5.1 MB on 1.7 (detail hourly after two hours), measured

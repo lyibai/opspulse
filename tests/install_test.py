@@ -52,9 +52,14 @@ def stop(n):
     except OSError: pass
 def start(n):
     unit = os.path.join(UNITS, n if n.endswith(".service") else n + ".service")
+    inst = ""
+    if not os.path.exists(unit) and "@" in n:          # template unit: name@instance -> name@.service, %i = instance
+        inst = n.split("@", 1)[1].replace(".service", "")
+        unit = os.path.join(UNITS, n.split("@", 1)[0] + "@.service")
     if not os.path.exists(unit): sys.exit("unit not found: " + n)
     env, cwd, execs = dict(os.environ), "/", ""
     for line in open(unit):
+        line = line.replace("%i", inst)
         k, _, v = line.strip().partition("=")
         if k == "EnvironmentFile":
             for l2 in open(v):
@@ -273,6 +278,25 @@ def nginx_flow():
         v = curl_body("https://%s/api/version" % DOMAIN, 443)
         check("升级：找到安装目录、换新代码、重启、不改 Nginx", rc == 0 and "9.9.9" in v and "回退" in out
               and os.path.getmtime(base + "/nginx/conf.d/opspulse-%s.conf" % DOMAIN) == conf_mtime, (v, out[-600:]))
+        # 2.0: read workers
+        rc, out = sh(env, "--upgrade", "--source", src, "--readers", "2", "--domain", DOMAIN, "--yes")
+        conf = open(base + "/nginx/conf.d/opspulse-%s.conf" % DOMAIN).read()
+        envf = open(base + "/etc/opspulse/monitor.env").read()
+        check("读取进程：模板服务、两个实例、端口记入配置", rc == 0 and os.path.exists(base + "/systemd/opspulse-reader@.service")
+              and "MONITOR_READERS=2" in envf and "Environment=MONITOR_ROLE=reader" in open(base + "/systemd/opspulse-reader@.service").read(),
+              (rc, out[-900:]))
+        check("读取进程：Nginx 把监控读取接口转给它们，其余仍到主进程", "upstream " in conf and "least_conn" in conf
+              and "server 127.0.0.1:18902;" in conf and "server 127.0.0.1:18903;" in conf and "backup" in conf
+              and "location ~ ^/api/(latest|history|trend|groups|twins|sites)" in conf, conf[:1500])
+        time.sleep(2)
+        r1 = curl_body("https://%s/api/latest" % DOMAIN, 443)
+        v = curl_body("https://%s/api/version" % DOMAIN, 443)
+        logs = "".join(open(os.path.join(base, f)).read() for f in os.listdir(base) if f.startswith("opspulse-reader@") and f.endswith(".out"))
+        check("读取进程：经 Nginx 应答（未登录 401），版本接口仍由主进程应答", "unauthorized" in r1 and '"version"' in v
+              and "read worker listening" in logs, (r1[:200], v[:100], logs[-300:]))
+        rc, out = sh(env, "--upgrade", "--source", src, "--yes")
+        check("读取进程：之后的升级沿用设置并一起重启", rc == 0 and "MONITOR_READERS=2" in open(base + "/etc/opspulse/monitor.env").read()
+              and "opspulse-reader@18902" in open(base + "/systemctl.log").read(), out[-500:])
         # domain conflict
         write(base + "/nginx/conf.d/other.conf", "server { listen 80; server_name other.example %s; }\n" % DOMAIN)
         rc, out = sh(env, "--renew-cert", "--domain", DOMAIN, "--yes")

@@ -24,6 +24,8 @@ import os
 import re
 import secrets
 import threading
+import zlib
+from collections import OrderedDict
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
@@ -39,6 +41,7 @@ import secscan
 import secsched
 import storage
 import apicache
+import nodes
 import screens
 import tickets
 import groups as grp
@@ -329,6 +332,7 @@ def _latest_all():
         servers = mdb.list_servers(conn, enabled_only=True)
         snap = latest_rows(conn, [s["id"] for s in servers])
         cfg, _ = alerts.load_settings(conn)
+        node_down = nodes.offline_map(conn)                 # 2.0
     finally:
         conn.close()
     now = time.time()
@@ -347,6 +351,12 @@ def _latest_all():
         item["watch"] = mdb.watch_of(s)
         item["maint"] = maint.get(s["id"]) or maint.get("*")
         item["parent"] = s.get("parent") or ""
+        item["node"] = s.get("node") or ""
+        if item["node"] and item["node"] in node_down:      # 2.0: no data because its collector node is offline
+            item["node_down"] = node_down[item["node"]]
+            for a in item["alerts"]:
+                if a.get("key") in ("stale", "offline"):
+                    a["t"] += "（采集节点 %s 离线）" % node_down[item["node"]]
         out[s["id"]] = item
     byid = {s["id"]: s for s in servers}
     for sid, item in out.items():                       # 1.7.0: offline because the upstream object is down
@@ -360,11 +370,74 @@ def _latest_all():
     return out
 
 
+class Encoded(object):
+    """2.0: a response encoded once and shared - JSON bytes plus their gzip form (made on first use)."""
+    __slots__ = ("raw", "_gz", "_lock")
+
+    def __init__(self, raw):
+        self.raw, self._gz, self._lock = raw, None, threading.Lock()
+
+    def gz(self):
+        with self._lock:
+            if self._gz is None:
+                self._gz = gzip.compress(self.raw, 5)
+            return self._gz
+
+
+def _dumps(v):
+    return Encoded(json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+_BUILDS = OrderedDict()            # 2.0: build id -> {sid: revision} of the last builds (for incremental refresh)
+_BUILDS_LOCK = threading.Lock()
+BUILDS_KEPT = 60                   # 60 builds x 5 s = the last 5 minutes
+
+
+def _latest_built():
+    """2.0: the overview built once per LATEST_TTL - items, their JSON text and a revision per item."""
+    def compute():
+        items = _latest_all()
+        ser = {sid: json.dumps(v, ensure_ascii=False, separators=(",", ":")) for sid, v in items.items()}
+        revs = {sid: zlib.crc32(t.encode("utf-8")) for sid, t in ser.items()}
+        bid = "%x" % int(time.time() * 1000)
+        with _BUILDS_LOCK:
+            _BUILDS[bid] = revs
+            while len(_BUILDS) > BUILDS_KEPT:
+                _BUILDS.popitem(last=False)
+        return {"build": bid, "items": items, "ser": ser, "revs": revs}
+    return apicache.get("latest", LATEST_TTL, compute)
+
+
 def get_latest(scope=None):
     """Latest snapshot of every enabled server the user may see (servers without data yet are included with ts=0).
     1.7.0: computed once every LATEST_TTL seconds for everyone and filtered per user."""
-    allv = apicache.get("latest", LATEST_TTL, _latest_all)
+    allv = _latest_built()["items"]
     return {k: dict(v) for k, v in allv.items() if scope is None or scope.sees(v)}
+
+
+def latest_delta(since, scope=None):
+    """2.0: GET /api/latest?since=<build> - only the objects that changed since that build (all of them when the build
+    is unknown or older than ~5 minutes). Assembled from the cached JSON text, so 5,000 objects cost no re-encoding."""
+    b = _latest_built()
+    with _BUILDS_LOCK:
+        old = _BUILDS.get(since) if since else None
+    if old is None and scope is None:                 # the full answer for administrators: built once per build
+        return apicache.get("latest-full:" + b["build"], LATEST_TTL * 2, lambda: Encoded(_latest_text(b, list(b["items"]), [], True)))
+    vis = [sid for sid, v in b["items"].items() if scope is None or scope.sees(v)]
+    if old is None:
+        ids, removed, full = vis, [], True
+    else:
+        ids = [sid for sid in vis if old.get(sid) != b["revs"][sid]]
+        cur = set(vis)
+        removed = [sid for sid in old if sid not in cur]
+        full = False
+    return _latest_text(b, ids, removed, full)
+
+
+def _latest_text(b, ids, removed, full):
+    parts = ",".join("%s:%s" % (json.dumps(sid), b["ser"][sid]) for sid in ids)
+    return ('{"build":%s,"full":%s,"items":{%s},"removed":%s}' % (
+        json.dumps(b["build"]), "true" if full else "false", parts, json.dumps(removed))).encode("utf-8")
 
 
 def get_sites(scope=None):
@@ -627,6 +700,13 @@ class Handler(BaseHTTPRequestHandler):
         return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
 
     def send(self, code, body, ctype="application/json; charset=utf-8", headers=None, cache="no-store", gz=None):
+        if getattr(self, "_bump", False):
+            self._bump = False
+            apicache.bump()
+        if isinstance(body, Encoded):                            # 2.0: shared, already encoded (and compressed once)
+            if len(body.raw) > GZIP_MIN and self.wants_gzip():
+                gz = body.gz()
+            body = body.raw
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         elif isinstance(body, str):
@@ -752,10 +832,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            self.route_post()
+            if READER:
+                raise HttpError(405, "read worker")
             p = urlsplit(self.path).path
-            if p.startswith("/api/admin/") or p.startswith("/api/maint") or p.startswith("/api/groups"):
-                apicache.bump()                     # 1.7.0: configuration changed - drop cached overview data
+            # 1.7.0: a configuration change drops the cached overview data - just before the answer is written (send),
+            # so a request that follows the answer never sees the old data
+            self._bump = p.startswith("/api/admin/") or p.startswith("/api/maint") or p.startswith("/api/groups")
+            self.route_post()
         except HttpError as e:
             self.send(e.code, {"error": e.msg})
         except Exception as e:
@@ -791,12 +874,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, raw, STATIC_TYPES[ext], headers={"ETag": etag}, cache="no-cache", gz=gz)
 
     def route_get(self):
+        if READER:                                   # 2.0: read workers answer only the read-only monitoring APIs
+            p = urlsplit(self.path).path
+            if not any(p == x or p.startswith(x + "/") for x in READER_PATHS):
+                raise HttpError(404, "not found")
         if self.headers.get("Host"):
             LAST_SITE[0] = self.site_name() or LAST_SITE[0]   # v2.17: callback URLs shown to the AI assistant
         url = urlsplit(self.path)
         path = unquote(url.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
 
+        if path == "/api/node/assignments":                # 2.0: collector nodes (token, no session)
+            return self.node_assignments()
         # public: page shell and static assets (no data in them)
         if path in ("/", "/index.html"):
             return self.serve_static("index.html")
@@ -890,6 +979,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"available": sso.public(cfg), "bound": [{k: b[k] for k in ("provider", "email", "name",
                                    "created_at", "last_used")} for b in bound], "auth_source": src})
         if path == "/api/latest":
+            if "since" in q:                                         # 2.0: incremental refresh
+                return self.send(200, latest_delta(q.get("since") or "", None if sc.everything else sc))
             return self.send(200, get_latest(None if sc.everything else sc))
         if path == "/api/screens" or path.startswith("/api/screens/"):
             return self.screens_get(u, sc, path, q)
@@ -910,12 +1001,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/trend":                                     # 1.5.0: long-term trends
             return self.send(200, get_trend(q, None if sc.everything else sc))
         if path == "/api/trend/summary":
+            if sc.everything:
+                now_ = int(time.time())
+                st_, en_ = _span(q, now_)
+                key = "summary-json:%d:%d" % (st_ // 300, (en_ + 299) // 300)
+                return self.send(200, apicache.get(key, SUMMARY_TTL, lambda: _dumps(get_trend_summary(q, None))))
             return self.send(200, get_trend_summary(q, None if sc.everything else sc))
         if path == "/api/history":
             try:
                 hours = int(q.get("hours", "72"))
             except ValueError:
                 raise HttpError(400, "hours 参数无效")
+            if sc.everything and not q.get("server"):            # 2.0: administrators share the encoded answer
+                h = max(1, min(hours, 24 * storage.snapshot_days()))
+                return self.send(200, apicache.get("history-json:%d" % h, HISTORY_TTL if h > 1 else 15,
+                                                   lambda: _dumps(get_history(h, None, None))))
             return self.send(200, get_history(hours, q.get("server") or None, None if sc.everything else sc))
         if path == "/api/service":
             return self.service_detail(u, q)
@@ -1014,6 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if u["role"] != "admin":
             return self.manager_get(u, sc, path, q)
+        if path == "/api/admin/nodes":                                   # 2.0: collector nodes
+            return self.nodes_admin(u, path)
         if path.startswith("/api/admin/agent"):
             return self.agent_admin_get(u, path)
         if path == "/api/admin/license":
@@ -1200,6 +1302,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_post(self):
         path = unquote(urlsplit(self.path).path)
+        if path == "/api/node/results":                    # 2.0: collector nodes (token, no session)
+            return self.node_results()
         if path == "/mcp":
             return self.mcp_post()
         if path == "/api/agent/v1/call":
@@ -1328,6 +1432,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.tickets_post(u, path, data)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
+        if path == "/api/admin/nodes" or path.startswith("/api/admin/nodes/"):   # 2.0: collector nodes
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.nodes_admin(u, path, data)
         if path == "/api/admin/license":
             if u["role"] != "admin":
                 raise HttpError(403, "需要管理员权限")
@@ -3131,6 +3239,115 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, {"ok": True}, headers={"Set-Cookie": cookie_header(self.issue(u["username"], ver, "修改密码后"), SESSION_TTL)})
 
     # ---- servers
+    # ---- 2.0: collector nodes
+    NODE_MAX_BODY = 64 * 1024 * 1024
+
+    def node_auth(self):
+        ip = self.client_ip()
+        keys = ("node-ip:" + ip,)
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "尝试过多，请 %d 秒后再试" % wait)
+        h = self.headers.get("Authorization") or ""
+        token = h[7:].strip() if h.lower().startswith("bearer ") else ""
+        conn = mdb.connect()
+        try:
+            node = nodes.authenticate(conn, token)
+        finally:
+            conn.close()
+        if not node:
+            THROTTLE.fail(*keys)
+            raise HttpError(401, "采集节点令牌无效或节点已停用")
+        return node
+
+    def node_assignments(self):
+        node = self.node_auth()
+        conn = mdb.connect()
+        try:
+            allowed = licensing.allowed(mdb.list_servers(conn, enabled_only=True), conn)
+            out = nodes.assignments(conn, node, allowed)
+            conn.execute("UPDATE collector_nodes SET last_seen=?, last_ip=? WHERE id=?",
+                         (int(time.time()), self.client_ip()[:64], node["id"]))
+            conn.commit()
+        finally:
+            conn.close()
+        return self.send(200, out)
+
+    def node_results(self):
+        node = self.node_auth()
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > self.NODE_MAX_BODY:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(length) if length else b"{}"
+        if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                raw = gzip.decompress(raw)
+            except (OSError, EOFError):
+                raise HttpError(400, "压缩数据无效")
+        try:
+            body = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:
+            raise HttpError(400, "请求格式错误")
+        if not isinstance(body, dict):
+            raise HttpError(400, "请求格式错误")
+        conn = mdb.connect()
+        try:
+            try:
+                stored, rejected = nodes.ingest(conn, node, body, self.client_ip())
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            conn.commit()
+        finally:
+            conn.close()
+        return self.send(200, {"ok": True, "stored": stored, "rejected": rejected})
+
+    def nodes_admin(self, u, path, data=None):
+        """GET /api/admin/nodes · POST /api/admin/nodes (create) · /api/admin/nodes/<id>/update|token|delete|assign"""
+        conn = mdb.connect()
+        try:
+            if data is None:
+                return self.send(200, {"nodes": nodes.list_nodes(conn), "online_secs": nodes.ONLINE_SECS})
+            if path == "/api/admin/nodes":
+                try:
+                    nid, tok = nodes.create(conn, data.get("id"), data.get("name"), data.get("note", ""))
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                conn.commit()
+                self.audit(u, "node_create", nid, {"name": data.get("name", "")})
+                return self.send(200, {"ok": True, "id": nid, "token": tok})
+            m = re.match(r"^/api/admin/nodes/([a-z0-9-]{1,32})/(update|token|delete|assign)$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            nid, act = m.group(1), m.group(2)
+            if not nodes.get(conn, nid):
+                raise HttpError(404, "节点不存在")
+            if act == "update":
+                nodes.update(conn, nid, data)
+                out = {"ok": True}
+            elif act == "token":
+                out = {"ok": True, "token": nodes.rotate(conn, nid)}
+            elif act == "delete":
+                out = {"ok": True, "released": conn.execute("SELECT COUNT(*) FROM servers WHERE node=?", (nid,)).fetchone()[0]}
+                nodes.delete(conn, nid)
+            else:                                              # assign: objects (ids) or a whole group
+                ids = [str(x) for x in (data.get("servers") or [])][:20000]
+                gid = data.get("group_id")
+                target = "" if data.get("release") else nid
+                n = 0
+                if ids:
+                    for sid in ids:
+                        n += conn.execute("UPDATE servers SET node=? WHERE id=? AND conn_type<>'local'", (target, sid)).rowcount
+                if gid:
+                    sub = grp.descendants(int(gid), grp.children_map(grp.list_groups(conn)))
+                    q = "UPDATE servers SET node=? WHERE conn_type<>'local' AND group_id IN (%s)" % ",".join("?" * len(sub))
+                    n += conn.execute(q, [target] + list(sub)).rowcount
+                out = {"ok": True, "assigned": n}
+            conn.commit()
+            self.audit(u, "node_" + act, nid, {k: v for k, v in (data or {}).items() if k in ("name", "enabled", "group_id", "release")})
+            return self.send(200, out)
+        finally:
+            conn.close()
+
     def create_server(self, u, data):
         try:
             s = mdb.clean_server(data)
@@ -3149,8 +3366,20 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(403, msg)
         finally:
             conn.close()
-        self.check_probe(s)
-        if demo.DEMO:                                                  # 1.4.1: nothing is contacted; the simulator fills in data
+        conn = mdb.connect()
+        try:
+            try:
+                s["node"] = nodes.check_node(conn, s.get("node", ""))
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        if not s["node"]:
+            self.check_probe(s)
+        if s["node"]:                                                  # 2.0: the node reaches it, the central server may not
+            steps.append({"step": "由采集节点 %s 采集" % s["node"], "ok": True,
+                          "message": "中心服务器不直接连接；请把节点的监控公钥加到这台服务器（见 系统 → 采集节点）"})
+        elif demo.DEMO:                                                # 1.4.1: nothing is contacted; the simulator fills in data
             steps.append({"step": "演示环境：不连接设备，数据由模拟器生成", "ok": True, "message": ""})
         elif s["conn_type"] in mdb.SSH_TYPES:
             if password:
@@ -3179,10 +3408,11 @@ class Handler(BaseHTTPRequestHandler):
                 parent = mdb.check_parent(conn, s["id"], s.get("parent", ""))
             except mdb.ValidationError as e:
                 raise HttpError(400, str(e))
-            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id,parent)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id,parent,node)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (s["id"], s["name"], s["conn_type"], s["host"], s["port"], s["user"], s["jump"],
-                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"], parent))
+                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"], parent,
+                          s["node"] if s["conn_type"] != "local" else ""))
             mdb.request_collect(conn)
         finally:
             conn.close()
@@ -3570,12 +3800,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise HttpError(400, "%s 正被用作跳板机或探针（%s），不能停用" % (sid, "、".join(users)))
                 try:
                     parent = mdb.check_parent(conn, sid, new.get("parent", ""))
+                    node = nodes.check_node(conn, new.get("node", s.get("node", "")) if "node" in data else s.get("node", ""))
                 except mdb.ValidationError as e:
                     raise HttpError(400, str(e))
-                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,parent=?,updated_at=?
+                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,parent=?,node=?,updated_at=?
                                 WHERE id=?""", (new["name"], new["conn_type"], new["host"], new["port"], new["user"],
                                                 new["jump"], new["enabled"], new["note"], new["notify"], new["snmp"],
-                                                new["group_id"], parent, int(time.time()), sid))
+                                                new["group_id"], parent, node if new["conn_type"] != "local" else "",
+                                                int(time.time()), sid))
                 if new["enabled"] and not s["enabled"]:
                     mdb.request_collect(conn)
                 conn.commit()
@@ -4537,8 +4769,22 @@ def watchdog():
             print("watchdog error:", e, flush=True)
 
 
+# 2.0: read workers. MONITOR_ROLE=reader starts this web app as an extra process that answers only these GET APIs
+# (Nginx sends them there; sign-in, terminal, AI, uploads and every change stay on the main process). Each process
+# has its own short-lived cache; sessions are checked against the database, so a session works on every process.
+READER = os.environ.get("MONITOR_ROLE") == "reader"
+READER_PATHS = ("/api/latest", "/api/history", "/api/trend", "/api/groups", "/api/twins", "/api/sites")
+
+
 def main():
     global SECRET
+    if READER:
+        SECRET = load_secret()
+        host = os.environ.get("MONITOR_BIND", "127.0.0.1")
+        server = ThreadedHTTPServer((host, PORT), Handler)
+        print("webapp read worker listening on %s:%d" % (host, PORT), flush=True)
+        server.serve_forever()
+        return
     mdb.init_db()
     bootstrap_admin()
     conn = mdb.connect()

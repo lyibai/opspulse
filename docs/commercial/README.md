@@ -13,8 +13,8 @@
 | Line / 产品线 | Branch / 分支 | Version / 版本 | Designed for / 设计规模 | Deployment / 部署 |
 |---|---|---|---|---|
 | Standard / 标准版 | `release/1.6` | 1.6.x | up to ~200 objects / 约 200 台以内 | `deploy-1.6.md` (on branch `release/1.6`) |
-| Scale 1000 / 千台版 | `scale-1000` | 1.7.x | up to 1,000 objects / 1000 台以内 | [deploy-1.7.md](deploy-1.7.md) (this branch / 本分支) |
-| Scale 5000 / 五千台版 | `scale-5000` | 2.0.x | 1,000 – 5,000 objects / 1000–5000 台 | `deploy-2.0.md` (on branch `scale-5000`) |
+| Scale 1000 / 千台版 | `scale-1000` | 1.7.x | up to 1,000 objects / 1000 台以内 | [deploy-1.7.md](deploy-1.7.md) (also on branch `scale-1000`) |
+| Scale 5000 / 五千台版 | `scale-5000` | 2.0.x | 1,000 – 5,000 objects / 1000–5000 台 | [deploy-2.0.md](deploy-2.0.md) (this branch / 本分支) |
 
 All lines use the same licence files, accounts and configuration format; an installation can move up a line with an
 in-place upgrade. 三条产品线使用同一种许可证文件、账号和配置格式，可原地升级到更高的产品线。

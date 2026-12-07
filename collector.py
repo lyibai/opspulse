@@ -376,10 +376,11 @@ def collect_one(server):
 
 
 def due_servers():
+    """Objects the central collector collects: enabled, within the licence, not assigned to a collector node (2.0)."""
     conn = mdb.connect()
     try:
         servers = mdb.list_servers(conn, enabled_only=True)
-        return licensing.allowed(servers, conn)
+        return [x for x in licensing.allowed(servers, conn) if not x.get("node")]
     finally:
         conn.close()
 

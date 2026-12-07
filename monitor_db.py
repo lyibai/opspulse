@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.7.0"
+VERSION = "2.0.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -244,6 +244,11 @@ def init_db():
     rollup.ensure_schema(conn)
     import twin                                   # 1.6.0: digital twin
     twin.ensure_schema(conn)
+    try:                                                       # 2.0: collector nodes
+        import nodes
+        nodes.ensure_schema(c)
+    except Exception as e:
+        print("nodes schema:", e, flush=True)
     conn.commit()
     conn.close()
 
@@ -366,6 +371,7 @@ def clean_server(data, existing_id=None):
     s["enabled"] = 1 if data.get("enabled", True) in (True, 1, "1", "true") else 0
     s["notify"] = 1 if data.get("notify", True) in (True, 1, "1", "true") else 0
     s["parent"] = str(data.get("parent") or "").strip()[:64]      # 1.7.0: checked against the list by check_parent
+    s["node"] = str(data.get("node") or "").strip()[:32]          # 2.0: collector node, checked by nodes.check_node
     s["snmp"] = (clean_snmp(data.get("snmp"), data.get("_old_snmp")) if ct == "snmp"
                  else clean_device(data.get("snmp"), data.get("_old_snmp")) if ct == "device" else "")
     return s

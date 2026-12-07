@@ -1014,3 +1014,7 @@ body[data-page="ai"] .content{padding-bottom:16px}
 /* 1.7.0: pager under long lists */
 .pager{display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0 4px;font-size:13px;color:var(--muted)}
 .pager .pager-txt b{color:var(--text);font-variant-numeric:tabular-nums}
+
+/* 2.0: search and pager above the admin object list */
+.srv-bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 10px}
+.srv-bar .pager{margin:0}

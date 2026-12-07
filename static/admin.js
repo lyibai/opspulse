@@ -75,6 +75,7 @@ async function loadServers(){
   const r = await guard(()=>M.api('/api/admin/servers'));
   if(!r) return;
   S.list = r.servers; S.key = r.public_key; S.lastCycle = r.last_cycle;
+  S.nodes = M.ME.role === 'admin' ? ((await M.api('/api/admin/nodes').catch(()=>null)) || {}).nodes || [] : [];
   const t = await guard(()=>M.api('/api/admin/templates')); S.tpls = t ? t.templates : (S.tpls || []);
   S.el.querySelector('#pubKey').textContent = r.public_key || '未找到监控公钥';
   S.el.querySelector('#lastCycle').textContent = r.last_cycle ? '最近一轮采集 ' + M.fmtFull(r.last_cycle) : '';
@@ -122,8 +123,20 @@ function connCell(s){
   }
   return `${s.conn_type === 'windows' ? '<span class="badge">Windows</span> ' : ''}<span class="mono">${esc(s.user)}@${esc(s.host)}:${s.port}</span>${s.jump ? `<span class="sub">经跳板 ${esc(s.jump)}</span>` : ''}`;
 }
+/* 2.0: search and 200 per page, so the list stays quick with thousands of objects */
+const SRV_PAGE = 200;
+function srvMatches(s){
+  const q = (S.q || '').toLowerCase();
+  if(!q) return true;
+  return [s.name, s.id, s.host, s.note, s.node, M.groupPath && s.group_id ? M.groupPath(s.group_id) : ''].some(v=>String(v || '').toLowerCase().includes(q));
+}
 function renderServerTable(){
-  const rows = S.list.map((s, i)=>`<tr data-id="${esc(s.id)}">
+  const matched = S.list.filter(srvMatches);
+  const pages = Math.max(1, Math.ceil(matched.length / SRV_PAGE));
+  S.page = Math.min(S.page || 0, pages - 1);
+  const shown = matched.slice(S.page * SRV_PAGE, (S.page + 1) * SRV_PAGE);
+  const idx = new Map(S.list.map((x, k)=>[x.id, k]));
+  const rows = shown.map(s=>{ const i = idx.get(s.id); return `<tr data-id="${esc(s.id)}">
     <td data-l="排序" class="nowrap">
       ${M.isAdmin() ? `<button class="btn sm ghost" type="button" data-act="up" ${i===0?'disabled':''} aria-label="上移">↑</button>
       <button class="btn sm ghost" type="button" data-act="down" ${i===S.list.length-1?'disabled':''} aria-label="下移">↓</button>` : ''}</td>
@@ -136,10 +149,20 @@ function renderServerTable(){
       <button class="btn sm" type="button" data-act="edit">编辑</button>
       ${SSH_CT.includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="deploy">部署公钥</button><button class="btn sm" type="button" data-act="trust">信任指纹</button>' : ''}
       <button class="btn sm" type="button" data-act="toggle">${s.enabled ? '停用' : '启用'}</button>
-      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`).join('');
-  S.el.querySelector('#srvAdminTable').innerHTML = `<table class="tbl stack">
+      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`; }).join('');
+  const bar = S.list.length > 50 ? `<div class="srv-bar"><input class="input" id="srvAdminQ" placeholder="搜索名称、ID、地址、分组、备注" value="${esc(S.q || '')}" style="max-width:320px">
+      ${pages > 1 ? `<span class="pager"><button type="button" class="btn sm ghost" data-pg="${S.page - 1}" ${S.page ? '' : 'disabled'}>‹ 上一页</button>
+      <span class="pager-txt"><b>${S.page * SRV_PAGE + 1}–${Math.min(matched.length, (S.page + 1) * SRV_PAGE)}</b> / ${matched.length}</span>
+      <button type="button" class="btn sm ghost" data-pg="${S.page + 1}" ${S.page < pages - 1 ? '' : 'disabled'}>下一页 ›</button></span>` : `<span class="dim">${matched.length} 个</span>`}</div>` : '';
+  S.el.querySelector('#srvAdminTable').innerHTML = bar + `<table class="tbl stack">
     <thead><tr><th>排序</th><th>服务器</th><th>连接</th><th>最近采集</th><th>备注</th><th class="actions">操作</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="6" class="empty">还没有监控对象，点击右上角“添加监控对象”</td></tr>'}</tbody></table>`;
+    <tbody>${rows || (S.list.length ? '<tr><td colspan="6" class="empty">没有符合条件的对象</td></tr>' : '<tr><td colspan="6" class="empty">还没有监控对象，点击右上角“添加监控对象”</td></tr>')}</tbody></table>`;
+  const qi = S.el.querySelector('#srvAdminQ');
+  if(qi){
+    qi.addEventListener('input', ()=>{ S.q = qi.value.trim(); S.page = 0; clearTimeout(S.qT);
+      S.qT = setTimeout(()=>{ renderServerTable(); const n = S.el.querySelector('#srvAdminQ'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 200); });
+  }
+  S.el.querySelectorAll('#srvAdminTable [data-pg]').forEach(b=>b.addEventListener('click', ()=>{ S.page = +b.dataset.pg; renderServerTable(); }));
 }
 
 async function onServerTableClick(e){
@@ -265,6 +288,9 @@ function serverForm(s){
           <span class="hint">目标服务器没有公网时，经跳板机连接；跳板机必须已在监控列表中</span></div>
       </div>
       <div class="field"><label for="f_note">备注</label><input class="input" id="f_note" maxlength="200" value="${esc(s.note)}"></div>
+      <div class="field"><label for="f_node">采集方式</label>
+        <select class="input" id="f_node"><option value="">中心服务器直接采集</option>${(S.nodes||[]).map(n=>`<option value="${esc(n.id)}" ${n.id === (s.node||'') ? 'selected' : ''}>采集节点：${esc(n.name)}（${esc(n.id)}）</option>`).join('')}</select>
+        <span class="hint">中心服务器连不到的站点，选择部署在该站点的采集节点（系统 → 采集节点）</span></div>
       <div class="field"><label for="f_parent">上游设备（可选）</label>
         <select class="input" id="f_parent"><option value="">无</option>${(S.list||[]).filter(x=>x.id !== s.id).map(x=>`<option value="${esc(x.id)}" ${x.id === (s.parent||'') ? 'selected' : ''}>${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
         <span class="hint">这台设备经由哪台交换机、防火墙或链路设备连接。上游设备采集失败时，这台的离线告警照常记录但不单独发通知，避免告警风暴</span></div>
@@ -300,7 +326,8 @@ function serverForm(s){
     const ct = body.querySelector('input[name=f_ct]:checked').value;
     const v = {name:q('#f_name').value.trim(), id:q('#f_id').value.trim(), conn_type:ct, host:q('#f_host').value.trim(),
       port:parseInt(q('#f_port').value,10)||22, user:q('#f_user').value.trim(), jump:q('#f_jump').value.trim(), note:q('#f_note').value.trim(),
-      notify:q('#f_notify').checked, parent:q('#f_parent') ? q('#f_parent').value : ''};
+      notify:q('#f_notify').checked, parent:q('#f_parent') ? q('#f_parent').value : '',
+      node:q('#f_node') ? q('#f_node').value : ''};
     if(q('#f_group')) v.group_id = q('#f_group').value ? +q('#f_group').value : null;
     if(isNew && SSH_CT.includes(ct)){ const dep = q('input[name=f_dep]:checked').value; if(dep === 'pw') v.password = q('#f_pw').value; }
     if(ct === 'snmp'){
@@ -400,7 +427,7 @@ function deleteDialog(s){
  * 从“告警与通知”拆出与告警无关的平台级设置：登录安全、登录方式、网页终端、品牌与外观、许可证、数据保留与存储空间，
  * 并提供 AI 助手模型设置、AI 接入的入口。 */
 const SY = {el:null, cfg:null};
-const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysAi','AI']];
+const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysNodes','采集节点'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysAi','AI']];
 M.views.system = {
   async enter(el){
     SY.el = el;
@@ -408,7 +435,7 @@ M.views.system = {
     if(!r) return;
     SY.cfg = r;
     renderSystem();
-    storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(el.querySelector('#sysAuth'));
+    storageSection(); brandingSection(); licenseSection(); nodesSection(); if(window.AuthCfg) window.AuthCfg.render(el.querySelector('#sysAuth'));
   }
 };
 function renderSystem(){
@@ -450,6 +477,7 @@ function renderSystem(){
     </div>
     <div id="sysAuth"></div>
     <div id="sysBrand"></div>
+    <div id="sysNodes"></div>
     <div id="sysLicense"></div>
     <div id="sysStorage"></div>
     <div id="sysAi" class="section"><div class="section-head"><h2>AI</h2></div>
@@ -474,7 +502,7 @@ async function saveSystem(btn){
     await M.api('/api/admin/settings', {terminal, security});
     M.toast('设置已保存');
     const r = await M.api('/api/admin/settings'); SY.cfg = r;
-    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage'].map(id=>SY.el.querySelector(id));
+    const keep = ['#sysAuth', '#sysBrand', '#sysNodes', '#sysLicense', '#sysStorage'].map(id=>SY.el.querySelector(id));
     renderSystem();
     keep.forEach(old=>{ const now = SY.el.querySelector('#' + old.id); now.replaceWith(old); });
     const ses = await M.api('/api/session').catch(()=>null);
@@ -816,6 +844,80 @@ async function brandingSection(){
 
 /* 许可证（OpsPulse 1.0） */
 const dmy = s => String(s).split('-').reverse().join('/');
+/* ---------------- 2.0 采集节点 ---------------- */
+function nodeInstallCmd(token){
+  const base = location.origin;
+  return `curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/scale-5000/deploy/get.sh | sudo bash -s -- --node --central ${base} --token ${token}`;
+}
+function showNodeToken(id, token){
+  M.dialog({title:'采集节点 ' + id + ' 的令牌', html:`
+    <div class="callout warn">令牌只显示这一次。关闭后无法再查看，只能重新生成。</div>
+    <div class="field"><label>在节点服务器上用 root 运行（一条命令完成安装）</label>
+      <textarea class="input mono" rows="4" readonly spellcheck="false">${M.esc(nodeInstallCmd(token))}</textarea>
+      <span class="hint">节点服务器需要能访问本控制台的 HTTPS 地址，以及它要采集的设备。命令中含令牌，运行后建议清除 shell 历史。</span></div>`,
+    buttons:[{label:'关闭', cls:'primary'}]});
+}
+async function nodesSection(){
+  let host = SY.el.querySelector('#nodesSec');
+  if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'nodesSec'; SY.el.querySelector('#sysNodes').appendChild(host); }
+  const r = await guard(()=>M.api('/api/admin/nodes')); if(!r) return;
+  const rows = r.nodes.map(n=>`<tr data-node="${esc(n.id)}">
+      <td data-l="状态">${!n.enabled ? '<span class="badge muted">已停用</span>' : n.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">离线</span>'}</td>
+      <td data-l="节点"><b>${esc(n.name)}</b><span class="sub mono">${esc(n.id)}${n.last_ip ? ' · ' + esc(n.last_ip) : ''}</span></td>
+      <td data-l="监控对象" class="mono">${n.objects}</td>
+      <td data-l="待上传" class="mono">${n.backlog || 0}</td>
+      <td data-l="最近上报">${n.last_seen ? esc(M.fmtAgo(M.nowSec() - n.last_seen)) : '从未'}</td>
+      <td data-l="版本" class="mono">${esc(n.version || '-')}</td>
+      <td data-l="操作" class="nowrap"><button class="btn sm ghost" data-na="assign">分配分组</button>
+        <button class="btn sm ghost" data-na="key">节点公钥</button>
+        <button class="btn sm ghost" data-na="token">重新生成令牌</button>
+        <button class="btn sm ghost" data-na="toggle">${n.enabled ? '停用' : '启用'}</button>
+        <button class="btn sm danger" data-na="delete">删除</button></td></tr>`).join('');
+  host.innerHTML = `<div class="section-head"><h2>采集节点</h2><button class="btn primary sm" type="button" id="nodeAdd">添加采集节点</button></div>
+    <p class="dim">在各站点或网段部署采集节点，由节点就近采集分配给它的设备并通过 HTTPS 上报；与中心断开时节点先保存在本地，恢复后按顺序补传。
+      分配给节点的设备，中心不再直接连接。节点超过 ${Math.round(r.online_secs/60)} 分钟未上报会产生一条“采集节点离线”告警，其下设备不单独通知。</p>
+    <div class="panel table-wrap">${r.nodes.length ? `<table class="tbl stack"><thead><tr><th>状态</th><th>节点</th><th>监控对象</th><th>待上传</th><th>最近上报</th><th>版本</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`
+      : '<div class="empty">还没有采集节点。所有设备由中心服务器直接采集。</div>'}</div>`;
+  host.querySelector('#nodeAdd').addEventListener('click', ()=>{
+    const d = M.dialog({title:'添加采集节点', html:`
+      <div class="field"><label for="nd_id">节点 ID</label><input class="input mono" id="nd_id" maxlength="32" placeholder="例如 bne-dc1"><span class="hint">小写字母、数字和短横线</span></div>
+      <div class="field"><label for="nd_name">名称</label><input class="input" id="nd_name" maxlength="60" placeholder="例如 布里斯班机房"></div>
+      <div class="form-err" id="nd_err"></div>`,
+      buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick: async ()=>{
+        try{
+          const res = await M.api('/api/admin/nodes', {id: d.body.querySelector('#nd_id').value.trim(), name: d.body.querySelector('#nd_name').value.trim()});
+          d.close(); nodesSection(); showNodeToken(res.id, res.token);
+        }catch(e){ d.body.querySelector('#nd_err').textContent = e.message; }
+      }}]});
+  });
+  host.querySelectorAll('[data-na]').forEach(b=>b.addEventListener('click', async ()=>{
+    const id = b.closest('tr').dataset.node, n = r.nodes.find(x=>x.id === id), act = b.dataset.na;
+    if(act === 'token'){
+      if(!await M.confirmDlg('重新生成令牌', '旧令牌立即失效，节点需用新令牌重新配置（重新运行安装命令即可）。继续？', '重新生成', true)) return;
+      const res = await guard(()=>M.api('/api/admin/nodes/' + id + '/token', {})); if(res) showNodeToken(id, res.token);
+    }else if(act === 'toggle'){
+      if(await guard(()=>M.api('/api/admin/nodes/' + id + '/update', {enabled: !n.enabled}))) nodesSection();
+    }else if(act === 'delete'){
+      if(!await M.confirmDlg('删除采集节点', '删除后，它的设备交回中心服务器直接采集。确定删除？', '删除', true)) return;
+      if(await guard(()=>M.api('/api/admin/nodes/' + id + '/delete', {}))){ M.toast('已删除'); nodesSection(); }
+    }else if(act === 'key'){
+      M.dialog({title:'节点 ' + n.name + ' 的监控公钥', html: n.pubkey
+        ? `<p class="dim">把这一行加到由该节点采集的 Linux 服务器的 ~/.ssh/authorized_keys（Windows：administrators_authorized_keys）。</p><textarea class="input mono" rows="4" readonly>${esc(n.pubkey)}</textarea>`
+        : '<div class="empty">节点还没有上报公钥（首次连接后显示）。</div>', buttons:[{label:'关闭', cls:'primary'}]});
+    }else if(act === 'assign'){
+      const g = await M.api('/api/groups').catch(()=>null);
+      const opts = ((g && g.groups) || []).map(x=>`<option value="${x.id}">${esc(x.path || x.name)}</option>`).join('');
+      const d = M.dialog({title:'把分组分配给 ' + n.name, html:`
+        <div class="field"><label for="nd_grp">分组（含子分组）</label><select class="input" id="nd_grp">${opts}</select></div>
+        <label class="check"><input type="checkbox" id="nd_rel"> 改为交回中心服务器采集</label>`,
+        buttons:[{label:'取消'}, {label:'应用', cls:'primary', onClick: async ()=>{
+          const res = await guard(()=>M.api('/api/admin/nodes/' + id + '/assign', {group_id: +d.body.querySelector('#nd_grp').value, release: d.body.querySelector('#nd_rel').checked}));
+          if(res){ d.close(); M.toast('已更新 ' + res.assigned + ' 个设备'); nodesSection(); }
+        }}]});
+    }
+  }));
+}
+
 async function licenseSection(){
   let host = SY.el.querySelector('#licSec');
   if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; SY.el.querySelector('#sysLicense').appendChild(host); }
