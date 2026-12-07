@@ -1019,7 +1019,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/license":
             conn = mdb.connect()
             try:
-                return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES, showroom=demo.status()))
+                return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES, showroom=demo.status(),
+                                            version=mdb.VERSION, developer=licensing.DEVELOPER))
             finally:
                 conn.close()
         if path == "/api/admin/templates":

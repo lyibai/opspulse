@@ -823,7 +823,8 @@ async function licenseSection(){
   const lim = r.max_nodes ? `${r.used} / ${r.max_nodes} 台` : `${r.used} 台（不限）`;
   const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'],
     ['到期', r.expires ? dmy(r.expires) : (r.licensee ? '永久' : '-')],
-    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['已启用的监控对象', lim]];
+    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['已启用的监控对象', lim],
+    ['软件版本', r.version ? 'OpsPulse ' + r.version : '-'], ['开发者', r.developer || 'Lyibai.com']];
   const sr = r.showroom || {};                       // 1.5.0：只有装了演示插件的展示环境才显示
   if(sr.installed) rows.push(['演示模式', sr.on ? '开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭）' : '已安装演示插件，未开启']);
   host.innerHTML = `<div class="section-head"><h2>许可证</h2></div>

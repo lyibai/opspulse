@@ -3440,3 +3440,5 @@ AI 接入：生成数字孪生 => AI access: generate digital twin
 采集失败：%s（上游 %s 不可达，已抑制通知） => Collection failed: %s (upstream %s unreachable, notification suppressed)
 采集失败：%s（上游 %s 不可达） => Collection failed: %s (upstream %s unreachable)
 上游设备无效，未设置 => Upstream device invalid, not set
+软件版本 => Software version
+开发者 => Developer

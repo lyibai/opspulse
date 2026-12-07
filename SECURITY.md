@@ -10,7 +10,10 @@ Please do not open a public issue for security problems. Use GitHub's **private 
 
 | Version | Supported |
 |---|---|
-| 1.0.x | Yes |
+| 1.6.x (Standard / 标准版) | Yes |
+| 1.7.x (Scale 1000 / 千台版) | Yes |
+| 2.0.x (Scale 5000 / 五千台版) | Yes |
+| ≤ 1.5 | Security fixes until 07/12/2027 / 安全修复至 07/12/2027 |
 
 ## Built-in protections / 内置的安全措施
 

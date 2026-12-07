@@ -2,6 +2,10 @@
 
 **服务器监控 · 安全检查 · AI 运维 —— 自托管、轻量、一键部署。**
 
+开发者：[Lyibai.com](https://lyibai.com)
+
+**产品线：** 标准版 1.6（`release/1.6`，约 200 台以内）· 千台版 1.7（`scale-1000`）· 五千台版 2.0（`scale-5000`）—— 见 [docs/commercial](docs/commercial/README.md)。
+
 [English](README.md)
 
 OpsPulse 是一套自托管的运维控制台：监控 Linux / Windows 服务器、网络设备和网站，发现其中的安全问题并加以修复 —— 可以手动处理，也可以交给 AI 助手，所有改动都必须经管理员确认后才执行。
@@ -84,3 +88,7 @@ docs/                       文档（zh、en）
 ## 授权
 
 OpsPulse 为商业软件，源代码公开可查阅。免费版在限额内可免费使用；超出限额需购买许可证。详见 [LICENSE](LICENSE)。内置的 xterm.js 采用 MIT 许可（`static/LICENSE-xterm*.txt`）。
+
+商业版资料（版本、系统要求、激活、技术支持、隐私、安全、升级）：[docs/commercial](docs/commercial/README.md)。
+
+© 2026 Kai Fu (Lyibai.com)。OpsPulse 由 Lyibai.com 开发。

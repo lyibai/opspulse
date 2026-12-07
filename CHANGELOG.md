@@ -7,6 +7,12 @@
 - Faster console with many objects: the overview, the history of all objects and the analysis summary are computed once and shared by every user for a few seconds (filtered per user's groups) and refreshed after configuration changes. The overview history uses hourly summaries for its older part (about a tenth of the data). Overview tiles, table and trend thumbnails are paged (200 per page).
 - Storage: after two hours one full snapshot per object and hour is kept (every trend value stays); about 5 GB for 1,000 objects at the default retention. `MONITOR_DETAIL_SAMPLE=300` keeps every snapshot as before.
 - Load test tool `tools/loadtest.py` (simulated objects, throw-away database) with reports in `docs/loadtest/`: 1,000 objects pass — 95% of a round written in about 40 s, slowest console API p95 under 0.6 s with 10 users while collection writes.
+## 1.6.1 — 07/12/2026 (Standard line, branch `release/1.6`)
+
+- Commercial pack in `docs/commercial/`: editions and product lines, system requirements from load tests, ordering and activation, support policy, privacy and data handling, security overview, upgrade and rollback, deployment guide; licence agreement 1.1 (draft for legal review). Developer: Lyibai.com.
+- One-command deployment per product line: `deploy/get.sh` downloads the line's code into a new folder and runs the installer (install, `--upgrade`, `--uninstall`, `--dry-run`, `--ref`).
+- System → Licence shows the software version and the developer.
+- Load test tool `tools/loadtest.py` and the 1.6 baseline reports (`docs/loadtest/`).
 
 ## 1.6.0 — 07/12/2026
 
