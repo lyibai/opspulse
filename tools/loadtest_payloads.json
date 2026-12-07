@@ -1,0 +1,1642 @@
+{
+"device:fc-crac": {
+"data": {
+"contact": "",
+"hostname": "BNE-CRAC01",
+"items": [
+{
+"key": "ret_temp",
+"lv": "",
+"name": "回风温度",
+"proto": "modbus",
+"thr": [
+27.0,
+30.0,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 24.0
+},
+{
+"key": "humidity",
+"lv": "",
+"name": "回风湿度",
+"proto": "modbus",
+"thr": [
+65.0,
+75.0,
+">"
+],
+"type": "gauge",
+"unit": "%",
+"value": 46.3
+},
+{
+"key": "sup_temp",
+"lv": "",
+"name": "送风温度",
+"proto": "modbus",
+"thr": [
+22.0,
+25.0,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 17.5
+},
+{
+"key": "comp",
+"lv": "",
+"name": "压缩机",
+"proto": "modbus",
+"text": "运行",
+"type": "status",
+"unit": "",
+"value": "1"
+},
+{
+"key": "alarm",
+"lv": "",
+"name": "综合告警",
+"proto": "modbus",
+"text": "无",
+"type": "status",
+"unit": "",
+"value": "0"
+}
+],
+"kind": "device",
+"location": "",
+"os": "精密空调（Modbus TCP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 2
+},
+"rtt_ms": 2,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-crac",
+"template_name": "精密空调（Modbus TCP）",
+"uptime": "17 weeks, 6 days, 1 hours",
+"uptime_s": 10800000
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-crac",
+"vendor": ""
+}
+},
+"device:fc-door": {
+"data": {
+"contact": "",
+"hostname": "BNE-DOOR01",
+"items": [
+{
+"key": "state",
+"lv": "",
+"name": "控制器状态",
+"proto": "http",
+"text": "在线",
+"type": "status",
+"unit": "",
+"value": "online"
+},
+{
+"key": "doors",
+"lv": "",
+"name": "在线门数",
+"proto": "http",
+"type": "gauge",
+"unit": "个",
+"value": 12.0
+},
+{
+"key": "passes",
+"lv": "",
+"name": "今日通行",
+"proto": "http",
+"type": "gauge",
+"unit": "次",
+"value": 202.0
+},
+{
+"key": "forced",
+"lv": "",
+"name": "强行开门（24h）",
+"proto": "http",
+"thr": [
+1.0,
+3.0,
+">"
+],
+"type": "gauge",
+"unit": "次",
+"value": 0.0
+}
+],
+"kind": "device",
+"location": "",
+"os": "门禁控制器（HTTP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 3
+},
+"rtt_ms": 3,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-door",
+"template_name": "门禁控制器（HTTP）",
+"uptime": "7 weeks, 1 days, 14 hours",
+"uptime_s": 4320000
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-door",
+"vendor": ""
+}
+},
+"device:fc-env": {
+"data": {
+"contact": "",
+"hostname": "BNE-ENV01",
+"items": [
+{
+"key": "temp",
+"lv": "",
+"name": "温度",
+"proto": "http",
+"thr": [
+27.0,
+32.0,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 23.3
+},
+{
+"key": "hum",
+"lv": "",
+"name": "湿度",
+"proto": "http",
+"thr": [
+65.0,
+80.0,
+">"
+],
+"type": "gauge",
+"unit": "%",
+"value": 50.0
+},
+{
+"key": "leak",
+"lv": "",
+"name": "漏水检测",
+"proto": "http",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "0"
+},
+{
+"key": "smoke",
+"lv": "",
+"name": "烟感",
+"proto": "http",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "0"
+},
+{
+"key": "mains",
+"lv": "",
+"name": "市电",
+"proto": "http",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "1"
+}
+],
+"kind": "device",
+"location": "",
+"os": "机房环境（HTTP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 3
+},
+"rtt_ms": 3,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-env",
+"template_name": "机房环境（HTTP）",
+"uptime": "12 weeks, 2 days, 2 hours",
+"uptime_s": 7430400
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-env",
+"vendor": ""
+}
+},
+"device:fc-meter": {
+"data": {
+"contact": "",
+"hostname": "LYG-METER01",
+"items": [
+{
+"key": "ua",
+"lv": "",
+"name": "A 相电压",
+"proto": "modbus",
+"thr": [
+245.0,
+253.0,
+">"
+],
+"type": "gauge",
+"unit": "V",
+"value": 230.5
+},
+{
+"key": "p",
+"lv": "",
+"name": "总有功功率",
+"proto": "modbus",
+"type": "gauge",
+"unit": "kW",
+"value": 1740.1
+},
+{
+"key": "pf",
+"lv": "",
+"name": "功率因数",
+"proto": "modbus",
+"thr": [
+0.9,
+0.85,
+"<"
+],
+"type": "gauge",
+"unit": "",
+"value": 0.956
+},
+{
+"key": "today",
+"lv": "",
+"name": "今日用电",
+"proto": "modbus",
+"type": "gauge",
+"unit": "kWh",
+"value": 11876.3
+}
+],
+"kind": "device",
+"location": "",
+"os": "电能表（Modbus TCP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 11
+},
+"rtt_ms": 11,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-meter",
+"template_name": "电能表（Modbus TCP）",
+"uptime": "18 weeks, 4 days, 22 hours",
+"uptime_s": 11232000
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-meter",
+"vendor": ""
+}
+},
+"device:fc-nvr": {
+"data": {
+"contact": "",
+"hostname": "BNE-NVR01",
+"items": [
+{
+"key": "online",
+"lv": "",
+"name": "在线通道",
+"proto": "http",
+"type": "gauge",
+"unit": "路",
+"value": 32.0
+},
+{
+"key": "offline",
+"lv": "",
+"name": "离线通道",
+"proto": "http",
+"thr": [
+1.0,
+4.0,
+">"
+],
+"type": "gauge",
+"unit": "路",
+"value": 0.0
+},
+{
+"key": "disk",
+"lv": "",
+"name": "硬盘使用率",
+"proto": "http",
+"thr": [
+92.0,
+97.0,
+">"
+],
+"type": "gauge",
+"unit": "%",
+"value": 85.0
+},
+{
+"key": "record",
+"lv": "",
+"name": "录像状态",
+"proto": "http",
+"text": "正常录像",
+"type": "status",
+"unit": "",
+"value": "1"
+},
+{
+"key": "hdd",
+"lv": "",
+"name": "硬盘健康",
+"proto": "http",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "ok"
+}
+],
+"kind": "device",
+"location": "",
+"os": "网络录像机（HTTP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 8
+},
+"rtt_ms": 8,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-nvr",
+"template_name": "网络录像机（HTTP）",
+"uptime": "21 weeks, 4 days, 19 hours",
+"uptime_s": 13046400
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-nvr",
+"vendor": ""
+}
+},
+"device:fc-pdu": {
+"data": {
+"contact": "",
+"hostname": "BNE-PDU01",
+"items": [
+{
+"key": "current",
+"lv": "",
+"name": "总电流",
+"proto": "http",
+"thr": [
+24.0,
+28.0,
+">"
+],
+"type": "gauge",
+"unit": "A",
+"value": 16.5
+},
+{
+"key": "power",
+"lv": "",
+"name": "总功率",
+"proto": "http",
+"type": "gauge",
+"unit": "kW",
+"value": 3.81
+},
+{
+"key": "energy",
+"lv": "",
+"name": "累计电量",
+"proto": "http",
+"type": "gauge",
+"unit": "kWh",
+"value": 13394.3
+}
+],
+"kind": "device",
+"location": "",
+"os": "机柜 PDU（HTTP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 3
+},
+"rtt_ms": 3,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-pdu",
+"template_name": "机柜 PDU（HTTP）",
+"uptime": "10 weeks, 4 days, 14 hours",
+"uptime_s": 6393600
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-pdu",
+"vendor": ""
+}
+},
+"device:fc-plc": {
+"data": {
+"contact": "",
+"hostname": "LYG-PLC-L1",
+"items": [
+{
+"key": "run",
+"lv": "",
+"name": "产线状态",
+"proto": "modbus",
+"text": "运行",
+"type": "status",
+"unit": "",
+"value": "1"
+},
+{
+"key": "takt",
+"lv": "",
+"name": "节拍",
+"proto": "modbus",
+"thr": [
+48.0,
+60.0,
+">"
+],
+"type": "gauge",
+"unit": "秒/片",
+"value": 41.0
+},
+{
+"key": "output",
+"lv": "",
+"name": "当班产量",
+"proto": "modbus",
+"type": "gauge",
+"unit": "片",
+"value": 872.0
+},
+{
+"key": "yield",
+"lv": "",
+"name": "良率",
+"proto": "modbus",
+"thr": [
+97.0,
+95.0,
+"<"
+],
+"type": "gauge",
+"unit": "%",
+"value": 98.2
+},
+{
+"key": "lam_temp",
+"lv": "",
+"name": "层压机温度",
+"proto": "modbus",
+"thr": [
+152.0,
+158.0,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 147.7
+},
+{
+"key": "vacuum",
+"lv": "",
+"name": "层压真空度",
+"proto": "modbus",
+"thr": [
+120.0,
+200.0,
+">"
+],
+"type": "gauge",
+"unit": "Pa",
+"value": 90.0
+},
+{
+"key": "estop",
+"lv": "",
+"name": "急停",
+"proto": "modbus",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "0"
+}
+],
+"kind": "device",
+"location": "",
+"os": "产线 PLC（Modbus TCP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 11
+},
+"rtt_ms": 11,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-plc",
+"template_name": "产线 PLC（Modbus TCP）",
+"uptime": "4 weeks, 6 days, 22 hours",
+"uptime_s": 2937600
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-plc",
+"vendor": ""
+}
+},
+"device:fc-pv": {
+"data": {
+"contact": "",
+"hostname": "BNE-PV01",
+"items": [
+{
+"key": "state",
+"lv": "",
+"name": "运行状态",
+"proto": "modbus",
+"text": "并网发电",
+"type": "status",
+"unit": "",
+"value": "1"
+},
+{
+"key": "power",
+"lv": "",
+"name": "交流有功功率",
+"proto": "modbus",
+"type": "gauge",
+"unit": "kW",
+"value": 44.95
+},
+{
+"key": "today",
+"lv": "",
+"name": "今日发电量",
+"proto": "modbus",
+"type": "gauge",
+"unit": "kWh",
+"value": 76.0
+},
+{
+"key": "total",
+"lv": "",
+"name": "累计发电量",
+"proto": "modbus",
+"type": "gauge",
+"unit": "MWh",
+"value": 12355.8
+},
+{
+"key": "temp",
+"lv": "",
+"name": "机内温度",
+"proto": "modbus",
+"thr": [
+65.0,
+75.0,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 50.481
+},
+{
+"key": "iso",
+"lv": "",
+"name": "绝缘阻抗",
+"proto": "modbus",
+"thr": [
+0.5,
+0.1,
+"<"
+],
+"type": "gauge",
+"unit": "MΩ",
+"value": 3.4
+}
+],
+"kind": "device",
+"location": "",
+"os": "光伏逆变器（Modbus TCP）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 12
+},
+"rtt_ms": 12,
+"sys_descr": "",
+"sys_oid": "",
+"template": "fc-pv",
+"template_name": "光伏逆变器（Modbus TCP）",
+"uptime": "17 weeks, 4 days, 11 hours",
+"uptime_s": 10627200
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "fc-pv",
+"vendor": ""
+}
+},
+"device:generic-snmp": {
+"data": {
+"contact": "",
+"hostname": "BNE-ESXI01",
+"items": [
+{
+"key": "cpu",
+"name": "CPU 负载",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "CPU 1",
+"lv": "",
+"value": 41.29
+},
+{
+"idx": "2",
+"label": "CPU 2",
+"lv": "",
+"value": 44.48
+},
+{
+"idx": "3",
+"label": "CPU 3",
+"lv": "",
+"value": 41.76
+},
+{
+"idx": "4",
+"label": "CPU 4",
+"lv": "",
+"value": 49.96
+}
+],
+"thr": [
+80,
+95,
+">"
+],
+"type": "gauge",
+"unit": "%"
+},
+{
+"key": "storage",
+"name": "存储使用率",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "datastore1",
+"lv": "",
+"value": 74
+},
+{
+"idx": "2",
+"label": "datastore2",
+"lv": "",
+"value": 61
+}
+],
+"thr": [
+85,
+95,
+">"
+],
+"type": "gauge",
+"unit": "%"
+},
+{
+"key": "procs",
+"lv": "",
+"name": "进程数",
+"proto": "snmp",
+"type": "gauge",
+"unit": "",
+"value": 250.0
+}
+],
+"kind": "device",
+"location": "",
+"os": "通用 SNMP 设备（HOST-RESOURCES）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 11
+},
+"rtt_ms": 11,
+"sys_descr": "",
+"sys_oid": "",
+"template": "generic-snmp",
+"template_name": "通用 SNMP 设备（HOST-RESOURCES）",
+"uptime": "10 weeks, 0 days, 10 hours",
+"uptime_s": 6048000
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": true,
+"tcp": [],
+"template": "generic-snmp",
+"vendor": ""
+}
+},
+"device:printer": {
+"data": {
+"contact": "",
+"hostname": "BNE-MFP01",
+"items": [
+{
+"key": "device",
+"lv": "warn",
+"name": "设备状态",
+"proto": "snmp",
+"text": "警告",
+"type": "status",
+"unit": "",
+"value": "3"
+},
+{
+"key": "printer",
+"lv": "",
+"name": "打印机状态",
+"proto": "snmp",
+"text": "打印中",
+"type": "status",
+"unit": "",
+"value": "4"
+},
+{
+"key": "supplies",
+"name": "耗材剩余",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "黑色碳粉",
+"lv": "warn",
+"value": 9
+},
+{
+"idx": "2",
+"label": "青色碳粉",
+"lv": "",
+"value": 64
+},
+{
+"idx": "3",
+"label": "品红碳粉",
+"lv": "",
+"value": 64
+},
+{
+"idx": "4",
+"label": "黄色碳粉",
+"lv": "",
+"value": 87
+}
+],
+"thr": [
+15,
+5,
+"<"
+],
+"type": "gauge",
+"unit": "%"
+},
+{
+"key": "pages",
+"name": "累计打印页数",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "1",
+"lv": "",
+"value": 243607
+}
+],
+"type": "gauge",
+"unit": "页"
+}
+],
+"kind": "device",
+"location": "",
+"os": "打印机（Printer-MIB）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 1
+},
+"rtt_ms": 1,
+"sys_descr": "",
+"sys_oid": "",
+"template": "printer",
+"template_name": "打印机（Printer-MIB）",
+"uptime": "5 weeks, 1 days, 0 hours",
+"uptime_s": 3110400
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": true,
+"tcp": [],
+"template": "printer",
+"vendor": ""
+}
+},
+"device:redfish-bmc": {
+"data": {
+"contact": "",
+"hostname": "BNE-IDRAC01",
+"items": [
+{
+"key": "health",
+"lv": "",
+"name": "整机健康状态",
+"proto": "http",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "OK"
+},
+{
+"key": "power",
+"lv": "",
+"name": "电源状态",
+"proto": "http",
+"text": "开机",
+"type": "status",
+"unit": "",
+"value": "On"
+},
+{
+"key": "model",
+"lv": "",
+"name": "型号",
+"proto": "http",
+"type": "text",
+"unit": "",
+"value": "PowerEdge R760"
+}
+],
+"kind": "device",
+"location": "",
+"os": "服务器带外管理（Redfish）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 6
+},
+"rtt_ms": 6,
+"sys_descr": "",
+"sys_oid": "",
+"template": "redfish-bmc",
+"template_name": "服务器带外管理（Redfish）",
+"uptime": "3 weeks, 4 days, 17 hours",
+"uptime_s": 2160000
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "https://192.0.2.41",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": false,
+"tcp": [],
+"template": "redfish-bmc",
+"vendor": ""
+}
+},
+"device:ups-rfc1628": {
+"data": {
+"contact": "",
+"hostname": "BNE-UPS01",
+"items": [
+{
+"key": "battery",
+"lv": "",
+"name": "电池状态",
+"proto": "snmp",
+"text": "正常",
+"type": "status",
+"unit": "",
+"value": "2"
+},
+{
+"key": "charge",
+"lv": "",
+"name": "剩余电量",
+"proto": "snmp",
+"thr": [
+50,
+20,
+"<"
+],
+"type": "gauge",
+"unit": "%",
+"value": 100.0
+},
+{
+"key": "runtime",
+"lv": "",
+"name": "剩余供电时间",
+"proto": "snmp",
+"thr": [
+15,
+5,
+"<"
+],
+"type": "gauge",
+"unit": "分钟",
+"value": 69.0
+},
+{
+"key": "temp",
+"lv": "",
+"name": "电池温度",
+"proto": "snmp",
+"thr": [
+40,
+50,
+">"
+],
+"type": "gauge",
+"unit": "°C",
+"value": 26.959
+},
+{
+"key": "in_volt",
+"name": "输入电压",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "1",
+"lv": "",
+"value": 228.84
+}
+],
+"type": "gauge",
+"unit": "V"
+},
+{
+"key": "source",
+"lv": "",
+"name": "供电来源",
+"proto": "snmp",
+"text": "市电",
+"type": "status",
+"unit": "",
+"value": "3"
+},
+{
+"key": "load",
+"name": "输出负载",
+"proto": "snmp",
+"rows": [
+{
+"idx": "1",
+"label": "1",
+"lv": "",
+"value": 43.68
+}
+],
+"thr": [
+80,
+95,
+">"
+],
+"type": "gauge",
+"unit": "%"
+},
+{
+"key": "alarms",
+"lv": "",
+"name": "当前告警数",
+"proto": "snmp",
+"thr": [
+1,
+null,
+">"
+],
+"type": "gauge",
+"unit": "",
+"value": 0.0
+}
+],
+"kind": "device",
+"location": "",
+"os": "UPS（标准 UPS-MIB）",
+"ping": {
+"loss": 0,
+"ok": true,
+"rtt_ms": 2
+},
+"rtt_ms": 2,
+"sys_descr": "",
+"sys_oid": "",
+"template": "ups-rfc1628",
+"template_name": "UPS（标准 UPS-MIB）",
+"uptime": "22 weeks, 3 days, 1 hours",
+"uptime_s": 13564800
+},
+"snmp": {
+"auth": {},
+"community": "",
+"dns": "",
+"http": {},
+"http_base": "",
+"modbus": {
+"port": 502,
+"unit": 1
+},
+"ntp": false,
+"ping": true,
+"probe": "",
+"snmp_on": true,
+"tcp": [],
+"template": "ups-rfc1628",
+"vendor": ""
+}
+},
+"snmp": {
+"data": {
+"contact": "it-noc@fanchen-energy.example",
+"cpu_pct": 28.9,
+"hostname": "BNE-CORE-SW",
+"if_down": 0,
+"if_total": 10,
+"if_up": 8,
+"ifs": [
+{
+"admin": "up",
+"alias": "Uplink",
+"idx": 1,
+"in_bps": 20956781,
+"in_err": 0,
+"name": "GigabitEthernet1/0/1",
+"oper": "up",
+"out_bps": 7369905,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Access",
+"idx": 2,
+"in_bps": 3484124,
+"in_err": 0,
+"name": "GigabitEthernet1/0/2",
+"oper": "up",
+"out_bps": 1225267,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Access",
+"idx": 3,
+"in_bps": 4379717,
+"in_err": 0,
+"name": "GigabitEthernet1/0/3",
+"oper": "up",
+"out_bps": 1540222,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Access",
+"idx": 4,
+"in_bps": 5792770,
+"in_err": 0,
+"name": "GigabitEthernet1/0/4",
+"oper": "up",
+"out_bps": 2037153,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Access",
+"idx": 5,
+"in_bps": 6424130,
+"in_err": 0,
+"name": "GigabitEthernet1/0/5",
+"oper": "up",
+"out_bps": 2259184,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "down",
+"alias": "",
+"idx": 6,
+"in_bps": 0,
+"in_err": 0,
+"name": "GigabitEthernet1/0/6",
+"oper": "down",
+"out_bps": 0,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "down",
+"alias": "",
+"idx": 7,
+"in_bps": 0,
+"in_err": 0,
+"name": "GigabitEthernet1/0/7",
+"oper": "down",
+"out_bps": 0,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Access",
+"idx": 8,
+"in_bps": 3467447,
+"in_err": 0,
+"name": "GigabitEthernet1/0/8",
+"oper": "up",
+"out_bps": 1219402,
+"out_err": 0,
+"speed": 1000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Uplink",
+"idx": 9,
+"in_bps": 21433785,
+"in_err": 0,
+"name": "TenGigabitEthernet1/1/1",
+"oper": "up",
+"out_bps": 7537654,
+"out_err": 0,
+"speed": 10000,
+"type": 6
+},
+{
+"admin": "up",
+"alias": "Uplink",
+"idx": 10,
+"in_bps": 28903876,
+"in_err": 0,
+"name": "TenGigabitEthernet1/1/2",
+"oper": "up",
+"out_bps": 10164673,
+"out_err": 0,
+"speed": 10000,
+"type": 6
+}
+],
+"kind": "net",
+"location": "布里斯班总部",
+"mem_pct": 44.4,
+"net_rx_rate": 82375743,
+"net_tx_rate": 28969211,
+"os": "Cisco IOS XE Software, Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a",
+"rtt_ms": 1,
+"sys_descr": "Cisco IOS XE Software, Catalyst L3 Switch Software (CAT9K_IOSXE), Version 17.9.4a",
+"sys_oid": "",
+"uptime": "7 weeks, 1 days, 18 hours",
+"uptime_s": 4320000,
+"vendor": "cisco",
+"watch": [
+{
+"kind": "if",
+"name": "TenGigabitEthernet1/1/1",
+"state": "up"
+},
+{
+"kind": "if",
+"name": "TenGigabitEthernet1/1/2",
+"state": "up"
+}
+]
+},
+"snmp": {
+"community": "",
+"probe": "",
+"vendor": "cisco"
+}
+},
+"ssh": {
+"data": {
+"auth": "passwordauthentication no;pubkeyauthentication yes;",
+"containers": [],
+"cpu_pct": 35.2,
+"cpus": 16,
+"disk_pct": "46%",
+"disk_total": "100G",
+"disk_used": "46G",
+"disks": [
+{
+"mount": "/",
+"pct": "46%",
+"size": "100G",
+"used": "46G"
+},
+{
+"mount": "/app",
+"pct": "63%",
+"size": "500G",
+"used": "315G"
+},
+{
+"mount": "/var/log",
+"pct": "38%",
+"size": "200G",
+"used": "76G"
+}
+],
+"hostname": "bne-erp-app01",
+"ip": "192.0.2.21",
+"last_logins": [
+"opsadmin pts/0        192.0.2.10     still logged in"
+],
+"load1": 4.51,
+"load15": 3.61,
+"load5": 4.06,
+"mem_free": 18546,
+"mem_pct": 71.7,
+"mem_total": 65536,
+"mem_used": 46989,
+"net_rx_rate": 12601800,
+"net_tx_rate": 6161844,
+"os": "Rocky Linux 9.4 (Blue Onyx)",
+"ports": [
+{
+"addr": "0.0.0.0:80",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:443",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:8080",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:9100",
+"proc": ""
+}
+],
+"procs": 213,
+"services": [
+"sshd.service",
+"chronyd.service",
+"crond.service",
+"rsyslog.service",
+"auditd.service",
+"firewalld.service",
+"node_exporter.service",
+"systemd-journald.service",
+"systemd-logind.service",
+"tuned.service",
+"nginx.service",
+"erp-api.service",
+"erp-worker.service"
+],
+"ssh": "active",
+"swap_pct": 5.7,
+"swap_total": 4096,
+"swap_used": 233,
+"tcp_est": 975,
+"top_procs": [
+{
+"cpu": "17.6",
+"mem": "25.1",
+"name": "java",
+"pid": "1593"
+},
+{
+"cpu": "8.8",
+"mem": "12.5",
+"name": "nginx",
+"pid": "1730"
+},
+{
+"cpu": "5.9",
+"mem": "8.4",
+"name": "erp-worker",
+"pid": "1867"
+},
+{
+"cpu": "4.4",
+"mem": "6.3",
+"name": "node_exporter",
+"pid": "2004"
+}
+],
+"uptime": "up 7 weeks, 4 days, 17 hours",
+"users": [],
+"watch": [
+{
+"kind": "svc",
+"name": "erp-api.service",
+"state": "active"
+},
+{
+"kind": "svc",
+"name": "nginx.service",
+"state": "active"
+}
+]
+},
+"snmp": {}
+},
+"windows": {
+"data": {
+"containers": [],
+"cpu_pct": 12.4,
+"cpus": 4,
+"disk_pct": "41%",
+"disk_total": "120G",
+"disk_used": "49G",
+"disks": [
+{
+"mount": "C:",
+"pct": "41%",
+"size": "120G",
+"used": "49G"
+},
+{
+"mount": "D:",
+"pct": "23%",
+"size": "200G",
+"used": "46G"
+}
+],
+"hostname": "bne-dc01",
+"ip": "192.0.2.11",
+"kind": "windows",
+"load1": 0,
+"load15": 0,
+"load5": 0,
+"mem_free": 4276,
+"mem_pct": 47.8,
+"mem_total": 8192,
+"mem_used": 3915,
+"net_rx_rate": 1918263,
+"net_tx_rate": 926508,
+"os": "Microsoft Windows Server 2022 Standard",
+"ports": [
+{
+"addr": "0.0.0.0:53",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:88",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:389",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:445",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:636",
+"proc": ""
+},
+{
+"addr": "0.0.0.0:3268",
+"proc": ""
+}
+],
+"procs": 249,
+"reboot_pending": false,
+"services": [
+"W32Time",
+"WinRM",
+"sshd",
+"EventLog",
+"Dnscache",
+"LanmanWorkstation",
+"MpsSvc",
+"WinDefend",
+"Schedule",
+"NTDS",
+"DNS",
+"DFSR",
+"Netlogon",
+"KDC",
+"ADWS"
+],
+"ssh": "active",
+"stopped_auto": [],
+"swap_pct": 0.8,
+"swap_total": 8192,
+"swap_used": 69,
+"tcp_est": 406,
+"top_procs": [
+{
+"cpu": "6.2",
+"mem": "16.7",
+"name": "lsass",
+"pid": "1629"
+},
+{
+"cpu": "3.1",
+"mem": "8.4",
+"name": "dns",
+"pid": "1766"
+},
+{
+"cpu": "2.1",
+"mem": "5.6",
+"name": "dfsrs",
+"pid": "1903"
+},
+{
+"cpu": "1.6",
+"mem": "4.2",
+"name": "svchost",
+"pid": "2040"
+}
+],
+"uptime": "up 12 weeks, 5 days, 5 hours",
+"users": [],
+"watch": []
+},
+"snmp": {}
+}
+}
