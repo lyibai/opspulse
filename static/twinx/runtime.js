@@ -219,6 +219,17 @@ export function alarmsNow() {
   return out;
 }
 
+/* a monitored item value of a linked object, by (part of) the item name: liveNum('bne-ups01', '输出负载', 'load') */
+export function liveNum(obj, ...names) {
+  const o = obj && LIVE.objects[obj];
+  if (!o || !Array.isArray(o.items)) return null;
+  for (const n of names) {
+    const it = o.items.find((x) => x && typeof x.n === 'string' && x.n.indexOf(n) >= 0);
+    if (it) { const v = parseFloat(String(it.v).replace(/,/g, '')); if (v === v) return v; }
+  }
+  return null;
+}
+
 export function devOf(key) { return (SITE.devices || []).find((d) => d.key === key) || null; }
 export function devsOf(kind) { return (SITE.devices || []).filter((d) => d.kind === kind); }
 export function kpi(key) { return (SITE.kpi || []).find((k) => k.key === key) || null; }

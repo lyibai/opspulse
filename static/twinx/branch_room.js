@@ -1,5 +1,5 @@
 import { SITE, LANG, makeZh, pick, esc, cityNow, hmAgo, wireHeader, translateAll as translateDom, onLive, overlay,
-  alarmsNow, devOf, devsOf, THEMES, THEME, EMBED } from './runtime.js';
+  alarmsNow, devOf, devsOf, THEMES, THEME, EMBED, liveNum } from './runtime.js';
 import { applyTheme3D } from './theme3d.js';
 const THREE = window.THREEX;
 const { OrbitControls } = window.THREEX;
@@ -1707,15 +1707,18 @@ function updateData() {
   if (AP_DEV) ENV.term = Math.max(0, Math.round(apRec.term + (Math.random() - 0.5) * 3));
   overlay(wanRec); overlay(odfRec);
 
-  /* UPS */
+  /* UPS（关联了监控对象时取 UPS-MIB 的输出负载 / 剩余供电时间） */
   overlay(upsRec);
+  { const l = liveNum(upsRec.obj, '输出负载', 'load'); if (l != null) upsRec.loadBase = l; }
   upsRec.load = clamp(upsRec.load + (upsRec.loadBase - upsRec.load) * 0.2 + (Math.random() - 0.5) * 4, 5, 95);
   upsRec.run = Math.round(clamp((upsRec.loadBase * (+M(UPS_DEV, 'run', 26))) / upsRec.load, 5, 90));
+  { const r = liveNum(upsRec.obj, '剩余供电时间', 'runtime'); if (r != null) upsRec.run = Math.round(r); }
   drawLcd(Math.round(upsRec.load), upsRec.run);
   upsLedMat.color.setHex(upsRec.status === 'err' ? COL.err : upsRec.status === 'warn' ? COL.warn : COL.ok);
 
   /* 空调回风 */
   overlay(acRec);
+  { const t = liveNum(acRec.obj, '回风温度'); if (t != null) ENV.temp = t; }
   acRec.retT = ENV.temp;
   acLedMat.color.setHex(acRec.status === 'err' ? COL.err : acRec.status === 'warn' ? COL.warn : COL.ok);
 

@@ -1,5 +1,6 @@
 import { SITE, LANG, makeZh, pick as pickF, esc, cityNow, hmAgo, wireHeader, translateAll as translateDom, onLive, overlay,
-  alarmsNow, devsOf, kpi, LIVE, liveStatus } from './runtime.js';
+  alarmsNow, devsOf, kpi, LIVE, liveStatus, liveNum } from './runtime.js';
+const ENV_OBJ = (devsOf('env')[0] || {}).obj || '';
 import { applyTheme3D } from './theme3d.js';
 const THREE = window.THREEX;
 const { OrbitControls } = window.THREEX;
@@ -836,7 +837,12 @@ racks.forEach(r => {
    ========================================================= */
 function statusOf(r) {
   const o = r.obj && LIVE.objects[r.obj];
-  if (o) { if (typeof o.cpu === 'number') r.load = o.cpu; return liveStatus(o.st, 'ok'); }
+  if (o) {
+    if (typeof o.cpu === 'number') r.load = o.cpu;
+    const l = liveNum(r.obj, '输出负载', '负载'); if (l != null) r.load = l;
+    const t = liveNum(r.obj, '回风温度', '温度'); if (t != null) r.temp = t;
+    return liveStatus(o.st, 'ok');
+  }
   if (r.load > 88 || r.temp > 30.4) return 'err';
   if (r.load > 78 || r.temp > 28.6) return 'warn';
   return 'ok';
@@ -1022,6 +1028,7 @@ function refreshKpi() {
 
   const avgT = racks.reduce((s, r) => s + r.temp, 0) / racks.length;
   ENV[0].v = avgT; ENV[2].v = totalPower; ENV[3].v = pue;
+  { const t = liveNum(ENV_OBJ, '温度'); if (t != null) ENV[0].v = t; }
   ENV.forEach((e, i) => {
     const el = document.getElementById('envV' + i);
     if (el) el.textContent = e.v.toFixed(e.fmt);
@@ -1048,8 +1055,9 @@ function tick() {
     if (r.kind === 'rack' && Math.random() > 0.9) r.uUsed = Math.min(42, Math.max(8, r.uUsed + (Math.random() > 0.5 ? 1 : -1)));
     refreshStatus(r);
   }
-  // 环境量小幅波动
+  // 环境量小幅波动（关联了动环主机时取实测温湿度）
   ENV[1].v = 47 + Math.sin(Date.now() / 9000) * 2.2;
+  { const h = liveNum(ENV_OBJ, '湿度'); if (h != null) ENV[1].v = h; }
   refreshKpi();
   renderAlarms();
   if (selected) showInfo(selected, lastMouse);
