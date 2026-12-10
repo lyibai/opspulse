@@ -279,7 +279,7 @@ const STATE = {
   auto:['ok','只读 · 已执行'], done:['ok','已执行'], pending:['warn','待确认'], running:['info','执行中…'], rejected:['muted','已拒绝'],
   denied:['err','不允许'], failed:['err','执行失败'], error:['err','出错'],
 };
-const CONFIG_TOOLS = {save_screen:'保存大屏布局', create_ticket:'新建工单', update_ticket:'修改工单', save_twin:'保存数字孪生站点', generate_twins:'按分组生成数字孪生', add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
+const CONFIG_TOOLS = {save_screen:'保存大屏布局', create_ticket:'新建工单', update_ticket:'修改工单', save_twin:'保存数字孪生站点', generate_twins:'按分组生成数字孪生', save_cloud_template:'保存云管理模板', configure_cloud_account:'配置云账号', cloud_action:'云服务器操作', add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
   add_maintenance:'安排维护窗口', end_maintenance:'结束维护窗口', add_site:'添加网站检查', delete_site:'删除网站检查', set_thresholds:'修改告警阈值',
   save_template:'保存监控模板', delete_template:'删除监控模板', configure_login_provider:'配置第三方 / SAML 登录',
   configure_ldap:'配置 AD / LDAP 登录', configure_radius:'配置 RADIUS 登录', set_login_policy:'修改登录规则', set_user_login:'修改账号登录方式'};
@@ -306,7 +306,9 @@ const ARG_LABEL = {id:'ID', name:'名称', conn_type:'类型', host:'地址', po
   servers:'服务器', security:'连接方式', verify_tls:'校验证书', ca_cert:'CA 证书', base_dn:'搜索起点', bind_dn:'服务账号', login_attr:'登录名属性',
   upn_suffix:'UPN 后缀', auto_create:'自动开通账号', admin_group:'管理员组', viewer_group:'只读组', sync_role:'按组同步角色', mfa:'平台二次验证',
   timeout:'超时（秒）', nas_id:'NAS 标识', require_ma:'要求应答签名', sso_mfa:'第三方登录后二次验证', auto_link:'按邮箱自动绑定',
-  base_url:'站点地址', proxy:'出站代理', username:'账号', auth_source:'登录方式', ext_name:'目录登录名', email:'邮箱'};
+  base_url:'站点地址', proxy:'出站代理', username:'账号', auth_source:'登录方式', ext_name:'目录登录名', email:'邮箱',
+  cred_ref:'凭据引用', regions:'地域', template_id:'模板', interval:'采集间隔（秒）', budget:'每月预算', cpu_warn:'CPU 告警阈值', endpoint:'接口地址',
+  account_id:'云账号', res_id:'资源 ID', action:'操作'};
 const PROTO_NAME = {snmp:'SNMP', http:'HTTP', modbus:'Modbus', command:'命令'};
 function itemSource(i){
   const p = i.proto || 'snmp';
@@ -331,6 +333,7 @@ function argVal(k, v){
   if(Array.isArray(v)) return k === 'tcp_ports' ? v.join(', ') : v.join(' / ') + (k === 'load' ? ' 倍' : '%');
   if(k === 'conn_type') return CT_LABEL[v] || v;
   if(k === 'target' && v === '*') return '全部服务器和网站';
+  if(k === 'action' && ({start:1, stop:1, reboot:1})[v]) return ({start:'启动', stop:'停止', reboot:'重启'})[v];
   return String(v);
 }
 function aiSummary(it, a){
@@ -355,6 +358,14 @@ function aiSummary(it, a){
   }else if(n === 'save_template'){
     const items = Array.isArray(a.items) ? a.items : [];
     if(items.length) parts.push(lab('监控项', 'Items', items.length));
+  }else if(n === 'save_cloud_template'){                       // 1.6.2
+    const b = a.body && typeof a.body === 'object' ? a.body : {}, res = Array.isArray(b.resources) ? b.resources : [];
+    if(res.length) parts.push(lab('资源类型', 'Resource types', res.map(r => r && r.type).filter(Boolean).join(', ')));
+    if(b.billing) parts.push(lab('含账单', 'Billing included'));
+    parts.push(lab('标记为 AI 起草，选用后才生效', 'Marked as AI-drafted; used only after an administrator selects it'));
+  }else if(n === 'cloud_action'){
+    parts.push(lab('每次都需要确认，不会被“记住”', 'Always confirmed, never remembered'));
+    if(a.action === 'stop' || a.action === 'reboot') parts.push(lab('需要再次输入密码 / 验证码', 'Needs your password / code again'));
   }else if(n === 'save_screen'){
     const widgets = Array.isArray(a.widgets) ? a.widgets : [];
     if(widgets.length) parts.push(lab('组件', 'Widgets', widgets.length));
@@ -365,7 +376,7 @@ function aiSummary(it, a){
 function configCard(it){
   const a = it.args || {}, st = it.state === 'done' ? ['ok', it.auto ? '已自动执行' : '已应用'] : it.state === 'failed' ? ['err','未成功'] : it.state === 'pending' ? ['warn','待确认']
     : it.state === 'rejected' ? ['muted','已拒绝'] : it.state === 'skipped' ? ['muted','已跳过'] : it.state === 'denied' ? ['err','不允许'] : ['info','处理中…'];
-  const rows = Object.keys(a).filter(k=>k !== 'reason' && k !== 'items' && ARG_LABEL[k]).map(k=>{ const fixed = typeof a[k] === 'boolean' || k === 'conn_type' || (k === 'target' && a[k] === '*');
+  const rows = Object.keys(a).filter(k=>k !== 'reason' && k !== 'items' && ARG_LABEL[k] && !(a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]))).map(k=>{ const fixed = typeof a[k] === 'boolean' || k === 'conn_type' || k === 'action' || (k === 'target' && a[k] === '*');
       return `<dt>${ARG_LABEL[k]}</dt><dd class="${fixed ? '' : 'mono'}" ${fixed ? '' : 'data-i18n-skip'}>${esc(argVal(k, a[k]))}</dd>`; }).join('');
   const canDecide = it.state === 'pending' && M.isAdmin();
   return `<div class="ai-tool cmd cfg ${it.state === 'pending' ? 'pending' : ''}">
@@ -520,7 +531,7 @@ async function decide(id, approve, btn, remember){
     return;
   }
   const a = (it && it.args) || {}, server = (M.latest() || {})[a.server_id];
-  const need = !(A.data && A.data.stepup_ok);
+  const need = !(A.data && A.data.stepup_ok) || !!(it && it.fresh_verify);   // 1.6.2: 云服务器停止 / 重启每次验证
   const cfg = it && CONFIG_TOOLS[it.name];
   const cur = cfg && a.server_id ? (M.latest() || {})[a.server_id] : null;
   const isDev = (it && it.name === 'add_server' && a.conn_type === 'device') || (it && it.name === 'update_server' && cur && cur.conn_type === 'device');

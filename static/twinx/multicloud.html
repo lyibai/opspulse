@@ -29,9 +29,9 @@
       <span class="h-1.5 w-1.5 rounded-full bg-ok pulse"></span>
       <span class="text-ok/90 tracking-wider">多云环境运行中</span>
       <span class="mx-1 h-3 w-px bg-line"></span>
-      <span class="text-mut">云平台</span><span class="num text-cy">5</span>
+      <span class="text-mut">云平台</span><span class="num text-cy" id="hdrClouds">5</span>
       <span class="mx-1 h-3 w-px bg-line"></span>
-      <span class="text-mut">实例</span><span class="num text-cy">13</span>
+      <span class="text-mut">实例</span><span class="num text-cy" id="hdrHosts">13</span>
       <span class="mx-1 h-3 w-px bg-line"></span>
       <span class="text-mut">采集</span><span class="num text-cy">3s</span>
     </div>
@@ -63,12 +63,12 @@
       <section class="panel corner relative rounded-[3px] p-3 flex-1 min-h-0 flex flex-col">
         <div class="flex items-baseline justify-between">
           <h2 class="panel-title">云平台导航</h2>
-          <span class="num text-[10px] text-mut/70">05 CLOUDS</span>
+          <span class="num text-[10px] text-mut/70" id="navCloudN">05 CLOUDS</span>
         </div>
         <div class="mt-2 flex-1 min-h-0 overflow-y-auto scroll-none flex flex-col gap-[2px]" id="cloudNav"></div>
         <div class="mt-2 pt-2 border-t border-line/60 grid grid-cols-3 gap-1 text-center">
-          <div><div class="num text-[13px] text-cy">13</div><div class="text-[9px] text-mut">云主机</div></div>
-          <div><div class="num text-[13px] text-txt">5</div><div class="text-[9px] text-mut">云平台</div></div>
+          <div><div class="num text-[13px] text-cy" id="navHosts">13</div><div class="text-[9px] text-mut">云主机</div></div>
+          <div><div class="num text-[13px] text-txt" id="navClouds">5</div><div class="text-[9px] text-mut">云平台</div></div>
           <div><div class="num text-[13px] text-ok">1</div><div class="text-[9px] text-mut">SAP 系统</div></div>
         </div>
       </section>
@@ -148,7 +148,7 @@
         <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
           <div>
             <div class="text-[10px] text-mut">云主机总数</div>
-            <div class="num text-[16px] text-cy leading-tight">13<span class="text-[9px] text-mut ml-0.5">台</span></div>
+            <div class="num text-[16px] text-cy leading-tight" id="kHosts">13<span class="text-[9px] text-mut ml-0.5">台</span></div>
           </div>
           <div>
             <div class="text-[10px] text-mut">在线率</div>

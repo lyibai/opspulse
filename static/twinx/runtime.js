@@ -182,7 +182,7 @@ export function onLive(fn) { liveSubs.push(fn); if (LIVE.ok) fn(LIVE.objects); }
 export function liveStatus(st, fallback) {
   return st === 'crit' ? 'err' : st === 'warn' ? 'warn' : st === 'offline' ? 'off' : st === 'ok' ? 'ok' : fallback;
 }
-const linked = (SITE.devices || []).some((d) => d.obj);
+const linked = (SITE.devices || []).some((d) => d.obj || (d.hosts || []).some((h) => h && h.obj));   /* 1.6.2: cloud hosts */
 async function pollLive() {
   if (!liveUrl || !linked) return;
   try {

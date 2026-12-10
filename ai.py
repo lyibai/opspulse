@@ -603,6 +603,49 @@ CONFIG_TOOLS += [
         "description": "Propose laying out digital twin sites automatically from the groups (one site per group). replace=true "
                        "also redraws sites that already exist.",
         "parameters": {"type": "object", "properties": {"replace": {"type": "boolean"}, "reason": _S}, "required": ["reason"]}}},
+    # 1.6.2 cloud resources
+    {"type": "function", "function": {
+        "name": "get_clouds",
+        "description": "Cloud accounts (Alibaba Cloud, Tencent Cloud, Baidu AI Cloud, Volcengine, AWS, Azure, Oracle Cloud, "
+                       "generic) with health and last error, every cloud resource (id, name, type, region, status, spec, CPU / "
+                       "memory %, days to expiry, idle flag), this month's spend per currency, accounts near / over budget, "
+                       "templates. Credentials are never included. template_id / provider returns the full template JSON.",
+        "parameters": {"type": "object", "properties": {"template_id": {"type": "integer"},
+                                                        "provider": {"type": "string", "description": "builtin template of this provider"}}}}},
+    {"type": "function", "function": {
+        "name": "save_cloud_template",
+        "description": "Propose saving a cloud management template (schema 1.0): {provider, version, resources:[{type, name_zh, "
+                       "name_en, host, version, action | path, params, items, page, fields{id, name, zone, spec, cpus, mem_gb | "
+                       "mem_mb, ip_private, ip_public, created, expires, raw_status}, metrics{…, names{cpu, mem, net_in, net_out}}, "
+                       "thresholds, actions{start, stop, reboot}, console_url}], billing, test}. Start from the builtin template "
+                       "(get_clouds provider=…). Hosts must be the provider's own API domain. dry_run=true only validates and "
+                       "maps an optional sample response (nothing saved, no confirmation needed). Saved templates are marked "
+                       "AI-drafted and are used only after an administrator selects them for an account.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer", "description": "existing template id to replace; omit to create"}, "name": _S, "note": _S,
+            "provider": {"type": "string", "enum": ["aliyun", "tencent", "baidu", "volcengine", "aws", "azure", "oci", "generic"]},
+            "body": {"type": "object"}, "sample": {"type": "object", "description": "one API response to test the field paths (dry run)"},
+            "dry_run": {"type": "boolean"}, "reason": _S}, "required": ["name", "provider", "body", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "configure_cloud_account",
+        "description": "Propose adding (no id) or changing a cloud account. cred_ref is a REFERENCE only: env:VARNAME (variable "
+                       "in monitor.env), file:/etc/opspulse/cloud/NAME.json (mode 600) or role: (instance role / managed identity "
+                       "on Alibaba Cloud, AWS, Azure). NEVER ask for or pass access keys / secrets; tell the administrator where "
+                       "to put them. interval in seconds (60-86400), budget per month (0 = none), cpu_warn in %.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "name": _S,
+            "provider": {"type": "string", "enum": ["aliyun", "tencent", "baidu", "volcengine", "aws", "azure", "oci", "generic"]},
+            "cred_ref": _S, "regions": {"type": "string", "description": "comma separated, empty = provider default"},
+            "template_id": {"type": "integer"}, "interval": {"type": "integer"}, "budget": {"type": "number"},
+            "cpu_warn": {"type": "number"}, "endpoint": _S, "enabled": {"type": "boolean"}, "notify": {"type": "boolean"},
+            "note": _S, "reason": _S}, "required": ["name", "provider", "cred_ref", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "cloud_action",
+        "description": "Propose starting, stopping or rebooting one cloud server (ids from get_clouds). ALWAYS needs the "
+                       "administrator's confirmation (never remembered); stop and reboot also need their password / code again.",
+        "parameters": {"type": "object", "properties": {
+            "account_id": {"type": "integer"}, "res_id": _S, "action": {"type": "string", "enum": ["start", "stop", "reboot"]},
+            "reason": _S}, "required": ["account_id", "res_id", "action", "reason"]}}},
     {"type": "function", "function": {
         "name": "create_ticket",
         "description": "Propose opening a ticket (工单) in the built-in ticket system, e.g. for a problem found while "
@@ -622,7 +665,7 @@ CONFIG_TOOLS += [
             "required": ["no", "reason"]}}},
 ]
 CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth", "get_screens",
-                                                                 "get_screen", "get_twins", "get_twin"}
+                                                                 "get_screen", "get_twins", "get_twin", "get_clouds"}
 CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监控对象", "delete_server": "删除监控对象",
                 "set_watch": "设置监控项", "add_maintenance": "安排维护窗口", "end_maintenance": "结束维护窗口",
                 "add_site": "添加网站检查", "delete_site": "删除网站检查", "set_thresholds": "修改告警阈值",
@@ -630,9 +673,10 @@ CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监�
                 "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
                 "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式",
                 "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单",
-                "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生"}
+                "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生",
+                "save_cloud_template": "保存云管理模板", "configure_cloud_account": "配置云账号", "cloud_action": "云服务器操作"}
 SECRET_KEYS = ("password", "community", "api_key", "secret", "token", "private_key")
-LONG_ARGS = {"widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
+LONG_ARGS = {"body": 66000, "sample": 40000, "widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
 
 
 def tools_for(cfg, role):
@@ -672,6 +716,11 @@ def config_risk(name, args):
         return "替换数字孪生站点 %s 的全部布局" % args.get("id") if args.get("id") else ""
     if name == "generate_twins" and args.get("replace"):
         return "按分组重画全部数字孪生站点，已有布局会被覆盖"
+    if name == "cloud_action":                                   # 1.6.2: never remembered (aigrants.NEVER + risk)
+        return {"start": "在云上启动这台服务器（按量计费会开始计费）", "stop": "在云上停止这台服务器，业务会中断",
+                "reboot": "在云上重启这台服务器，业务会短暂中断"}.get(args.get("action"), "云上操作")
+    if name == "configure_cloud_account" and not args.get("id"):
+        return ""
     if name == "update_ticket" and args.get("status") == "closed":
         return "关闭工单"
     if name == "save_template":
@@ -803,6 +852,25 @@ def tool_data(name, args, scope=None):
             return {"tickets": [{k: t[k] for k in ("no", "title", "priority", "status", "category", "assignee", "target",
                                                    "source", "created_at", "resolve_due", "overdue")} for t in items],
                     "oncall_now": tickets.oncall_now(conn)["now"]}
+        finally:
+            conn.close()
+    if name == "get_clouds":                                       # 1.6.2
+        import cloudmon
+        import clouds
+        if scope is not None and not scope.everything:
+            return {"error": "cloud resources are only available to accounts that can see everything"}
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if args.get("template_id"):
+                t = cloudmon.get_template(conn, int(args["template_id"]))
+                return {"template": t} if t else {"error": "unknown template id"}
+            if args.get("provider"):
+                return {"template": clouds.BUILTIN.get(str(args["provider"])) or {"error": "unknown provider"}}
+            out = cloudmon.ai_summary(conn)
+            out["templates"] = [{k: t.get(k) for k in ("id", "provider", "name", "origin", "types", "used_by")} for t in cloudmon.list_templates(conn)]
+            out["credential_dir"] = clouds.base.cloud_dir()
+            return out
         finally:
             conn.close()
     if name == "get_twins":                                        # 1.6.0
@@ -1148,7 +1216,13 @@ answered (ping, tcp_ports, http_url, dns_name, ntp; snmp_on when UDP 161 is expe
 auth_user when an account is needed); 3) after approval inspect it with snmp_walk / http_fetch / modbus_read; 4) propose
 a template with save_template using only values you have seen, then update_server template=<id>. Prefer SNMP / HTTP /
 Modbus items; use command items (e.g. ipmitool -I lanplus -H {host} -U "$MON_USER" -E sdr, snmpget -v3, upsc) only for
-protocols the others cannot reach, keep them read-only, and say the tool must be installed on the probe."""
+protocols the others cannot reach, keep them read-only, and say the tool must be installed on the probe.
+Cloud resources (1.6.2): get_clouds lists cloud accounts, resources, spend, expiry and idle servers. configure_cloud_account
+takes a credential REFERENCE only (env:NAME / file:<credential_dir>/NAME.json / role:): tell the administrator to create a
+READ-ONLY sub-account and where to put its keys, and never ask for, repeat or pass access keys. For resources the built-in
+templates do not cover, draft with save_cloud_template: start from get_clouds provider=…, use only API names and field
+paths you are sure of, run dry_run=true first, then save (it is stored as AI-drafted). cloud_action (start / stop / reboot)
+is always confirmed one by one and never remembered; propose stop / reboot only when the user asked for it."""
 WRITE_RULES = {
     "admin": "Commands that change the server are held for the administrator's approval: propose at most one at a "
              "time, state the reason, expected impact and rollback in 'reason'. If rejected, do not retry it.",
@@ -1271,6 +1345,8 @@ def view(conn, chat):
                         it["args"] = json.loads(a.get("args") or "{}")
                     except ValueError:
                         pass
+                    if a.get("command") == "cloud_action" and (it.get("args") or {}).get("action") in ("stop", "reboot"):
+                        it["fresh_verify"] = True                   # 1.6.2: password / code every time
                     it.update({"config": True, "label": CONFIG_LABEL.get(a.get("command"), a.get("command")),
                                "reason": a.get("reason") or "", "dropped": m.get("_dropped") or [],
                                "can_remember": aigrants.can_remember(a.get("command"), a.get("risk"), m.get("_dropped"))})
@@ -1558,6 +1634,15 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
         msg["content"] = json.dumps({"status": "denied", "reason": "platform changes are not allowed for this user / "
                                      "configuration; describe the change as a recommendation instead"})
         msg["_meta"] = {"state": "denied", "output": "只读账号或设置中已关闭“允许 AI 修改平台配置”"}
+        return msg
+    if name == "save_cloud_template" and args.get("dry_run"):    # 1.6.2: validation only, nothing is saved
+        import cloudmon
+        try:
+            res = cloudmon.preview_template(args.get("body"), args.get("sample"))
+        except Exception as e:                                   # noqa: BLE001
+            res = {"ok": False, "error": str(e)[:600]}
+        msg["content"] = _clip(dict(res, dry_run=True))
+        msg["_meta"] = {"state": "done" if res.get("ok") else "error"}
         return msg
     secret = lambda k: any(x in k.lower() for x in SECRET_KEYS)                          # noqa: E731
     dropped = [k for k in list(args) if secret(k)]

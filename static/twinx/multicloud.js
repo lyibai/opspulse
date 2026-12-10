@@ -413,17 +413,37 @@ const CLOUDS = [
     hosts: []
   }
 ];
+/* 1.6.2: platforms that come from the polled cloud inventory but have no slab in the template (Baidu AI Cloud,
+   Oracle Cloud, Azure virtual machines, private clouds) get one of these free places */
+const FREE_SLOTS = [[-12.6, 2.6, -9.4], [3.6, 2.5, 13.6], [-16.2, 2.5, 9.6], [16.4, 2.6, -1.6]];
 devsOf('cloud').forEach((d) => {
-  const c = CLOUDS.find((x) => x.key === d.key || x.name === d.id || x.en.toLowerCase().indexOf(String(d.id).toLowerCase()) >= 0);
+  let c = CLOUDS.find((x) => x.key === d.key || x.name === d.id || x.en.toLowerCase().indexOf(String(d.id).toLowerCase()) >= 0);
+  if (!c && d.live && Array.isArray(d.hosts) && d.hosts.length && FREE_SLOTS.length) {
+    const nm = pickF(d, 'name') || d.id;
+    c = { key: d.key || d.id, name: nm, en: String(d.name_en || nm).toUpperCase(), short: d.short || String(d.key || d.id).slice(0, 3).toUpperCase(),
+          brand: d.brand || '#22d3ee', region: '', sr: '', count: 0, pos: FREE_SLOTS.shift(), r: 2.6, h: 0.4,
+          cost: 0, flow: 40 + d.hosts.length * 12, outBw: 0.2, hosts: [] };
+    CLOUDS.push(c);
+  }
   if (!c) return;
   const reg = pickF(d, 'role').split(' · ').slice(1).join(' · ');
-  if (reg) c.sr = reg;
-  if (Array.isArray(d.hosts) && d.hosts.length && d.hosts[0].spec) {
-    c.hosts = d.hosts.slice(0, 8).map((h) => ({ id: h.id, spec: h.spec || '', biz: h.biz || '', cpu: +h.cpu || 30, mem: +h.mem || 50, up: h.up || '—' }));
-    c.count = c.hosts.length;
+  if (reg) { c.sr = reg; if (d.live) c.region = reg; }
+  if (Array.isArray(d.hosts) && d.hosts.length && (d.live || d.hosts[0].spec)) {
+    c.hosts = d.hosts.slice(0, 8).map((h) => ({ id: h.id, spec: h.spec || '', biz: h.biz || '', cpu: +h.cpu || (d.live ? 0 : 30),
+                                               mem: +h.mem || (d.live ? 0 : 50), up: h.up || '—' }));
+    c.count = d.live && d.total ? d.total : c.hosts.length;
   }
+  if (typeof d.cost === 'number') c.cost = d.cost;
+  if (d.live) c.live = true;
 });
 const CLOUD_BY_KEY = Object.fromEntries(CLOUDS.map(c => [c.key, c]));
+/* 1.6.2: totals follow the platforms actually shown (live inventory counts every instance, not only the 8 drawn) */
+(() => {
+  const hosts = CLOUDS.reduce((s, c) => s + (c.count || 0), 0), n = CLOUDS.length;
+  const set = (id, v) => { const el = document.getElementById(id); if (el && el.firstChild) el.firstChild.nodeValue = String(v); };
+  set('hdrHosts', hosts); set('navHosts', hosts); set('kHosts', hosts); set('hdrClouds', n); set('navClouds', n);
+  set('navCloudN', String(n).padStart(2, '0') + ' CLOUDS');
+})();
 CLOUDS.forEach(c => {
   c.hosts.forEach(h => { h.base = h.cpu; h.memBase = h.mem; h.cloud = c; });
   c.cpuAvg = 0; c.memAvg = 0; c.status = 'ok';
@@ -1032,7 +1052,7 @@ ovBtn.innerHTML = `
     <span class="block text-[11.5px] text-txt/90 leading-tight truncate">${zh('全局概览')}</span>
     <span class="block text-[8.5px] text-mut/60 tracking-[.14em] leading-tight truncate">ALL CLOUDS</span>
   </span>
-  <span class="num text-[9.5px] text-mut shrink-0">13${zh(' 台')}</span>`;
+  <span class="num text-[9.5px] text-mut shrink-0">${CLOUDS.reduce((s, c) => s + (c.count || 0), 0)}${zh(' 台')}</span>`;
 ovBtn.onclick = () => {
   setActiveNav(ovBtn);
   setViewMode('overview');
@@ -1174,10 +1194,15 @@ function applyNodeColor(n) {
 function updateData() {
   /* 云主机指标抖动 */
   NODES.forEach(n => {
+    const o = HOST_LINK[n.id] && LIVE.objects[HOST_LINK[n.id]];
+    if (n.cloud.live) {                       /* 1.6.2: polled cloud inventory — real values only, no animation noise */
+      if (o) { n.cpu = typeof o.cpu === 'number' ? o.cpu : 0; n.mem = typeof o.mem === 'number' ? o.mem : 0; n.status = liveStatus(o.st, 'ok'); }
+      applyNodeColor(n);
+      return;
+    }
     n.cpu = clamp(n.cpu + (n.base - n.cpu) * 0.18 + (Math.random() - 0.5) * 7, 8, 96);
     n.mem = clamp(n.mem + (n.memBase - n.mem) * 0.2 + (Math.random() - 0.5) * 3, 18, 93);
     n.status = statusOfCpu(n.cpu, n.mem);
-    const o = HOST_LINK[n.id] && LIVE.objects[HOST_LINK[n.id]];
     if (o) {
       if (typeof o.cpu === 'number') { n.base = o.cpu; n.cpu = o.cpu; }
       if (typeof o.mem === 'number') { n.memBase = o.mem; n.mem = o.mem; }
@@ -1200,7 +1225,7 @@ function updateData() {
       c.status = 'ok';
     }
     c.flow = clamp(c.flow + (Math.random() - 0.5) * 22, 40, 1100);
-    c.cost = Math.round(c.cost + (Math.random() - 0.5) * 14);
+    if (!c.live) c.cost = Math.round(c.cost + (Math.random() - 0.5) * 14);
   });
 
   /* SAP 指标 */

@@ -46,6 +46,9 @@ import snmp_probe
 import mfa
 import aifiles
 import aigrants
+import clouds
+import clouds.base
+import cloudmon
 import demo
 import sso
 import saml
@@ -872,6 +875,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.my_mfa_status(u)
         if path == "/api/sites":
             return self.send(200, get_sites(None if sc.everything else sc))
+        if path == "/api/cloud" or path.startswith("/api/cloud/"):    # 1.6.2
+            return self.cloud_get(u, path, q, sc)
         if path == "/api/alerts/history":
             try:
                 days = max(1, min(int(q.get("days") or 7), 3650))
@@ -1295,6 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(403, msg)
         if path.startswith("/api/tickets"):
             return self.tickets_post(u, path, data)
+        if path.startswith("/api/cloud/"):                               # 1.6.2
+            return self.cloud_post(u, path, data)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
         if path == "/api/admin/license":
@@ -1561,7 +1568,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(404, "站点不存在或无权查看")
                 if m.group(2):
                     return self.send(200, twin.screen_data(scope, site, cache_key="u:" + u["username"]))
-                return self.send(200, {"screen": twin.as_screen(site), "branding": self.screen_branding(conn), "catalog": screens.catalog(),
+                return self.send(200, {"screen": twin.as_screen(dict(site, cfg=twin.live_cfg(site["cfg"], scope is None))),
+                                       "branding": self.screen_branding(conn), "catalog": screens.catalog(),
                                        "themes": screens.THEME_LABEL, "can_edit": False, "cols": screens.COLS,
                                        "tabs": [{"id": twin.screen_id(x), "name": x["name"]} for x in twin.visible_sites(scope, twin.list_sites(conn))],
                                        "help": "", "user": u["username"], "groups": []})
@@ -1625,6 +1633,7 @@ class Handler(BaseHTTPRequestHandler):
                 seen = {s["id"] for s in mdb.list_servers(conn) if scope.sees(s)}
                 cfg = dict(cfg, racks=[dict(k, items=[i for i in k.get("items") or [] if i["obj"] in seen]) for k in cfg.get("racks") or []],
                            items=[i for i in cfg.get("items") or [] if not i.get("obj") or i["obj"] in seen])
+            cfg = twin.live_cfg(cfg, scope is None)                # 1.6.2: polled cloud inventory (multi-cloud layout)
             out = {"site": dict(site, cfg=cfg), "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "can_edit": u["role"] == "admin",
                    "tabs": [{"id": x["id"], "name": x["name"]} for x in twin.visible_sites(scope, sites)]}
             if u["role"] == "admin":
@@ -1771,7 +1780,8 @@ class Handler(BaseHTTPRequestHandler):
             items = []
             for i in ids:                                                  # 1.6.0: screens and digital twin sites
                 t = twin.site_for_screen(conn, i)
-                x = (twin.as_screen(t) if t else None) if str(i).startswith(twin.SCREEN_PREFIX) else screens.get_screen(conn, i)
+                x = (twin.as_screen(dict(t, cfg=twin.live_cfg(t["cfg"], owner["role"] == "admin"))) if t else None) \
+                    if str(i).startswith(twin.SCREEN_PREFIX) else screens.get_screen(conn, i)
                 if x:
                     if t:
                         x["_site"] = t
@@ -3822,10 +3832,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
         raise HttpError(404, "not found")
 
-    def verify_again(self, u, data):
+    def verify_again(self, u, data, fresh=False):
         """Re-verification for sensitive actions (AI command approval, file upload): code / passkey, or the password
-        for accounts without two-step verification. Valid for 10 minutes per sign-in session."""
-        if ai.stepup_valid(u["sid"]):
+        for accounts without two-step verification. Valid for 10 minutes per sign-in session; fresh=True (1.6.2,
+        stopping or rebooting a cloud server) always asks again."""
+        if ai.stepup_valid(u["sid"]) and not fresh:
             return
         keys = self.throttle_keys(u["username"])
         wait = THROTTLE.blocked(*keys)
@@ -3844,6 +3855,121 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         THROTTLE.reset(*keys)
         ai.stepup_mark(u["sid"])
+
+    # ---- cloud resources (1.6.2)
+    def cloud_get(self, u, path, q, sc):
+        if not sc.everything:
+            raise HttpError(403, "云资源只对能查看全部对象的账号开放")
+        admin = u["role"] == "admin"
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if path == "/api/cloud":
+                accs = cloudmon.list_accounts(conn)
+                if not admin:
+                    for a in accs:
+                        a.pop("cred_ref", None)
+                        a.pop("endpoint", None)
+                return self.send(200, {"overview": cloudmon.overview(conn), "accounts": accs, "admin": admin,
+                                       "providers": [{"key": k, "zh": v["zh"], "en": v["en"], "cred": clouds.CRED_FIELDS.get(k, ""),
+                                                      "cred_en": clouds.CRED_FIELDS_EN.get(k, "")}
+                                                     for k, v in clouds.PROVIDERS.items()],
+                                       "cred_dir": clouds.base.cloud_dir(), "demo": demo.DEMO,
+                                       "templates": cloudmon.list_templates(conn) if admin else []})
+            if path == "/api/cloud/resources":
+                aid = int(q.get("account") or 0)
+                return self.send(200, {"resources": cloudmon.resources(conn, aid or None)})
+            if path == "/api/cloud/billing":
+                return self.send(200, cloudmon.billing(conn, max(1, min(int(q.get("months") or 6), 24))))
+            if path == "/api/cloud/trend":
+                return self.send(200, {"points": cloudmon.trend(conn, int(q.get("account") or 0), q.get("res", ""),
+                                                                max(1, min(int(q.get("hours") or 24), 192)))})
+            if not admin:
+                raise HttpError(403, "需要管理员权限")
+            if path == "/api/cloud/ops":
+                return self.send(200, {"ops": cloudmon.ops(conn)})
+            m = re.match(r"^/api/cloud/templates/(builtin/([a-z]+)|(\d+))$", path)
+            if m:
+                if m.group(2):
+                    if m.group(2) not in clouds.BUILTIN:
+                        raise HttpError(404, "没有这个内置模板")
+                    return self.send(200, {"id": 0, "provider": m.group(2), "body": clouds.BUILTIN[m.group(2)], "origin": "builtin"})
+                r = conn.execute("SELECT * FROM cloud_templates WHERE id=?", (int(m.group(3)),)).fetchone()
+                if not r:
+                    raise HttpError(404, "模板不存在")
+                return self.send(200, {"id": r["id"], "provider": r["provider"], "name": r["name"], "origin": r["origin"],
+                                       "note": r["note"], "body": json.loads(r["body"])})
+        except ValueError:
+            raise HttpError(400, "参数无效")
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def cloud_post(self, u, path, data):
+        if u["role"] != "admin":
+            raise HttpError(403, "需要管理员权限")
+        for k in ("cred_ref", "endpoint"):
+            if k in data and isinstance(data[k], str) and len(data[k]) > 40 and not data[k].startswith(("env:", "file:", "https://", "http://")):
+                raise HttpError(400, "这里只填凭据引用（env:… / file:…），不要粘贴密钥本身")
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if path == "/api/cloud/accounts":
+                aid = cloudmon.save_account(conn, data, u["username"])
+                a = cloudmon.get_account(conn, aid)
+                self.audit(u, "cloud_account_save", a["name"], "%s，%s，地域 %s，凭据引用 %s" % (
+                    clouds.PROVIDERS[a["provider"]]["zh"], "新建" if not data.get("id") else "修改", a["regions"] or "默认",
+                    a["cred_ref"].split(":", 1)[0] + ":"))
+                return self.send(200, {"ok": True, "id": aid})
+            m = re.match(r"^/api/cloud/accounts/(\d+)/(delete|refresh)$", path)
+            if m:
+                aid = int(m.group(1))
+                a = cloudmon.get_account(conn, aid)
+                if not a:
+                    raise HttpError(404, "云账号不存在")
+                if m.group(2) == "delete":
+                    self.verify_again(u, data)
+                    cloudmon.delete_account(conn, aid)
+                    self.audit(u, "cloud_account_delete", a["name"])
+                    return self.send(200, {"ok": True})
+                conn.close()
+                conn = None
+                r = cloudmon.poll_account(aid, billing=True)
+                return self.send(200, r)
+            if path == "/api/cloud/test":
+                return self.send(200, cloudmon.test_account(conn, data))
+            if path == "/api/cloud/templates/preview":
+                return self.send(200, cloudmon.preview_template(data.get("body"), data.get("sample")))
+            if path == "/api/cloud/templates":
+                origin = data.get("origin") if data.get("origin") in ("builtin_copy", "ai_generated") else "manual"
+                tid = cloudmon.save_template(conn, data, u["username"], origin)
+                self.audit(u, "cloud_template_save", str(data.get("name") or ""), "模板 #%d（%s）" % (tid, origin))
+                return self.send(200, {"ok": True, "id": tid})
+            m = re.match(r"^/api/cloud/templates/(\d+)/delete$", path)
+            if m:
+                cloudmon.delete_template(conn, int(m.group(1)))
+                self.audit(u, "cloud_template_delete", m.group(1))
+                return self.send(200, {"ok": True})
+            if path == "/api/cloud/action":
+                what = str(data.get("action") or "")
+                if what not in clouds.WRITE_ACTIONS:
+                    raise HttpError(400, "不支持的操作")
+                if data.get("confirm") is not True:
+                    raise HttpError(400, "云上操作需要确认")
+                self.verify_again(u, data, fresh=what in clouds.HIGH_RISK)
+                r = cloudmon.do_action(conn, int(data.get("account_id") or 0), str(data.get("res_id") or ""), what,
+                                       u["username"], data.get("via") or "console")
+                self.audit(u, "cloud_action", "%s/%s" % (data.get("account_id"), data.get("res_id")),
+                           "%s %s：%s" % (cloudmon.ACTION_ZH[what], r["resource"], r["message"]))
+                return self.send(200 if r["ok"] else 502, r)
+        except (cloudmon.ValidationError, mdb.ValidationError) as e:
+            raise HttpError(400, str(e))
+        except ValueError:
+            raise HttpError(400, "参数无效")
+        finally:
+            if conn:
+                conn.close()
+        raise HttpError(404, "not found")
 
     # ---- other servers for the terminal (v2.9)
     def term_hosts_post(self, u, path, data):
@@ -4014,7 +4140,7 @@ class Handler(BaseHTTPRequestHandler):
             approve = m.group(2) == "approve"
             if approve:
                 self.require(admin=True)
-                self.verify_again(u, data)
+                self.verify_again(u, data, fresh=ai_needs_fresh(int(m.group(1))))
             try:
                 secrets = data.get("secret") if isinstance(data.get("secret"), dict) else {}
                 rem = data.get("remember") if approve and isinstance(data.get("remember"), dict) else None
@@ -4337,6 +4463,28 @@ def apply_config(username, tool, args, secrets):
                 sid = h.result[1]["id"]
             return True, "已%s大屏「%s」（%d 个组件），打开：/screen/%s" % ("更新" if exists else "创建", a.get("name"),
                                                                len(a.get("widgets") or []), sid)
+        if tool == "save_cloud_template":               # 1.6.2: stored as AI-drafted, used only when an admin picks it
+            body = {k: a[k] for k in ("id", "name", "note", "provider", "body") if k in a}
+            h.cloud_post(u, "/api/cloud/templates", dict(body, origin="ai_generated"))
+            return True, "已保存云管理模板「%s」（#%d，标记为 AI 起草）。在 云资源 → 云账号 中选择它后才会使用" % (a.get("name"), h.result[1]["id"])
+        if tool == "configure_cloud_account":
+            body = {k: a[k] for k in ("id", "name", "provider", "cred_ref", "regions", "template_id", "interval", "budget",
+                                      "cpu_warn", "endpoint", "enabled", "notify", "note") if k in a}
+            h.cloud_post(u, "/api/cloud/accounts", body)
+            return True, "已%s云账号「%s」（#%d），稍后开始采集；可在 云资源 → 云账号 中测试连接" % (
+                "修改" if a.get("id") else "添加", a.get("name"), h.result[1]["id"])
+        if tool == "cloud_action":                      # identity was verified again at approval (fresh for stop / reboot)
+            what = str(a.get("action") or "")
+            conn = mdb.connect()
+            try:
+                if what not in clouds.WRITE_ACTIONS:
+                    return False, "不支持的操作"
+                r = cloudmon.do_action(conn, int(a.get("account_id") or 0), str(a.get("res_id") or ""), what, u["username"], "ai")
+            finally:
+                conn.close()
+            h.audit(u, "cloud_action", "%s/%s" % (a.get("account_id"), a.get("res_id")),
+                    "%s %s：%s" % (cloudmon.ACTION_ZH[what], r["resource"], r["message"]))
+            return r["ok"], r["message"] + "（%s）" % r["resource"]
         if tool == "save_twin":                         # 1.6.0
             sid = str(a.get("id") or "")
             body = {"name": a.get("name"), "cfg": {k: a[k] for k in ("w", "h", "group", "rooms", "racks", "items", "layout", "spec") if k in a}}
@@ -4449,6 +4597,21 @@ def config_overview():
         conn.close()
     return {"servers": servers, "sites": sites_, "thresholds": {"defaults": cfg["defaults"], "overrides": cfg.get("overrides") or {}},
             "maintenance": maint, "templates": tpls}
+
+
+def ai_needs_fresh(action_id):
+    """1.6.2: stopping / rebooting a cloud server asks for the password / code again even inside the 10-minute window."""
+    conn = mdb.connect()
+    try:
+        r = conn.execute("SELECT command, args FROM ai_actions WHERE id=?", (action_id,)).fetchone()
+    finally:
+        conn.close()
+    if not r or r["command"] != "cloud_action":
+        return False
+    try:
+        return json.loads(r["args"] or "{}").get("action") in clouds.HIGH_RISK
+    except ValueError:
+        return True
 
 
 ai.register(config=apply_config, get_config=config_overview, get_auth_config=ai_auth_overview, test_auth=ai_auth_test)

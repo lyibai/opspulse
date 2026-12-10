@@ -492,6 +492,11 @@ def data(scope, site, cache_key="", public=False):
         if it is not None:
             s = _summary(it, public)
             out["objects"][oid] = s
+    if cfg.get("layout") == "multicloud" and scope is None:       # 1.6.2: cloud hosts (accounts that see everything)
+        try:
+            out["objects"].update(cloud_objects(live_cfg(cfg, True)))
+        except Exception as e:
+            print("twin cloud objects:", type(e).__name__, e, flush=True)
     counts = {"ok": 0, "warn": 0, "crit": 0, "offline": 0, "maint": 0, "pending": 0}
     for s in out["objects"].values():
         counts[s["st"]] = counts.get(s["st"], 0) + 1
@@ -593,3 +598,105 @@ def screen_data(scope, site, cache_key="", public=False):
     al.sort(key=lambda a: 0 if a["lv"] == "crit" else 1)
     d["alerts"] = al[:50]
     return d
+
+
+# ------------------------------------------------------------------ 1.6.2: cloud inventory in the multi-cloud layout
+CLOUD_SLAB = {"aliyun": "aliyun", "tencent": "tencent", "volcengine": "volcano", "aws": "aws", "azure": "azure_vm",
+              "baidu": "baidu", "oci": "oci", "generic": "generic"}
+CLOUD_BRAND = {"azure_vm": "#4cc2ff", "baidu": "#5b6cff", "oci": "#f0644a", "generic": "#94a3b8"}
+CLOUD_SHORT = {"azure_vm": "AZ", "baidu": "BCE", "oci": "OCI", "generic": "PVT"}
+_ST_ZH = {"running": "运行中", "stopped": "已停止", "starting": "启动中", "stopping": "停止中", "error": "异常", "unknown": "未知"}
+
+
+def _cloud_feed(everything):
+    if not everything:
+        return []
+    try:
+        import cloudmon
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            return cloudmon.twin_feed(conn)
+        finally:
+            conn.close()
+    except Exception as e:                       # the twin must open even if the cloud tables are broken
+        print("twin cloud feed:", type(e).__name__, e, flush=True)
+        return []
+
+
+def live_cfg(cfg, everything=True):
+    """Site cfg as served: a multi-cloud display layout gets the polled cloud inventory (hosts linked as
+    "cloud:<account>:<resource>" objects) unless its spec sets cloud_live=false."""
+    spec = cfg.get("spec") if isinstance(cfg, dict) else None
+    if cfg.get("layout") != "multicloud" or not isinstance(spec, dict) or spec.get("cloud_live") is False:
+        return cfg
+    feed = _cloud_feed(everything)
+    if not feed:
+        return cfg
+    devs = [dict(d) for d in spec.get("devices") or [] if isinstance(d, dict)]
+    for p in feed:
+        key = CLOUD_SLAB.get(p["provider"], p["provider"])
+        hosts, names = [], set()
+        allh = [dict(h, region=r["region"]) for r in p["regions"] for h in r["hosts"]]
+        allh.sort(key=lambda h: (h["status"] != "running", -(h.get("cpu") or 0)))
+        for h in allh[:8]:
+            nm = h["name"] or h["id"]
+            while nm in names:
+                nm += "*"
+            names.add(nm)
+            hosts.append({"id": nm, "obj": "cloud:" + h["id"], "spec": h.get("spec") or "", "biz": h["region"] + (" · 闲置" if h.get("idle") else ""),
+                          "cpu": h.get("cpu") if h.get("cpu") is not None else 0, "mem": h.get("mem") if h.get("mem") is not None else 0,
+                          "up": _ST_ZH.get(h["status"], h["status"])})
+        regions = [r["region"] for r in p["regions"]]
+        d = next((x for x in devs if x.get("kind") == "cloud" and (x.get("key") == key or (key == "volcano" and x.get("key") == "volcengine"))), None)
+        if d is None:
+            d = {"key": key, "kind": "cloud", "id": key, "name_zh": p["name_zh"] + (" 虚拟机" if key == "azure_vm" else ""),
+                 "name_en": p["name_en"] + (" VMs" if key == "azure_vm" else ""),
+                 "brand": CLOUD_BRAND.get(key, "#22d3ee"), "short": CLOUD_SHORT.get(key, key[:3].upper())}
+            devs.append(d)
+        d.update({"hosts": hosts, "live": True, "total": sum(len(r["hosts"]) for r in p["regions"]),
+                  "role_zh": "%s · %s" % (p["name_zh"], ", ".join(regions[:2])), "role_en": "%s · %s" % (p["name_en"], ", ".join(regions[:2]))})
+        cny = (p.get("spend") or {}).get("CNY")
+        if cny is not None:
+            d["cost"] = cny
+    out = dict(spec, devices=devs, cloud_live=True)
+    total = sum(d.get("total") or len(d.get("hosts") or []) for d in devs if d.get("kind") == "cloud")
+    out["dims"] = dict(spec.get("dims") or {}, hosts=total, clouds=sum(1 for d in devs if d.get("kind") == "cloud"))
+    for k in ("subtitle_zh", "subtitle_en"):
+        if isinstance(spec.get(k), str):
+            out[k] = re.sub(r"\d+(\s*(台云主机|hosts))", lambda m: str(total) + m.group(1), spec[k])
+    out["kpi"] = [dict(x, value=total) if isinstance(x, dict) and x.get("key") == "hosts" else x for x in spec.get("kpi") or []]
+    return dict(cfg, spec=out)
+
+
+def cloud_objects(cfg):
+    """Live values for the "cloud:<account>:<resource>" hosts of a multi-cloud layout (merged into data())."""
+    ids = set()
+    for d in (cfg.get("spec") or {}).get("devices") or []:
+        for h in d.get("hosts") or [] if isinstance(d, dict) else []:
+            if isinstance(h, dict) and str(h.get("obj") or "").startswith("cloud:"):
+                ids.add(h["obj"][6:])
+    if not ids:
+        return {}
+    import cloudmon
+    conn = mdb.connect()
+    try:
+        rows = cloudmon.resources(conn)
+        warn = {a["id"]: a["cpu_warn"] for a in cloudmon.list_accounts(conn)}
+    finally:
+        conn.close()
+    out = {}
+    for r in rows:
+        k = "%d:%s" % (r["account_id"], r["res_id"])
+        if k not in ids:
+            continue
+        cpu = r["cpu"]
+        st = ("crit" if r["status"] == "error" else "offline" if r["status"] in ("stopped", "stopping") else
+              "crit" if (cpu or 0) >= 95 else "warn" if (cpu or 0) >= warn.get(r["account_id"], 85) else "ok")
+        o = {"name": r["name"], "st": st, "kind": "cloud", "ts": r["updated_at"]}
+        if cpu is not None:
+            o["cpu"] = round(cpu, 1)
+        if r["mem"] is not None:
+            o["mem"] = round(r["mem"], 1)
+        out["cloud:" + k] = o
+    return out

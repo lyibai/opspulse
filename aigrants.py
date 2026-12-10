@@ -31,7 +31,7 @@ SCOPES = ("session", "day", "persistent")
 MAX_DAYS = 30
 FREE_TEXT = {"reason", "note", "description", "title", "subtitle", "comment", "resolution", "body", "name", "descr",
              "ticker", "summary", "message", "label"}
-NEVER = {"delete_server", "delete_site", "delete_template", "configure_login_provider", "configure_ldap",
+NEVER = {"cloud_action", "configure_cloud_account", "delete_server", "delete_site", "delete_template", "configure_login_provider", "configure_ldap",
          "configure_radius", "set_login_policy", "set_user_login"}
 SCOPE_LABEL = {"session": "本次登录期间", "day": "今天", "persistent": "到 %s"}
 
