@@ -4,9 +4,17 @@
   keygen --out vendor-key.json        create a new RSA-2048 key pair. Keep the JSON file secret and offline.
                                       It prints the public modulus: put it into licensing.py (PUBLIC_N) and release a build;
                                       licences signed with the old key stop working on that build.
-  issue  --key vendor-key.json --licensee "ACME Pty Ltd" --email it@acme.example --edition pro|enterprise
-         --nodes 50 [--expires 2027-12-31] [--support 2027-12-31] [--id ACME-2026-001] [--out acme.lic]
-                                      sign a licence (--nodes 0 = unlimited; no --expires = perpetual)
+  issue  --key vendor-key.json --request OPREQ2-... --licensee "ACME Pty Ltd" --email it@acme.example
+         --edition pro|enterprise --nodes 50 [--term subscription|perpetual] [--expires 2027-12-31]
+         [--updates 2027-12-31] [--support 2027-12-31] [--id ACME-2026-001] [--out acme.lic]
+                                      sign a v2 licence bound to the installation in the request code
+                                      (--nodes 0 = unlimited; subscription needs --expires; perpetual gets --updates,
+                                      default one year). Without --request a v1 (unbound) licence is signed — only
+                                      for releases before 1.6.2.
+  release-check --code OPREL2-... --request OPREQ2-...
+                                      check that a release code came from the installation of that request
+  revoke --key vendor-key.json --ids ID1,ID2 [--out revocations.txt]
+                                      sign a revocation list (give the complete list every time)
   verify FILE                         check a licence against the public key built into this copy
 """
 import datetime
@@ -108,11 +116,53 @@ def main(argv):
                    "licensee": licensee, "email": _arg(argv, "--email", ""), "edition": edition,
                    "max_nodes": int(_arg(argv, "--nodes", "0")), "issued": datetime.date.today().isoformat(),
                    "expires": _arg(argv, "--expires", ""), "support_until": _arg(argv, "--support", "")}
-        text = lic.encode(payload, n, d)
+        req = _arg(argv, "--request")
+        if req:
+            r = lic.decode_code(req, "OPREQ2-")
+            term = _arg(argv, "--term", "subscription" if payload["expires"] else "perpetual")
+            if term not in ("subscription", "perpetual"):
+                sys.exit("--term 只能是 subscription 或 perpetual")
+            if term == "subscription" and not payload["expires"]:
+                sys.exit("订阅许可证需要 --expires")
+            upd = _arg(argv, "--updates", "")
+            if term == "perpetual":
+                payload["expires"] = ""
+                if not upd:
+                    t = datetime.date.today()
+                    upd = t.replace(year=t.year + 1).isoformat() if not (t.month == 2 and t.day == 29) else t.replace(year=t.year + 1, day=28).isoformat()
+            if upd:
+                datetime.datetime.strptime(upd, "%Y-%m-%d")
+            payload.update(v=2, install=r["install"], factors=r["factors"], term=term, updates_until=upd)
+            text = lic.encode_v2(payload, n, d)
+            print("激活请求：安装 %s，版本 %s，当前 %s 个监控对象；请登记 sh=%s 以便核对释放码" % (
+                r["install"], r.get("version"), r.get("nodes"), r.get("sh")), file=sys.stderr)
+        else:
+            print("提示：没有 --request，签出的是旧版（未绑定）许可证，1.6.2 及以后版本也能用但不绑定服务器。", file=sys.stderr)
+            text = lic.encode(payload, n, d)
         out = _arg(argv, "--out")
         if out:
             open(out, "w").write(text)
             print("已签发：%s（%s）" % (out, json.dumps(payload, ensure_ascii=False)))
+        else:
+            print(text, end="")
+        return 0
+    if cmd == "release-check":
+        r = lic.decode_code(_arg(argv, "--request", ""), "OPREQ2-")
+        try:
+            rel = lic.verify_release(_arg(argv, "--code", ""), r["sh"], r["install"])
+        except Exception as e:
+            print("不通过：%s" % e)
+            return 1
+        print("通过：安装 %s 已于 %s 释放许可证 %s" % (rel["install"], rel.get("at"), rel.get("id")))
+        return 0
+    if cmd == "revoke":
+        key = json.load(open(_arg(argv, "--key", "vendor-key.json")))
+        ids = [x.strip() for x in (_arg(argv, "--ids", "") or "").split(",") if x.strip()]
+        text = lic.encode_revocations(ids, int(key["n"]), int(key["d"]))
+        out = _arg(argv, "--out")
+        if out:
+            open(out, "w").write(text)
+            print("已签发吊销清单：%s（%d 个编号）" % (out, len(set(ids))))
         else:
             print(text, end="")
         return 0

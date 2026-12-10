@@ -721,6 +721,7 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 b = branding.public(conn)
+                b["licensee"] = licensing.licensee_line(conn)   # 1.6.2: shown on the sign-in page
                 b["sso"] = sso.public(sso.load(conn))         # v2.17: external sign-in buttons
             finally:
                 conn.close()
@@ -764,11 +765,11 @@ class Handler(BaseHTTPRequestHandler):
                     ai_on = ai.available_for(ai_cfg, u["role"])
                     me = conn.execute("SELECT auth_source, ai_name FROM users WHERE username=?", (u["username"],)).fetchone()
                     st = licensing.status(conn)
-                    lic = {"edition": st["edition"], "label": st["edition_label"]}
+                    lic = {"edition": st["edition"], "label": st["edition_label"], "licensee": licensing.licensee_line(conn)}
                     sto = storage.load_settings(conn)
                     trend_view = {"view": sto["view_default"], "fy_start": sto["fy_start"]}
-                    if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or 0 <= st.get("days_left", 99) <= 30):
-                        lic["warn"] = st["error"] or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
+                    if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or st.get("grace_days_left") or 0 <= st.get("days_left", 99) <= 30):
+                        lic["warn"] = st["error"] or st.get("warn") or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
                                                       if st["over"] else "许可证将在 %d 天后到期" % st["days_left"])
                 finally:
                     conn.close()
@@ -940,8 +941,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/license":
             conn = mdb.connect()
             try:
+                rev = mdb.get_meta(conn, "license_revocations")
+                try:
+                    rev = licensing.parse_revocations(rev) if rev else None
+                except mdb.ValidationError:
+                    rev = None
                 return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES, showroom=demo.status(),
-                                            version=mdb.VERSION, developer=licensing.DEVELOPER))
+                                            version=mdb.VERSION, developer=licensing.DEVELOPER, release_date=licensing.RELEASE_DATE,
+                                            request_code=licensing.request_code(conn), install_id=licensing.install_identity(conn)[0],
+                                            last_release_code=mdb.get_meta(conn, "license_release_code") or "",
+                                            revocations={"count": rev["count"], "issued": rev["issued"]} if rev else None,
+                                            grace_days=licensing.GRACE_DAYS))
             finally:
                 conn.close()
         if path == "/api/admin/templates":
@@ -1257,6 +1267,21 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("remove"):
                     licensing.remove(conn)
                     self.audit(u, "license_remove", "")
+                elif data.get("release"):                       # 1.6.2: give the licence up, return a release code
+                    self.verify_again(u, data)
+                    try:
+                        code, lid = licensing.release(conn)
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "license_release", lid, "已释放，生成释放码")
+                    return self.send(200, dict(licensing.status(conn), ok=True, release_code=code, free_nodes=licensing.FREE_NODES,
+                                               request_code=licensing.request_code(conn)))
+                elif data.get("revocations"):                   # 1.6.2: vendor-signed revocation list
+                    try:
+                        r = licensing.import_revocations(conn, data.get("revocations"))
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "license_revocations", "", "%d 个编号，签发于 %s" % (r["count"], r["issued"]))
                 else:
                     try:
                         p = licensing.install(conn, data.get("text"))
