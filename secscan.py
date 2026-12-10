@@ -14,6 +14,15 @@ Security scanning (v2.15). Everything here is READ-ONLY towards the monitored se
                  websites, SSH algorithms. Runs from the monitoring server.
   * state      — per finding: plan (to fix) / accept (risk accepted, reason required) / fixed (verified by rescan).
 
+Engines (1.6.2), chosen by the administrator; the built-in / earlier scheme stays the default:
+  * vuln       trivy (default) | grype (Anchore Grype) | both (merged by CVE + package) | auto (whatever is present)
+  * audit      lynis (default) | openscap (OpenSCAP + SCAP Security Guide installed on the server, oscap xccdf eval,
+               read-only) | both
+  * exposure   builtin (default: the common-port list, TLS, SSH algorithms) | nmap (Nmap top 1000 ports from the
+               monitoring server, when installed) | both
+An engine that is not installed falls back to the default one and says so in the result. The open-source tools are
+separate programs the administrator installs; OpsPulse only runs them (see THIRD_PARTY_NOTICES.md).
+
 Heavy work (lynis / vuln) runs once a day inside a night window, one server at a time, at low priority, and is
 skipped when the monitoring server is short of memory. Python 3.6+, standard library only.
 """
@@ -46,6 +55,22 @@ DAY = 24 * 3600
 DEFAULTS = {"lynis": False, "vuln": True, "exposure": True, "auto_db": False, "kev_auto": True,
             "window_start": 2, "window_end": 6, "local_public": "", "min_mem_mb": 1536,
             "scan_node": "", "node_dir": "/opt/opspulse-sectools"}
+ENGINES = {"vuln": ("trivy", "grype", "both", "auto"), "audit": ("lynis", "openscap", "both"), "exposure": ("builtin", "nmap", "both")}
+ENGINE_DEFAULT = {"vuln": "trivy", "audit": "lynis", "exposure": "builtin"}
+
+
+def clean_engines(raw, strict=False):
+    out = dict(ENGINE_DEFAULT)
+    for k, choices in ENGINES.items():
+        v = (raw or {}).get(k) if isinstance(raw, dict) else None
+        if v is None:
+            continue
+        if v not in choices:
+            if strict:
+                raise mdb.ValidationError("扫描引擎选择无效：%s" % k)
+            continue
+        out[k] = v
+    return out
 # cisa.gov answers 403 to some networks (seen from some cloud regions); the GitHub mirror is the same data
 KEV_URLS = ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
             "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"]
@@ -75,6 +100,7 @@ def load_settings(conn):
     out["schedule"] = secsched.schedule_from(raw)
     out["blackout"] = raw.get("blackout") if isinstance(raw.get("blackout"), list) else []
     out["skip_maint"] = bool(raw.get("skip_maint", True))
+    out["engines"] = clean_engines(raw.get("engines"))
     _sync_switches(out)
     return out
 
@@ -127,6 +153,7 @@ def clean_settings(data):
         else secsched.schedule_from(data)
     out["blackout"] = secsched.clean_blackout(data.get("blackout"))
     out["skip_maint"] = bool(data.get("skip_maint", True))
+    out["engines"] = clean_engines(data.get("engines"), strict=True)
     _sync_switches(out)
     return out
 
@@ -212,6 +239,8 @@ def shlex_quote(s):
 
 
 NODE_ERR = {"notrivy": "扫描节点上未放置 Trivy（%s/trivy）", "nodb": "扫描节点上没有 Trivy 漏洞库（%s/trivy-cache/db）",
+            "nogrype": "扫描节点上未放置 Grype（%s/grype）", "nogrypedb": "扫描节点上没有 Grype 漏洞库（%s/grype-db）",
+            "grype": "Grype 执行失败：%s", "engines": "所选的扫描引擎都没有运行成功：%s",
             "nopy": "扫描节点上没有 python3", "busy": "扫描节点上另一个漏洞扫描正在进行", "nonode": "扫描节点不存在或已停用",
             "update": "漏洞库更新失败：%s", "trivy": "Trivy 执行失败：%s", "runner": "扫描节点执行出错：%s", "ssh": "连接扫描节点失败：%s",
             "kev": "无法下载 KEV 清单"}
@@ -346,11 +375,34 @@ def refresh_kev(force=False):
     return False
 
 
+def nmap_bin():
+    import shutil
+    p = os.path.join(TOOLS_DIR, "nmap")
+    return p if os.access(p, os.X_OK) else shutil.which("nmap")
+
+
+def nmap_version():
+    b = nmap_bin()
+    if not b:
+        return None
+    try:
+        out = subprocess.run([b, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15).stdout.decode("utf-8", "replace")
+        m = re.search(r"Nmap version (\S+)", out)
+        return m.group(1) if m else "?"
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def tool_status(refresh=False):
     d = lynis_dir()
     st = node_status(refresh)
+    gdb = st.get("grype_db") or {}
     return {"dir": TOOLS_DIR, "lynis": {"present": bool(d), "version": lynis_version(d) if d else None},
             "node": st, "trivy": {"present": bool(st.get("trivy")), "version": st.get("version")}, "db": db_status(),
+            "grype": {"present": bool(st.get("grype")), "version": st.get("grype_version"), "db": bool(gdb.get("present")),
+                      "updated": _iso_ts(gdb.get("updated")), "size_mb": gdb.get("size_mb")},
+            "nmap": {"present": bool(nmap_bin()), "version": nmap_version()},
+            "openscap": {"where": "target", "note": "openscap-scanner + scap-security-guide on each Linux server"},
             "kev": kev_status(), "mem_mb": mem_available_mb()}
 
 
@@ -499,7 +551,125 @@ def lynis_run(server):
     return rep
 
 
-# ------------------------------------------------------------------ vulnerabilities (SBOM + Trivy + KEV)
+# ------------------------------------------------------------------ 1.6.2: OpenSCAP (on the server, read-only evaluation)
+OSCAP_RUN = r'''
+command -v oscap >/dev/null 2>&1 || { echo "@@ERR@@nooscap"; exit 0; }
+. /etc/os-release 2>/dev/null
+M=${VERSION_ID%%.*}; F=$(echo "$VERSION_ID" | tr -d .)
+DS=""
+for d in /usr/share/xml/scap/ssg/content /usr/share/scap-security-guide /usr/share/xml/scap/ssg; do
+  for c in "$d/ssg-$ID$M-ds.xml" "$d/ssg-$ID$F-ds.xml" "$d/ssg-rhel$M-ds.xml" "$d/ssg-centos$M-ds.xml"; do
+    [ -f "$c" ] && { DS="$c"; break 2; }
+  done
+done
+[ -n "$DS" ] || { echo "@@ERR@@nossg"; exit 0; }
+P=__PROFILE__
+if [ -z "$P" ]; then
+  L=$(oscap info --profiles "$DS" 2>/dev/null | cut -d: -f1)
+  for want in _standard _cis_server_l1 _cis_level1_server _cis _anssi_bp28_minimal; do
+    P=$(echo "$L" | grep -m1 -- "$want\$" || true); [ -n "$P" ] && break
+  done
+  [ -n "$P" ] || P=$(echo "$L" | head -1)
+fi
+T=$(mktemp -d /tmp/monitor-oscap.XXXXXX) || { echo "@@ERR@@tmp"; exit 0; }
+nice -n 19 oscap xccdf eval --profile "$P" --results-arf "$T/arf.xml" "$DS" >/dev/null 2>"$T/err"
+echo "@@OSCAP@@$P|$DS"
+gzip -c "$T/arf.xml" 2>/dev/null | base64 | tr -d '\n'
+echo
+tail -c 300 "$T/err" | tr '\n' ' '
+rm -rf "$T"
+'''
+OSCAP_ERR = {"nooscap": "服务器上没有 oscap（安装 openscap-scanner 后再试：dnf / yum install openscap-scanner scap-security-guide，"
+                        "Debian / Ubuntu: apt install libopenscap8 ssg-debderived 或 openscap-scanner）",
+             "nossg": "服务器上没有与该系统匹配的 SCAP Security Guide 内容（安装 scap-security-guide）",
+             "tmp": "无法在 /tmp 创建临时目录"}
+OSCAP_SEV = {"high": "warn", "medium": "info", "low": "info", "unknown": "info"}
+
+
+def parse_oscap(arf_xml):
+    """ARF results -> {"profile", "score", "pass", "fail", "failed": [{id, title, severity}]}"""
+    import xml.etree.ElementTree as ET
+    titles, sev = {}, {}
+    res = []
+    score = None
+    profile = ""
+    for ev, el in ET.iterparse(io.BytesIO(arf_xml), events=("end",)):
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "Rule":
+            rid = el.get("id")
+            t = next((c.text for c in el if c.tag.rsplit("}", 1)[-1] == "title"), "")
+            titles[rid] = (t or "").strip()[:200]
+            sev[rid] = el.get("severity") or "unknown"
+            el.clear()
+        elif tag == "rule-result":
+            r = next((c.text for c in el if c.tag.rsplit("}", 1)[-1] == "result"), "")
+            res.append((el.get("idref"), (r or "").strip(), el.get("severity")))
+            el.clear()
+        elif tag == "score" and score is None:
+            try:
+                score = round(float(el.text), 1)
+            except (TypeError, ValueError):
+                pass
+        elif tag == "profile" and el.get("idref"):
+            profile = el.get("idref")
+    failed = []
+    n_pass = n_fail = 0
+    for rid, r, sv in res:
+        if r == "pass":
+            n_pass += 1
+        elif r in ("fail", "error"):
+            n_fail += 1
+            short = re.sub(r"^xccdf_[a-z0-9.]+?content_rule_", "", rid or "")
+            failed.append({"id": short[:120], "title": titles.get(rid) or short, "severity": (sv or sev.get(rid) or "unknown").lower()})
+    order = {"high": 0, "medium": 1, "low": 2, "unknown": 3}
+    failed.sort(key=lambda x: (order.get(x["severity"], 9), x["id"]))
+    return {"profile": profile, "score": score, "pass": n_pass, "fail": n_fail, "failed": failed[:300]}
+
+
+def oscap_run(server):
+    if server["conn_type"] not in ("ssh", "local"):
+        return _store_failure("oscap", server["id"], "OpenSCAP 仅支持 Linux 服务器")
+    with _heavy:
+        rc, out, err = _exec_script(server, OSCAP_RUN.replace("__PROFILE__", ""), b"", timeout=1800)
+    if "@@ERR@@" in (out or ""):
+        code = out.split("@@ERR@@", 1)[1].split()[0]
+        return _store_failure("oscap", server["id"], OSCAP_ERR.get(code, code))
+    if "@@OSCAP@@" not in (out or ""):
+        return _store_failure("oscap", server["id"], mdb.explain_ssh_error(err) if (err or "").strip() else "OpenSCAP 没有输出结果")
+    head, _, rest = out.split("@@OSCAP@@", 1)[1].partition("\n")
+    b64, _, tail = rest.partition("\n")
+    try:
+        arf = gzip.decompress(base64.b64decode(b64.strip()))
+        rep = parse_oscap(arf)
+    except Exception:
+        return _store_failure("oscap", server["id"], "无法解析 OpenSCAP 结果：%s" % tail.strip()[:200])
+    prof, _, ds = head.partition("|")
+    rep.update(profile=rep["profile"] or prof.strip(), content=os.path.basename(ds.strip()), ts=int(time.time()), ok=1, error="")
+    _save_meta("oscap:" + server["id"], rep)
+    after_scan(server["id"])
+    return rep
+
+
+def audit_run(server):
+    """Deep audit with the engine(s) the administrator chose (Lynis, OpenSCAP or both). Returns the Lynis-shaped result
+    for callers that expect it, with "oscap" attached."""
+    conn = mdb.connect()
+    try:
+        eng = load_settings(conn)["engines"]["audit"]
+    finally:
+        conn.close()
+    out = {}
+    if eng in ("lynis", "both"):
+        out = lynis_run(server)
+    if eng in ("openscap", "both"):
+        o = oscap_run(server)
+        if eng == "openscap":
+            out = {"ok": o.get("ok"), "error": o.get("error"), "index": o.get("score"), "warnings": [], "engine": "openscap"}
+        out["oscap"] = {"ok": o.get("ok"), "error": o.get("error"), "score": o.get("score"), "fail": o.get("fail")}
+    return out
+
+
+# ------------------------------------------------------------------ vulnerabilities (SBOM + Trivy / Grype + KEV)
 INVENTORY = r'''
 . /etc/os-release 2>/dev/null
 echo "@@OS@@"; echo "$ID|$VERSION_ID|$PRETTY_NAME"
@@ -631,14 +801,15 @@ def vuln_run(server, force=True):
     kev_mt = int(os.path.getmtime(kev_path())) if os.path.isfile(kev_path()) else 0
     db_now = db_status().get("updated")
     if (not force and prev and prev.get("ok") and not prev.get("error") and prev.get("inv_hash") == inv_hash
-            and prev.get("db") == db_now and prev.get("kev_mtime") == kev_mt):
+            and prev.get("db") == db_now and prev.get("kev_mtime") == kev_mt
+            and prev.get("engine_choice", "trivy") == cfg["engines"]["vuln"]):
         prev.update(ts=int(time.time()), reused=True)        # nothing changed: same packages, database and KEV list
         _save_meta("vuln:" + server["id"], prev)
         after_scan(server["id"])
         return prev
     with _heavy:
         res = node_call(cfg, {"mode": "scan", "sbom": build_sbom(server, inv), "kev": sorted(kev()), "min_mem": cfg["min_mem_mb"],
-                              "max": VULN_MAX})
+                              "max": VULN_MAX, "engine": cfg["engines"]["vuln"]})
     if not res.get("ok"):
         return _store_failure("vuln", server["id"], node_error(res, folder))
     km = kev()
@@ -650,7 +821,9 @@ def vuln_run(server, force=True):
            "eosl": eol, "ts": int(time.time()), "ok": 1, "error": "", "os": inv["os_name"], "packages": len(inv["pkgs"]),
            "db": _iso_ts(res.get("db")) or db_now, "node": (srv or {}).get("name") or cfg["scan_node"], "seconds": res.get("seconds"),
            "trivy": res.get("version"), "capped": res.get("scoped"), "inv_hash": inv_hash, "kev_mtime": kev_mt,
-           "reused": False}
+           "reused": False, "engines": res.get("engines") or ["trivy"], "engine_choice": cfg["engines"]["vuln"],
+           "grype": res.get("grype_version"), "grype_db": _iso_ts(res.get("grype_db")),
+           "only_trivy": res.get("only_trivy"), "only_grype": res.get("only_grype")}
     _save_meta("vuln:" + server["id"], out)
     after_scan(server["id"])
     return out
@@ -705,6 +878,22 @@ def _public_ip(host):
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
         return None, "内网地址（不在公网暴露面范围）"
     return str(ip), ""
+
+
+def nmap_ports(ip, timeout=420):
+    """Open TCP ports seen by Nmap (top 1000 ports, no ping, no DNS). None when Nmap is not installed or fails."""
+    b = nmap_bin()
+    if not b:
+        return None
+    try:
+        p = subprocess.run(["nice", "-n", "10", b, "-Pn", "-n", "-T4", "--open", "--top-ports", "1000", "-oX", "-", ip],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    return sorted({int(m.group(1)) for m in re.finditer(r'<port protocol="tcp" portid="(\d+)"><state state="open"',
+                                                        p.stdout.decode("utf-8", "replace"))})
 
 
 def port_scan(ip, ports, timeout=1.5):
@@ -884,7 +1073,7 @@ def site_findings(url):
     return f
 
 
-def host_findings(ip, ports, ssh_port=None, expected=()):
+def host_findings(ip, ports, ssh_port=None, expected=(), full=False):
     f = []
 
     def add(i, title, lv, detail, advice=""):
@@ -895,8 +1084,8 @@ def host_findings(ip, ports, ssh_port=None, expected=()):
             lv, name = PORT_RISK[p]
             add("port_%d" % p, "公网开放端口 %d" % p, lv, "%s 可从公网访问" % name,
                 "在安全组 / 防火墙中关闭，或只允许指定来源 IP；数据库和缓存应只监听内网。")
-    add("ports", "公网开放端口", "info", "、".join(str(p) for p in ports) or "无（在探测的常见端口中）",
-        "核对每个端口是否必要。注意：探测只覆盖常见端口。")
+    add("ports", "公网开放端口", "info", "、".join(str(p) for p in ports) or ("无（Nmap 前 1000 个常用端口）" if full else "无（在探测的常见端口中）"),
+        "核对每个端口是否必要。" + ("已用 Nmap 扫描前 1000 个常用端口。" if full else "注意：探测只覆盖常见端口。"))
     if ssh_port and ssh_port in ports:
         a = ssh_audit(ip, ssh_port)
         if a:
@@ -938,9 +1127,24 @@ def exposure_run():
         if not ip:
             hosts.append({"host": host, "ip": "", "skipped": why, "servers": t["servers"], "ports": [], "findings": []})
             continue
-        ports = port_scan(ip, sorted(set(SCAN_PORTS) | ({t["ssh_port"]} if t["ssh_port"] else set())))
-        hosts.append({"host": host, "ip": ip, "skipped": "", "servers": t["servers"], "ports": ports,
-                      "findings": host_findings(ip, ports, t["ssh_port"], t["expected"])})
+        eng = cfg["engines"]["exposure"]
+        used = []
+        ports = set()
+        if eng in ("builtin", "both") or (eng == "nmap" and not nmap_bin()):
+            ports |= set(port_scan(ip, sorted(set(SCAN_PORTS) | ({t["ssh_port"]} if t["ssh_port"] else set()))))
+            used.append("builtin")
+        if eng in ("nmap", "both"):
+            nm = nmap_ports(ip)
+            if nm is not None:
+                ports |= set(nm)
+                used.append("nmap")
+            elif "builtin" not in used:
+                ports |= set(port_scan(ip, sorted(set(SCAN_PORTS) | ({t["ssh_port"]} if t["ssh_port"] else set()))))
+                used.append("builtin")
+        ports = sorted(ports)
+        hosts.append({"host": host, "ip": ip, "skipped": "", "servers": t["servers"], "ports": ports, "engines": used,
+                      "fallback": eng != "builtin" and "nmap" not in used,
+                      "findings": host_findings(ip, ports, t["ssh_port"], t["expected"], full="nmap" in used)})
     sites_out = []
     for r in site_rows:
         sites_out.append({"id": r["id"], "name": r["name"], "url": r["url"], "findings": site_findings(r["url"])})
@@ -981,6 +1185,20 @@ def asset_issues(conn, asset, server=None, exposure=None, kev_map=None):
             for w in ly.get("warnings") or []:
                 issues.append({"key": "l:" + w["id"], "src": "lynis", "lv": "warn", "id": w["id"], "title": w["text"],
                                "detail": w.get("details") or w["id"], "advice": w.get("solution") or ""})
+        os_ = _meta_json(conn, "oscap:" + asset)
+        if os_ and os_.get("ok"):
+            mid = []
+            for f in os_.get("failed") or []:
+                if f["severity"] == "high":
+                    issues.append({"key": "o:" + f["id"], "src": "oscap", "lv": "warn", "id": f["id"], "title": f["title"],
+                                   "detail": "OpenSCAP · %s · 高" % (os_.get("profile") or "").split("_profile_")[-1],
+                                   "advice": "按 SCAP Security Guide 对该规则的说明加固；修改前备份配置，改完重新评估。"})
+                elif f["severity"] == "medium":
+                    mid.append(f)
+            if mid:
+                issues.append({"key": "o:medium", "src": "oscap", "lv": "info", "title": "OpenSCAP 中危不合规项",
+                               "detail": "%d 项，例如 %s" % (len(mid), "；".join(x["title"] for x in mid[:3]))[:300],
+                               "advice": "在服务器详情中查看完整清单，按业务影响分批加固。"})
         vu = _meta_json(conn, "vuln:" + asset)
         if vu and vu.get("ok"):
             for v in vu.get("vulns") or []:
@@ -1146,6 +1364,7 @@ def detail(conn, asset):
     if not asset.startswith("site:"):
         d["baseline"] = baseline.last(conn, asset)
         d["lynis"] = _meta_json(conn, "lynis:" + asset)
+        d["oscap"] = _meta_json(conn, "oscap:" + asset)
         d["vuln"] = _meta_json(conn, "vuln:" + asset)
         d["exposure"] = [h for h in exp.get("hosts") or [] if asset in h.get("servers", [])]
     else:
@@ -1248,7 +1467,7 @@ def run_due(now=None, force_window=False):
             if kind == "vuln":
                 vuln_run(s, force=False)
             else:
-                lynis_run(s)
+                audit_run(s)
             done.append("%s:%s" % (kind, s["id"]))
         except Exception as e:
             _store_failure(kind, s["id"], "%s: %s" % (type(e).__name__, e))
@@ -1286,9 +1505,11 @@ def scan(server_or_site, kind):
             after_scan(s["id"])
             out[k] = {"ok": r.get("ok"), "error": r.get("error"), "summary": r.get("summary")}
         elif k == "lynis" and s and s["conn_type"] in ("ssh", "local") and (cfg["lynis"] or kind == "lynis"):
-            r = lynis_run(s)
+            r = audit_run(s)
             out[k] = {"ok": r.get("ok"), "error": r.get("error"), "index": r.get("index"),
-                      "warnings": len(r.get("warnings") or [])}
+                      "warnings": len(r.get("warnings") or []), "engine": cfg["engines"]["audit"]}
+            if r.get("oscap"):
+                out[k]["oscap"] = r["oscap"]
         elif k == "vuln" and s and s["conn_type"] in ("ssh", "local"):
             r = vuln_run(s)
             out[k] = {"ok": r.get("ok"), "error": r.get("error"), "counts": r.get("counts"), "kev": r.get("kev")}
