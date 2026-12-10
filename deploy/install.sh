@@ -294,10 +294,10 @@ copy_code() {
   mkdir_p "$DIR"
   if [ "$DRY" = 1 ]; then info "[dry-run] 复制代码 $SRC → $DIR（不含 tests / .git / 数据）"; return 0; fi
   # the file list is expanded inside the source folder (not where the script was started from)
-  ( cd "$SRC" && set -- ./*.py && for d in static i18n tools integrations; do [ -d "$d" ] && set -- "$@" "$d"; done
+  ( cd "$SRC" && set -- ./*.py && for d in static i18n tools integrations clouds; do [ -d "$d" ] && set -- "$@" "$d"; done
     tar --exclude='__pycache__' --exclude='*.pyc' -cf - "$@" ) | ( cd "$DIR" && tar -xf - )
   find "$DIR" -maxdepth 1 -name '*.py' -exec chmod 644 {} +
-  find "$DIR/static" "$DIR/i18n" "$DIR/tools" -type f -exec chmod 644 {} + 2>/dev/null || true
+  find "$DIR/static" "$DIR/i18n" "$DIR/tools" "$DIR/clouds" -type f -exec chmod 644 {} + 2>/dev/null || true
   mkdir -p "$DIR/logs"
   ok "代码已复制到 $DIR（版本 $(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/monitor_db.py")）"
 }
@@ -307,7 +307,7 @@ backup_code() {
   local bdir="$DIR/backups"
   mkdir_p "$bdir"
   if [ "$DRY" = 1 ]; then info "[dry-run] 备份当前代码到 $bdir/code-$ts.tar.gz"; return 0; fi
-  ( cd "$DIR" && set -- ./*.py && for d in static i18n tools integrations; do [ -d "$d" ] && set -- "$@" "$d"; done
+  ( cd "$DIR" && set -- ./*.py && for d in static i18n tools integrations clouds; do [ -d "$d" ] && set -- "$@" "$d"; done
     tar --exclude='__pycache__' -czf "$bdir/code-$ts.tar.gz" "$@" )
   chmod 600 "$bdir/code-$ts.tar.gz"
   # keep the 5 newest
@@ -333,12 +333,22 @@ write_env() {
       info "保留现有 $MON_ETC/monitor.env"
     fi
     PORT="$(sed -n 's/^MONITOR_PORT=//p' "$MON_ETC/monitor.env" 2>/dev/null | head -1)"; PORT="${PORT:-8899}"
+    if [ "$DRY" != 1 ] && ! grep -q '^MONITOR_ETC=' "$MON_ETC/monitor.env"; then     # 1.6.2: cloud credential files
+      printf 'MONITOR_ETC=%s\n' "$MON_ETC" >> "$MON_ETC/monitor.env"
+    fi
+    cloud_dir
     return 0
   fi
   [ -n "$pw" ] || pw="$( [ "$DRY" = 1 ] && echo '[generated]' || gen_password )"
-  printf 'MONITOR_USER=%s\nMONITOR_PASS=%s\nMONITOR_PORT=%s\nMONITOR_BIND=127.0.0.1\nMONITOR_KEY=%s/%s\nMONITOR_KNOWN_HOSTS=%s/%s\n' \
-    "$ADMIN" "$pw" "$PORT" "$SSH_DIR" "$KEY_NAME" "$SSH_DIR" "$KH_NAME" | write_file "$MON_ETC/monitor.env" 600
+  printf 'MONITOR_USER=%s\nMONITOR_PASS=%s\nMONITOR_PORT=%s\nMONITOR_BIND=127.0.0.1\nMONITOR_KEY=%s/%s\nMONITOR_KNOWN_HOSTS=%s/%s\nMONITOR_ETC=%s\n' \
+    "$ADMIN" "$pw" "$PORT" "$SSH_DIR" "$KEY_NAME" "$SSH_DIR" "$KH_NAME" "$MON_ETC" | write_file "$MON_ETC/monitor.env" 600
   write_admin_note "$pw"
+  cloud_dir
+}
+
+cloud_dir() {                  # 1.6.2: credential files for cloud accounts (file:/…/cloud/NAME.json, mode 600)
+  if [ "$DRY" = 1 ]; then info "[dry-run] mkdir -m 700 $MON_ETC/cloud"; return 0; fi
+  mkdir -p "$MON_ETC/cloud" && chmod 700 "$MON_ETC/cloud"
 }
 
 write_admin_note() {

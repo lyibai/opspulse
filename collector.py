@@ -623,6 +623,11 @@ def loop():
 
 if __name__ == "__main__":
     mdb.init_db()
+    try:
+        import cloudmon                                 # 1.6.2: cloud accounts, own thread, isolated per account
+        cloudmon.start_thread()
+    except Exception as e:
+        print("cloud monitor not started:", e, flush=True)
     import demo
     if demo.DEMO:                                       # 1.4.1: demo installation, simulated data only
         demo.loop()

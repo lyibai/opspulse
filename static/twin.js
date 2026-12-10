@@ -7,12 +7,16 @@
  *   编辑（管理员）：拖动机柜和设备、增删房间 / 机柜 / 设备、把监控对象放进 U 位、按分组自动生成、站点尺寸
  *   与“监控大屏”同在一个菜单下（页面顶部两个页签）
  *   GET /api/twins · /api/twins/<id> · /api/twins/<id>/data；POST /api/admin/twins[/<id>[/delete]] · /generate
+ *   1.6.2 展示布局：站点可选“数据中心机房 / 产线与能源 / 分支机房 / 多云资源拓扑”四种设计好的全屏布局（/twin-view/<id>，
+ *         嵌在本页里显示）；设备可关联监控对象，状态和指标实时显示；布局数据可在“布局数据”里直接编辑（JSON）
  * ===================================================================== */
 (function(){
 const M = window.Mon, esc = M.esc;
 const ST_LABEL = {ok:'正常', warn:'警告', crit:'严重', offline:'离线', maint:'维护中', pending:'等待数据', none:'未关联'};
 const ST_ORDER = ['crit','offline','warn','maint','pending','ok','none'];
 const RACK_KINDS = {server:2, switch:1, firewall:1, router:1, wlc:1, storage:2, bmc:1};
+const LAYOUT_LABEL = {custom:'自定义（编辑器）', datacenter:'数据中心机房', production:'产线与能源', branch_room:'分支机房', multicloud:'多云资源拓扑'};
+const isLayout = s => !!(s && s.cfg && s.cfg.layout && s.cfg.layout !== 'custom');
 const T = {el:null, list:null, site:null, mode:'3d', r3:null, data:null, view:{s:1, tx:0, ty:0}, sel:null, edit:false, draft:null, dirty:false, timer:0, req:0, drag:null};
 
 async function guard(fn, btn){
@@ -44,7 +48,7 @@ M.views.twin = {
     if(T.edit && T.dirty && params.get('site') !== (T.site && T.site.id)){ T.edit = false; T.dirty = false; }
     const sid = params.get('site');
     if(sid){ await openSite(sid); } else { T.site = null; await overview(); }
-    T.timer = setInterval(()=>{ if(document.hidden || !document.body.contains(T.el) || T.el.hidden) return; if(T.site) refresh(); }, 15000);
+    T.timer = setInterval(()=>{ if(document.hidden || !document.body.contains(T.el) || T.el.hidden) return; if(T.site && !isLayout(T.site)) refresh(); }, 15000);
   },
 };
 
@@ -55,7 +59,7 @@ async function overview(){
   T.list = r;
   const card = s => { const c = s.counts, tot = Object.values(c).reduce((a, b) => a + b, 0) || 1, w = worst(Object.keys(c).filter(k => c[k]));
     return `<a class="panel tw-card st-${w}" href="#/twin?site=${esc(s.id)}">
-      <div class="tw-card-h"><b>${esc(s.name)}</b><span class="tw-dot st-${w}"></span></div>
+      <div class="tw-card-h"><b>${esc(s.name)}</b>${s.layout && s.layout !== 'custom' ? `<span class="badge info" style="margin-left:6px">${esc(LAYOUT_LABEL[s.layout] || s.layout)}</span>` : ''}<span class="tw-dot st-${w}"></span></div>
       <div class="tw-card-m"><span><b class="num">${s.objects}</b> 个对象</span><span><b class="num">${s.racks}</b> 个机柜</span>
         ${c.crit + c.offline ? `<span class="tw-bad"><b class="num">${c.crit + c.offline}</b> 严重 / 离线</span>` : ''}${c.warn ? `<span class="tw-warn"><b class="num">${c.warn}</b> 警告</span>` : ''}</div>
       <div class="tw-bar">${['ok','warn','crit','offline','maint','pending'].map(k => c[k] ? `<i class="st-${k}" style="width:${(c[k] / tot * 100).toFixed(1)}%"></i>` : '').join('')}</div>
@@ -79,15 +83,91 @@ async function generate(btn){
 }
 function newSite(){
   const d = M.dialog({title:'新建站点', html:`<div class="field"><label for="tn_name">站点名称</label><input class="input" id="tn_name" maxlength="40" placeholder="例如：布里斯班机房"></div>
-    <div class="row2"><div class="field"><label for="tn_w">宽（格）</label><input class="input" id="tn_w" type="number" min="8" max="120" value="24"></div>
+    <div class="field"><label for="tn_layout">展示方式</label><select class="input" id="tn_layout">${Object.keys(LAYOUT_LABEL).map(k => `<option value="${k}">${esc(LAYOUT_LABEL[k])}</option>`).join('')}</select>
+      <span class="dim">四种设计好的全屏布局按模板创建，再在“布局数据”里改成自己的设备并关联监控对象；“自定义”用编辑器自由摆放</span></div>
+    <div class="row2" id="tn_size"><div class="field"><label for="tn_w">宽（格）</label><input class="input" id="tn_w" type="number" min="8" max="120" value="24"></div>
       <div class="field"><label for="tn_h">深（格）</label><input class="input" id="tn_h" type="number" min="6" max="90" value="16"></div></div>
-    <div class="dim" style="font-size:12px">一格约 0.6 米，一个机柜占一格。创建后在编辑模式里添加房间、机柜和设备。</div><div class="form-err" id="tn_err"></div>`,
+    <div class="dim" style="font-size:12px" id="tn_hint">一格约 0.6 米，一个机柜占一格。创建后在编辑模式里添加房间、机柜和设备。</div><div class="form-err" id="tn_err"></div>`,
     buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick: async (dd, b)=>{
       const q = s => dd.body.querySelector(s);
-      try{ b.disabled = true; const r = await M.api('/api/admin/twins', {name:q('#tn_name').value.trim(), cfg:{w:+q('#tn_w').value, h:+q('#tn_h').value, rooms:[], racks:[], items:[]}});
-        dd.close(true); location.hash = '#/twin?site=' + r.id + '&edit=1'; }
+      const layout = q('#tn_layout').value;
+      try{ b.disabled = true;
+        const body = layout === 'custom' ? {name:q('#tn_name').value.trim(), cfg:{w:+q('#tn_w').value, h:+q('#tn_h').value, rooms:[], racks:[], items:[]}}
+          : {name:q('#tn_name').value.trim(), cfg:{w:24, h:16, rooms:[], racks:[], items:[], layout}};
+        const r = await M.api('/api/admin/twins', body);
+        dd.close(true); location.hash = '#/twin?site=' + r.id + (layout === 'custom' ? '&edit=1' : ''); }
       catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } q('#tn_err').textContent = e.message; b.disabled = false; } }}]});
+  d.body.querySelector('#tn_layout').addEventListener('change', e=>{ const c = e.target.value === 'custom';
+    d.body.querySelector('#tn_size').hidden = !c; d.body.querySelector('#tn_hint').hidden = !c; });
   d.body.querySelector('#tn_name').focus();
+}
+
+/* ---------------------------------------------------------------- 1.6.2 展示布局站点 */
+function layoutFrame(){
+  const s = T.site, lay = s.cfg.layout;
+  T.el.innerHTML = tabsHtml('twin') + `<div class="tw-wrap tw-xwrap" id="twWrap">
+    <div class="tw-bar-top"><a class="btn sm ghost" href="#/twin" title="全部站点">← 站点</a>
+      <select class="input sm" id="twSite" aria-label="切换站点">${(s.tabs || []).map(t => `<option value="${esc(t.id)}" ${t.id === s.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <span class="badge info">${esc(LAYOUT_LABEL[lay] || lay)}</span><span class="tw-sp"></span>
+      <a class="btn sm" href="/twin-view/${esc(s.id)}" target="_blank" rel="noopener" title="在新窗口全屏展示，适合挂在电视墙上">大屏模式</a>
+      ${s.can_edit ? `<a class="btn sm" href="#/screens?share=twin-${esc(s.id)}" title="生成不用登录就能打开的链接，可设访问密码和有效期">分享</a>
+        <button class="btn sm" type="button" data-x="link" title="把布局里的设备和监控对象对应起来，状态和指标实时显示">关联监控对象</button>
+        <button class="btn sm" type="button" data-x="spec" title="站点名称、尺寸、设备、告警、视角等（JSON）">布局数据</button>
+        <a class="btn sm" href="#/ai?q=${encodeURIComponent('请帮我修改数字孪生站点「' + s.name + '」（ID：' + s.id + '，展示布局 ' + lay + '）。先用 get_twin 读取当前布局数据（cfg.spec），按下面的要求修改后用 save_twin 提交完整的 cfg（保留 layout）：\n')}" title="让 AI 助手按你的描述修改（提交前需要你确认）">AI 修改</a>
+        <button class="btn sm danger" type="button" data-x="del">删除站点</button>` : ''}
+      <button class="btn sm" type="button" data-x="full" title="全屏">全屏</button></div>
+    <iframe class="tw-xframe" id="twX" src="/twin-view/${esc(s.id)}?embed=1" title="${esc(s.name)}" allow="fullscreen"></iframe></div>`;
+  T.el.querySelector('#twSite').addEventListener('change', e=>{ location.hash = '#/twin?site=' + e.target.value; });
+  T.el.querySelector('.tw-bar-top').addEventListener('click', async e=>{
+    const b = e.target.closest('[data-x]'); if(!b) return;
+    if(b.dataset.x === 'full'){ const f = T.el.querySelector('#twX'); if(f.requestFullscreen) f.requestFullscreen().catch(()=>{}); }
+    else if(b.dataset.x === 'spec') specDialog();
+    else if(b.dataset.x === 'link') linkDialog();
+    else if(b.dataset.x === 'del'){
+      if(!await M.confirmDlg('删除站点', `删除站点“${s.name}”？分享链接中的这个站点也会失效。`, '删除', true)) return;
+      if(await guard(()=>M.api('/api/admin/twins/' + encodeURIComponent(s.id) + '/delete', {}), b)){ M.toast('已删除'); location.hash = '#/twin'; }
+    }
+  });
+}
+async function saveLayout(spec, name){
+  const c = T.site.cfg;
+  const r = await M.api('/api/admin/twins/' + encodeURIComponent(T.site.id), {name: name || T.site.name,
+    cfg:{w:c.w || 24, h:c.h || 16, rooms:[], racks:[], items:[], group:c.group || null, layout:c.layout, spec}});
+  T.site = null;
+  return r;
+}
+function specDialog(){
+  const spec = T.site.cfg.spec || {};
+  const d = M.dialog({title:'布局数据 · ' + T.site.name, wide:true, html:`<p class="dim" style="font-size:12px;margin-top:0">站点名称和副标题（name_zh / name_en / subtitle_*）、所在城市时区（location.tz）、尺寸（dims）、
+      指标（kpi）、左侧导航（nav）、设备（devices：key、kind、id、role_zh / role_en、model、status、metrics，机柜设备另有 rack、u、h；obj 为关联的监控对象 ID）、
+      告警（alarms）和视角（views）。保存后立即生效；每晚重置的演示环境会恢复演示数据。</p>
+    <textarea class="input mono" id="sp_json" rows="22" spellcheck="false" data-i18n-skip style="font-size:12px">${esc(JSON.stringify(spec, null, 1))}</textarea><div class="form-err" id="sp_err"></div>`,
+    buttons:[{label:'取消'}, {label:'恢复模板', onClick:(dd)=>{ dd.body.querySelector('#sp_json').value = ''; dd.body.querySelector('#sp_err').textContent = '保存后将按模板重新生成（站点名称保留）'; }},
+      {label:'保存', cls:'primary', onClick: async (dd, b)=>{
+        const raw = dd.body.querySelector('#sp_json').value.trim();
+        let val = {};
+        if(raw){ try{ val = JSON.parse(raw); }catch(x){ dd.body.querySelector('#sp_err').textContent = 'JSON 格式不对：' + x.message; return; } }
+        b.disabled = true;
+        try{ await saveLayout(val); dd.close(true); M.toast('已保存'); openSite(new URLSearchParams(location.hash.split('?')[1] || '').get('site')); }
+        catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } dd.body.querySelector('#sp_err').textContent = e.message; b.disabled = false; }
+      }}]});
+}
+function linkDialog(){
+  const spec = JSON.parse(JSON.stringify(T.site.cfg.spec || {}));
+  const devs = (spec.devices || []).filter(x => x && x.kind !== 'rack_row');
+  const cat = T.site.catalog || [];
+  const opts = cur => `<option value="">（不关联，显示模拟数据）</option>` + cat.map(o => `<option value="${esc(o.id)}" ${o.id === cur ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
+  const d = M.dialog({title:'关联监控对象 · ' + T.site.name, wide:true, html:`<p class="dim" style="font-size:12px;margin-top:0">关联后，这台设备的状态、CPU、内存和告警取自监控数据（约 15 秒刷新）；不关联的设备显示布局里的数值。</p>
+    <div class="tbl-wrap" style="max-height:52vh;overflow:auto"><table class="tbl"><thead><tr><th>设备</th><th>类型</th><th>用途</th><th>监控对象</th></tr></thead><tbody>
+    ${devs.map((x, i) => `<tr><td class="mono" data-i18n-skip>${esc(x.id || x.key)}</td><td>${esc(x.kind || '')}</td><td data-i18n-skip>${esc(x.role_zh || x.role_en || '')}</td>
+      <td><select class="input sm" data-i="${i}">${opts(x.obj || '')}</select></td></tr>`).join('') || '<tr><td colspan="4" class="empty">布局里没有设备</td></tr>'}
+    </tbody></table></div><div class="form-err" id="ln_err"></div>`,
+    buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick: async (dd, b)=>{
+      dd.body.querySelectorAll('select[data-i]').forEach(sel => { const x = devs[+sel.dataset.i]; if(sel.value) x.obj = sel.value; else delete x.obj; });
+      b.disabled = true;
+      try{ await saveLayout(spec); dd.close(true); M.toast('已保存'); openSite(new URLSearchParams(location.hash.split('?')[1] || '').get('site')); }
+      catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } dd.body.querySelector('#ln_err').textContent = e.message; b.disabled = false; }
+    }}]});
 }
 
 /* ---------------------------------------------------------------- 站点 */
@@ -100,13 +180,15 @@ function load3d(){                                        // three.js 只在打�
   return load3dP;
 }
 async function openSite(sid){
-  if(T.mode !== '2d') await load3d();
+  if(T.site && T.site.id === sid && isLayout(T.site) && T.el.querySelector('#twX')) return;
+  if(T.mode !== '2d' && !(T.list && (T.list.sites || []).some(x => x.id === sid && x.layout && x.layout !== 'custom'))) await load3d();
   if(!T.site || T.site.id !== sid || !T.el.querySelector('#twStage')){
     T.el.innerHTML = tabsHtml('twin') + '<div class="empty">加载中…</div>';
     const r = await guard(()=>M.api('/api/twins/' + encodeURIComponent(sid))); if(!r) return;
     T.site = Object.assign({}, r.site, {catalog: r.catalog || [], tabs: r.tabs, can_edit: r.can_edit, kinds: r.kinds, room_kinds: r.room_kinds, groups: r.groups || []});
     if(T.r3){ T.r3.dispose(); T.r3 = null; T.r3site = null; }
     T.data = null; T.sel = null; T.edit = false; T.dirty = false;
+    if(isLayout(T.site)){ layoutFrame(); return; }
     frame();
     fit();
     if(/[?&]edit=1/.test(location.hash) && T.site.can_edit) startEdit();

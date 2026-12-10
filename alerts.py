@@ -413,6 +413,19 @@ def run_notifications(now=None):
                 if a["lv"] == "info" or (a["key"] == "down" and fails < off_after):
                     continue
                 current[(sid, a["key"])] = a
+        # 1.6.2: cloud accounts and their resources, tracked as pseudo-servers "cloud:<id>"
+        cloud_failed = False
+        try:
+            import cloudmon
+            for sid, name, notify, lst in cloudmon.alert_targets(conn, now):
+                servers[sid] = {"id": sid, "name": name, "notify": notify}
+                if notify:
+                    for a in lst:
+                        if a["lv"] in ("warn", "crit"):
+                            current[(sid, a["key"])] = a
+        except Exception as e:                     # a cloud problem must never stop server alerts
+            cloud_failed = True
+            print("cloud alerts:", type(e).__name__, e, flush=True)
         events = []
         fired, resolved = [], []                   # 1.4.0: for alert → ticket
         quiet = silenced_targets(conn, now)        # v2.5: maintenance — record, but do not notify (yet)
@@ -450,6 +463,8 @@ def run_notifications(now=None):
             if key in current:
                 continue
             if key[0] in failing and key[1] != "offline" and key[0] in servers:
+                continue
+            if cloud_failed and str(key[0]).startswith("cloud:"):
                 continue
             conn.execute("DELETE FROM alert_state WHERE server_id=? AND key=?", key)
             conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
@@ -535,7 +550,7 @@ def send(ncfg, title, lines, stamp, only=None):
     """Send to enabled channels (or `only` channel for tests). Returns [{channel, ok, message}]."""
     results = []
     title = branding.tag_title(title)                      # v2.16.4: custom notification tag
-    body_lines = lines + ["", "时间：" + stamp] + (["查看：" + ncfg["site_url"]] if ncfg.get("site_url") else [])
+    body_lines = lines + ["", "时间：" + stamp] + (["查看：" + ncfg["site_url"]] if ncfg.get("site_url") else []) + _licensee()
     if (only in (None, "email")) and (ncfg["email"]["enabled"] or only == "email"):
         results.append(_try("email", lambda: send_email(ncfg["email"], title, "\n".join(body_lines))))
     if (only in (None, "webhook")) and (ncfg["webhook"]["enabled"] or only == "webhook"):
@@ -544,6 +559,20 @@ def send(ncfg, title, lines, stamp, only=None):
         mdb.audit("system", "", "notify_sent" if r["ok"] else "notify_failed", r["channel"],
                   {"title": title, "result": r["message"]})
     return results
+
+
+def _licensee():
+    """1.6.2: 'OpsPulse · 授权给 XX' footer on every notification and report."""
+    try:
+        import licensing
+        conn = mdb.connect()
+        try:
+            line = licensing.licensee_line(conn)
+        finally:
+            conn.close()
+        return ["OpsPulse · " + line] if line else []
+    except Exception:
+        return []
 
 
 def _try(channel, fn):

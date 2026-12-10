@@ -69,6 +69,10 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
    - **Trivy** (vulnerability scan): the vulnerability database is about 2 GB, so **do not run it on a server with less than 2 GB RAM**. Put it on a larger Linux server (scan node) at `/opt/opspulse-sectools/trivy`, run
      `/opt/opspulse-sectools/trivy image --download-db-only --cache-dir /opt/opspulse-sectools/trivy-cache`
      there, then select that server as "Vulnerability scan node" under "Tools & settings". Scanned servers only supply their package list; nothing is installed on them.
+   - **Optional open-source scanners (1.6.2)**: choose an engine per check under "Security → Tools & settings → Scan engines". The default stays the existing scheme (Trivy / Lynis / built-in exposure probe); a chosen tool that is not installed falls back to the default:
+     - **Grype** (Anchore, Apache-2.0): reads the same package list as Trivy; use it alone or "Trivy + Grype (merged)". Put it on the scan node at `/opt/opspulse-sectools/grype`, then click "Update database now" (database in `/opt/opspulse-sectools/grype-db`).
+     - **OpenSCAP**: install `openscap-scanner` and `scap-security-guide` on the Linux servers to assess (Debian / Ubuntu: `openscap-scanner` or `libopenscap8` + `ssg-debderived`) and choose OpenSCAP or "Lynis + OpenSCAP" as the deep-audit engine. It only runs `oscap xccdf eval`; nothing is remediated.
+     - **Nmap**: `dnf install nmap` / `apt install nmap` on the monitoring server and choose Nmap or "Built-in + Nmap" as the exposure engine to scan the top 1000 ports of public addresses.
 6. **Backup**: see section 8.
 
 ## 4. Upgrade, certificate, uninstall

@@ -32,7 +32,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -181,6 +181,8 @@ def init_db():
     if "kind" not in acols:                                    # v2.11: AI-proposed platform changes
         c.execute("ALTER TABLE ai_actions ADD COLUMN kind TEXT NOT NULL DEFAULT 'cmd'")
         c.execute("ALTER TABLE ai_actions ADD COLUMN args TEXT NOT NULL DEFAULT ''")
+    import aigrants                                            # 1.6.2: "confirm once" grants
+    aigrants.ensure_schema(c)
     c.execute("""CREATE TABLE IF NOT EXISTS uploads (
         id TEXT PRIMARY KEY, username TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL,
         received INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', dir TEXT NOT NULL,

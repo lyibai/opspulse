@@ -504,7 +504,7 @@ def recent_events(conn, since, limit, public, targets=None, strict=False):
         if len(out) >= limit:
             break
         out.append({"ts": e["ts"], "lv": "ticket", "kind": "ticket", "target": e["no"],
-                    "t": "%s · %s" % (e["title"][:40], e["text"][:80])})
+                    "t": "%s · %s" % (e["title"][:40], e["text"][:80]), "title": e["title"][:40], "text": e["text"][:80]})
     return out
 
 

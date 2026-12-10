@@ -37,7 +37,7 @@ const ROUTES = {
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'},
+  system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -329,7 +329,7 @@ function handleError(e){
    平台名称只在登录后由 /api/session 下发；“中性登录页”打开时，登录页不显示产品名称和功能介绍。
    留空的项用默认文字；自定义的文字原样显示，英文界面优先用“英文”栏。 */
 const BRAND = {b: {}, version: '', lic: '', page: ''};
-const BRAND_PUBLIC = ['login_title','login_title_en','login_sub','login_sub_en','login_note','login_note_en','logo','login_neutral'];
+const BRAND_PUBLIC = ['login_title','login_title_en','login_sub','login_sub_en','login_note','login_note_en','logo','login_neutral','licensee'];
 const NEUTRAL = {login_title: '安全登录', login_sub: '仅限授权用户访问'};
 function brandText(k){
   const b = BRAND.b || {}, en = window.I18N && window.I18N.lang === 'en';
@@ -346,6 +346,8 @@ function setBrandText(el, text, fallback, translate){
   if(text || !translate){ el.setAttribute('data-i18n-skip', ''); el.textContent = text || fallback || ''; }
   else { el.removeAttribute('data-i18n-skip'); if(el.textContent !== fallback) el.textContent = fallback || ''; }
 }
+/* "授权给 XX": the company name is not translated, only the prefix (1.6.2) */
+function licLine(t){ const name = String(t).replace(/^授权给\s*/, ''); return (window.LANG === 'en' || document.documentElement.lang === 'en' ? 'Licensed to ' : '授权给 ') + name; }
 function brandTagline(){
   const el = document.querySelector('.brand span'); if(!el) return;
   const t = brandText('tagline'), v = BRAND.version ? 'v' + BRAND.version : '';
@@ -366,6 +368,7 @@ function applyBranding(b){
   setBrandText($('loginTitleM'), brandText('login_title'), titleFallback, neutral);
   setBrandText($('loginSub'), brandText('login_sub'), brandDef('login_sub'), true);
   const note = $('loginNote'); if(note){ const t = brandText('login_note'); note.textContent = t; note.hidden = !t; }
+  const lic = $('loginLicensee'); if(lic){ const t = BRAND.b.licensee || ''; lic.textContent = t ? licLine(t) : ''; lic.hidden = !t; }   // 1.6.2
   if($('heroProduct')){ $('heroProduct').hidden = neutral; $('heroNeutral').hidden = !neutral;
     const f = $('heroFoot'), ft = neutral ? '未经授权的访问将被记录并追究责任' : '自托管部署 · 数据只保存在你自己的服务器上';
     if(f.dataset.src !== ft){ f.dataset.src = ft; f.textContent = ft; } }
@@ -407,7 +410,7 @@ function enterApp(user, version, term, aiOn, lic, brand){
   ME.theme = user.theme || '';
   const L = window.I18N;
   if(L && user.lang && user.lang !== L.lang){ L.set(user.lang, false); return; }   // 账号上保存的语言优先（换了浏览器）
-  if(version){ BRAND.version = version; BRAND.lic = lic ? lic.label : ''; brandTagline(); }
+  if(version){ BRAND.version = version; BRAND.lic = lic ? [lic.label, lic.licensee ? licLine(lic.licensee) : ''].filter(Boolean).join(' · ') : ''; brandTagline(); }
   if(lic && lic.warn) setTimeout(()=>toast(lic.warn, 'err'), 800);
   ME.username = user.username; applyTheme(themeEffective()); ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
   setAi(aiOn);

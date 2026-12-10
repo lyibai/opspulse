@@ -814,29 +814,62 @@ async function brandingSection(){
   });
 }
 
-/* 许可证（OpsPulse 1.0） */
+/* 许可证（OpsPulse 1.0；1.6.2 起绑定服务器：激活请求码、释放码、吊销清单，全部离线完成） */
 const dmy = s => String(s).split('-').reverse().join('/');
+function copyBtn(host, sel, text){
+  const b = host.querySelector(sel); if(!b) return;
+  b.addEventListener('click', async ()=>{
+    try{ await navigator.clipboard.writeText(text); M.toast('已复制'); }
+    catch(e){ const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); M.toast('已复制'); }catch(x){} ta.remove(); }
+  });
+}
 async function licenseSection(){
   let host = SY.el.querySelector('#licSec');
   if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; SY.el.querySelector('#sysLicense').appendChild(host); }
   const r = await guard(()=>M.api('/api/admin/license')); if(!r) return;
   const lim = r.max_nodes ? `${r.used} / ${r.max_nodes} 台` : `${r.used} 台（不限）`;
-  const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'],
+  const bind = !r.installed ? '-' : r.format === 2 ? (r.bound ? '已绑定本服务器' : r.grace_days_left ? `硬件已变化，宽限期还剩 ${r.grace_days_left} 天` : '与本服务器不匹配')
+    : r.format === 1 ? '旧版许可证，未绑定服务器' : '-';
+  const term = r.term === 'perpetual' ? '永久授权' : r.term === 'subscription' ? '订阅' : '-';
+  const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'], ['授权方式', term],
     ['到期', r.expires ? dmy(r.expires) : (r.licensee ? '永久' : '-')],
-    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['已启用的监控对象', lim],
-    ['软件版本', r.version ? 'OpsPulse ' + r.version : '-'], ['开发者', r.developer || 'Lyibai.com']];
+    ['免费更新截至', r.updates_until ? dmy(r.updates_until) : '-'],
+    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['服务器绑定', bind], ['已启用的监控对象', lim],
+    ['软件版本', r.version ? 'OpsPulse ' + r.version + (r.release_date ? '（' + dmy(r.release_date) + ' 发布）' : '') : '-'],
+    ['安装编号', r.install_id || '-'], ['开发者', r.developer || 'Lyibai.com']];
   const sr = r.showroom || {};                       // 1.5.0：只有装了演示插件的展示环境才显示
   if(sr.installed) rows.push(['演示模式', sr.on ? '开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭）' : '已安装演示插件，未开启']);
+  const rev = r.revocations;
   host.innerHTML = `<div class="section-head"><h2>许可证</h2></div>
     ${r.error ? `<div class="callout danger">${esc(r.error)}</div>` : ''}
+    ${r.warn ? `<div class="callout warn">${esc(r.warn)}</div>` : ''}
     ${r.over ? `<div class="callout danger">已启用的监控对象超过当前版本允许的数量，超出部分不会采集。请导入许可证或停用不需要的对象。</div>` : ''}
-    <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b>${esc(String(x[1]))}</b></div>`).join('')}</div>
+    <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b ${x[0] === '授权给' || x[0] === '安装编号' || x[0] === '许可证编号' ? 'data-i18n-skip' : ''}>${esc(String(x[1]))}</b></div>`).join('')}</div>
       <div class="dim sto-last">${r.edition === 'free' ? `免费版可监控 ${r.free_nodes} 台服务器 / 设备（网站不限），全部功能可用。` : ''}</div></div>
-    <div class="panel panel-pad"><div class="field"><label for="licText">导入许可证（粘贴 -----BEGIN OPSPULSE LICENSE----- 到 -----END OPSPULSE LICENSE----- 的全部内容）</label>
+    <div class="panel panel-pad">
+      <div class="field"><label for="licReq">第 1 步：把激活请求码发给供应商（只含本安装的编号、硬件指纹的哈希值、软件版本和监控数量，不含任何业务数据）</label>
+        <textarea class="input mono" id="licReq" rows="3" readonly spellcheck="false" data-i18n-skip>${esc(r.request_code || '')}</textarea></div>
+      <div class="dlg-actions" style="justify-content:flex-start;gap:8px;margin-bottom:14px"><button class="btn" type="button" id="licReqCopy">复制激活请求码</button></div>
+      <div class="field"><label for="licText">第 2 步：导入供应商发来的许可证（粘贴 -----BEGIN 到 -----END 的全部内容）</label>
       <textarea class="input mono" id="licText" rows="6" spellcheck="false"></textarea></div>
       <div class="err" id="licErr"></div>
       <div class="dlg-actions" style="justify-content:flex-start;gap:8px"><button class="btn primary" type="button" id="licApply">导入</button>
-      ${r.installed ? '<button class="btn danger" type="button" id="licRemove">移除许可证</button>' : ''}</div></div></div>`;
+      ${r.installed && r.format === 2 ? '<button class="btn" type="button" id="licRelease">迁移到新服务器（释放）</button>' : ''}
+      ${r.installed ? '<button class="btn danger" type="button" id="licRemove">移除许可证</button>' : ''}</div>
+      <p class="dim" style="margin-top:10px">许可证只在申请时的这台服务器上有效：更换一个硬件部件不受影响；整机迁移或更换多个部件时，许可证会继续使用 ${r.grace_days || 14} 天，期间请用新的激活请求码换发。迁移服务器时先点“释放”，把释放码和新服务器的激活请求码一起发给供应商。</p>
+      ${r.last_release_code ? `<div class="field" style="margin-top:10px"><label for="licRel">上次释放生成的释放码（发给供应商，证明本机已不再使用该许可证）</label>
+        <textarea class="input mono" id="licRel" rows="3" readonly spellcheck="false" data-i18n-skip>${esc(r.last_release_code)}</textarea>
+        <div class="dlg-actions" style="justify-content:flex-start;margin-top:6px"><button class="btn sm" type="button" id="licRelCopy">复制释放码</button></div></div>` : ''}
+      <details style="margin-top:12px"><summary>吊销清单${rev ? `（已导入：${rev.count} 个编号，${dmy(rev.issued)}）` : ''}</summary>
+        <div class="field" style="margin-top:8px"><label for="licRev">供应商发布的吊销清单（-----BEGIN OPSPULSE REVOCATIONS----- …）。新版本自带最新清单，一般不需要手动导入。</label>
+        <textarea class="input mono" id="licRev" rows="4" spellcheck="false"></textarea></div>
+        <div class="err" id="licRevErr"></div>
+        <div class="dlg-actions" style="justify-content:flex-start"><button class="btn" type="button" id="licRevApply">导入吊销清单</button></div>
+      </details>
+    </div></div>`;
+  copyBtn(host, '#licReqCopy', r.request_code || '');
+  copyBtn(host, '#licRelCopy', r.last_release_code || '');
   host.querySelector('#licApply').addEventListener('click', async e=>{
     const text = host.querySelector('#licText').value.trim();
     if(!text){ host.querySelector('#licErr').textContent = '请粘贴许可证内容'; return; }
@@ -844,6 +877,28 @@ async function licenseSection(){
     try{ await M.api('/api/admin/license', {text}); M.toast('许可证已导入'); licenseSection(); }
     catch(err){ if(err instanceof M.AuthError){ M.handleError(err); return; } host.querySelector('#licErr').textContent = err.message; }
     finally{ e.target.disabled = false; }
+  });
+  host.querySelector('#licRevApply').addEventListener('click', async e=>{
+    const text = host.querySelector('#licRev').value.trim();
+    if(!text){ host.querySelector('#licRevErr').textContent = '请粘贴吊销清单'; return; }
+    e.target.disabled = true;
+    try{ await M.api('/api/admin/license', {revocations: text}); M.toast('吊销清单已导入'); licenseSection(); }
+    catch(err){ if(err instanceof M.AuthError){ M.handleError(err); return; } host.querySelector('#licRevErr').textContent = err.message; }
+    finally{ e.target.disabled = false; }
+  });
+  const rel = host.querySelector('#licRelease');
+  if(rel) rel.addEventListener('click', ()=>{
+    const html = `<p>释放后，这台服务器按免费版运行（监控和数据都不受影响），许可证不能再导入本机。系统会生成一个释放码，请把它和新服务器的激活请求码一起发给供应商换发许可证。</p>
+      ${M.ME.mfa ? '<p class="dim">释放需要再次验证身份。</p>' + M.stepUpHtml() : `<div class="field"><label for="rl_pw">释放需要再次验证身份：控制台登录密码</label><input class="input" id="rl_pw" type="password" autocomplete="current-password"></div>`}
+      <div class="err" id="rl_err"></div>`;
+    const d = M.dialog({title: '迁移到新服务器（释放许可证）', html, buttons:[{label:'取消'}, {label:'释放', cls:'danger', onClick:dd=>go(dd)}]});
+    const go = async dd=>{
+      const body = {release: true}, pw = dd.body.querySelector('#rl_pw');
+      if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; } else M.stepUpBody(dd.body, body);
+      try{ await M.api('/api/admin/license', body); dd.close(true); M.toast('已释放，释放码见许可证页面'); licenseSection(); }
+      catch(err){ if(err instanceof M.AuthError){ M.handleError(err); return; } dd.body.querySelector('#rl_err').textContent = err.message; }
+    };
+    if(M.ME.mfa) M.wireStepUp(d.body, ()=>go(d));
   });
   const rm = host.querySelector('#licRemove');
   if(rm) rm.addEventListener('click', async ()=>{
@@ -1191,7 +1246,7 @@ function resetDialog(u){
 /* ============================== 操作日志 ============================== */
 const ACTIONS = {
   branding_update:'修改品牌与外观',
-  license_install:'导入许可证', license_remove:'移除许可证', config_import:'导入监控配置', agent_config_import:'AI 导入监控配置', agent_config_export:'AI 导出监控配置',
+  license_install:'导入许可证', license_remove:'移除许可证', license_release:'释放许可证', license_revocations:'导入吊销清单', config_import:'导入监控配置', agent_config_import:'AI 导入监控配置', agent_config_export:'AI 导出监控配置',
   agent_token_create:'新建 AI 访问令牌', agent_token_revoke:'吊销 AI 访问令牌', agent_fix_request:'AI 提交修复申请', agent_ops_request:'AI 提交运维申请',
   agent_fix_approve:'确认 AI 变更申请', agent_fix_reject:'拒绝 AI 变更申请', agent_fix_cancel:'AI 撤回变更申请', agent_fix_done:'AI 变更执行完成',
   agent_fix_confirm_fail:'对话中确认变更失败', agent_add_maintenance:'AI 安排维护窗口', agent_end_maintenance:'AI 结束维护窗口',

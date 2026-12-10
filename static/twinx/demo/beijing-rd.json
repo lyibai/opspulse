@@ -1,0 +1,617 @@
+{
+ "id": "beijing-rd",
+ "sort": 3,
+ "layout": "branch_room",
+ "name_zh": "北京研发中心 · 机房",
+ "name_en": "Beijing R&D Center · Server Room",
+ "subtitle_zh": "5F · 研发机房",
+ "subtitle_en": "5F · R&D Server Room",
+ "location": {
+  "city_zh": "北京",
+  "city_en": "Beijing",
+  "country": "China",
+  "tz": "Asia/Shanghai",
+  "floor": "5F",
+  "area_m2": 38.0
+ },
+ "dims": {
+  "w": 7.2,
+  "d": 5.2,
+  "h": 2.9,
+  "racks": 2,
+  "u_total": 84
+ },
+ "kpi": [
+  {
+   "key": "u",
+   "label_zh": "U 位占用",
+   "label_en": "U Usage",
+   "value": 29,
+   "unit": "/84",
+   "tone": "cy"
+  },
+  {
+   "key": "srv",
+   "label_zh": "服务器在线",
+   "label_en": "Servers Online",
+   "value": 9,
+   "unit": "/9",
+   "tone": "ok"
+  },
+  {
+   "key": "lat",
+   "label_zh": "到集团时延",
+   "label_en": "HQ Latency",
+   "value": 12,
+   "unit": "ms",
+   "tone": "ok"
+  },
+  {
+   "key": "temp",
+   "label_zh": "机房温度",
+   "label_en": "Room Temp",
+   "value": 23.8,
+   "unit": "℃",
+   "tone": "cy"
+  }
+ ],
+ "nav": [
+  {
+   "group_zh": "概览",
+   "group_en": "OVERVIEW",
+   "view": "overview",
+   "items": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "sub": "ROOM · 7.2×5.2×2.9",
+     "view": "overview"
+    }
+   ]
+  },
+  {
+   "group_zh": "机柜设备",
+   "group_en": "RACK R01",
+   "view": "rack",
+   "items": [
+    {
+     "key": "rack1",
+     "label_zh": "R01 · 42U 机柜",
+     "label_en": "R01 · 42U Rack",
+     "sub": "18U / 42U"
+    },
+    {
+     "key": "srv_a",
+     "label_zh": "BJ-SRV-01",
+     "label_en": "BJ-SRV-01",
+     "sub_zh": "编译构建",
+     "sub_en": "Build Farm"
+    },
+    {
+     "key": "srv_b",
+     "label_zh": "BJ-SRV-02",
+     "label_en": "BJ-SRV-02",
+     "sub_zh": "代码仓库",
+     "sub_en": "Git Server"
+    },
+    {
+     "key": "srv3",
+     "label_zh": "BJ-SRV-03",
+     "label_en": "BJ-SRV-03",
+     "sub_zh": "文件服务",
+     "sub_en": "File Service"
+    },
+    {
+     "key": "srv4",
+     "label_zh": "BJ-SRV-04",
+     "label_en": "BJ-SRV-04",
+     "sub_zh": "域控 / DNS",
+     "sub_en": "DC / DNS"
+    },
+    {
+     "key": "srv5",
+     "label_zh": "BJ-SRV-05",
+     "label_en": "BJ-SRV-05",
+     "sub_zh": "备份归档",
+     "sub_en": "Backup Archive"
+    },
+    {
+     "key": "srv6",
+     "label_zh": "BJ-SRV-06",
+     "label_en": "BJ-SRV-06",
+     "sub_zh": "监控 NVR",
+     "sub_en": "NVR Monitoring"
+    },
+    {
+     "key": "sw2",
+     "label_zh": "CORE-SW-02",
+     "label_en": "CORE-SW-02",
+     "sub_zh": "堆叠备 · 上联集团",
+     "sub_en": "Stack Backup · Uplink HQ"
+    },
+    {
+     "key": "sw1",
+     "label_zh": "CORE-SW-01",
+     "label_en": "CORE-SW-01",
+     "sub_zh": "堆叠主 · 上联",
+     "sub_en": "Stack Master · Uplink"
+    }
+   ]
+  },
+  {
+   "group_zh": "机柜设备",
+   "group_en": "RACK R02",
+   "view": "rack",
+   "items": [
+    {
+     "key": "rack2",
+     "label_zh": "R02 · 42U 机柜",
+     "label_en": "R02 · 42U Rack",
+     "sub": "11U / 42U"
+    },
+    {
+     "key": "srv7",
+     "label_zh": "BJ-SRV-07",
+     "label_en": "BJ-SRV-07",
+     "sub_zh": "应用服务",
+     "sub_en": "App Server"
+    },
+    {
+     "key": "srv8",
+     "label_zh": "BJ-SRV-08",
+     "label_en": "BJ-SRV-08",
+     "sub_zh": "数据库",
+     "sub_en": "Database"
+    },
+    {
+     "key": "nas1",
+     "label_zh": "BJ-NAS-01",
+     "label_en": "BJ-NAS-01",
+     "sub_zh": "存储 · NAS",
+     "sub_en": "Storage · NAS"
+    },
+    {
+     "key": "sw3",
+     "label_zh": "ACC-SW-03",
+     "label_en": "ACC-SW-03",
+     "sub_zh": "接入交换",
+     "sub_en": "Access Switch"
+    }
+   ]
+  },
+  {
+   "group_zh": "网络与上联",
+   "group_en": "NETWORK",
+   "view": "wan",
+   "items": [
+    {
+     "key": "wan",
+     "label_zh": "上联集团专线",
+     "label_en": "Uplink to HQ",
+     "sub_zh": "SD-WAN · 1 Gbps",
+     "sub_en": "SD-WAN · 1 Gbps"
+    },
+    {
+     "key": "odf",
+     "label_zh": "ODF-01",
+     "label_en": "ODF-01",
+     "sub_zh": "光端盒 · 上联出口",
+     "sub_en": "ODF · Uplink Egress"
+    }
+   ]
+  },
+  {
+   "group_zh": "环境设施",
+   "group_en": "FACILITY",
+   "view": "env",
+   "items": [
+    {
+     "key": "ups",
+     "label_zh": "UPS-01",
+     "label_en": "UPS-01",
+     "sub_zh": "机架式 UPS",
+     "sub_en": "Rack UPS"
+    },
+    {
+     "key": "ac",
+     "label_zh": "AC-01",
+     "label_en": "AC-01",
+     "sub_zh": "机房空调",
+     "sub_en": "Room AC"
+    }
+   ]
+  }
+ ],
+ "devices": [
+  {
+   "key": "rack1",
+   "kind": "rack",
+   "id": "R01",
+   "role_zh": "42U 标准机柜",
+   "role_en": "42U Standard Rack",
+   "model": "600×900×2000 · 42U",
+   "status": "ok",
+   "u_total": 42,
+   "metrics": {
+    "u_used": 18,
+    "power_kw": 2.4,
+    "temp": 23.6
+   }
+  },
+  {
+   "key": "rack2",
+   "kind": "rack",
+   "id": "R02",
+   "role_zh": "42U 标准机柜",
+   "role_en": "42U Standard Rack",
+   "model": "600×900×2000 · 42U",
+   "status": "warn",
+   "u_total": 42,
+   "metrics": {
+    "u_used": 11,
+    "power_kw": 1.6,
+    "temp": 24.2
+   }
+  },
+  {
+   "key": "srv_a",
+   "kind": "server",
+   "id": "BJ-SRV-01",
+   "role_zh": "编译构建",
+   "role_en": "Build Farm",
+   "model": "R650 · 32C/128G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 11,
+   "h": 2,
+   "metrics": {
+    "cpu": 64,
+    "mem": 72,
+    "up": "88 天 06 时",
+    "ip": "10.20.5.11"
+   }
+  },
+  {
+   "key": "srv_b",
+   "kind": "server",
+   "id": "BJ-SRV-02",
+   "role_zh": "代码仓库",
+   "role_en": "Git Server",
+   "model": "R450 · 16C/64G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 13,
+   "h": 2,
+   "metrics": {
+    "cpu": 38,
+    "mem": 54,
+    "up": "132 天 11 时",
+    "ip": "10.20.5.12"
+   }
+  },
+  {
+   "key": "srv3",
+   "kind": "server",
+   "id": "BJ-SRV-03",
+   "role_zh": "文件服务",
+   "role_en": "File Service",
+   "model": "R450 · 8C/32G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 15,
+   "h": 2,
+   "metrics": {
+    "cpu": 33,
+    "mem": 45,
+    "up": "118 天 09 时",
+    "ip": "10.20.5.13"
+   }
+  },
+  {
+   "key": "srv4",
+   "kind": "server",
+   "id": "BJ-SRV-04",
+   "role_zh": "域控 / DNS",
+   "role_en": "DC / DNS",
+   "model": "R350 · 4C/16G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 17,
+   "h": 2,
+   "metrics": {
+    "cpu": 36,
+    "mem": 42,
+    "up": "217 天 11 时",
+    "ip": "10.20.5.14"
+   }
+  },
+  {
+   "key": "srv5",
+   "kind": "server",
+   "id": "BJ-SRV-05",
+   "role_zh": "备份归档",
+   "role_en": "Backup Archive",
+   "model": "R450 · 8C/32G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 19,
+   "h": 2,
+   "metrics": {
+    "cpu": 52,
+    "mem": 44,
+    "up": "174 天 21 时",
+    "ip": "10.20.5.15"
+   }
+  },
+  {
+   "key": "srv6",
+   "kind": "server",
+   "id": "BJ-SRV-06",
+   "role_zh": "监控 NVR",
+   "role_en": "NVR Monitoring",
+   "model": "R350 · 4C/16G",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 21,
+   "h": 2,
+   "metrics": {
+    "cpu": 63,
+    "mem": 46,
+    "up": "127 天 17 时",
+    "ip": "10.20.5.16"
+   }
+  },
+  {
+   "key": "srv7",
+   "kind": "server",
+   "id": "BJ-SRV-07",
+   "role_zh": "应用服务",
+   "role_en": "App Server",
+   "model": "R450 · 16C/64G",
+   "status": "ok",
+   "rack": "rack2",
+   "u": 11,
+   "h": 2,
+   "metrics": {
+    "cpu": 54,
+    "mem": 39,
+    "up": "140 天 17 时",
+    "ip": "10.20.5.17"
+   }
+  },
+  {
+   "key": "srv8",
+   "kind": "server",
+   "id": "BJ-SRV-08",
+   "role_zh": "数据库",
+   "role_en": "Database",
+   "model": "R650 · 24C/128G",
+   "status": "ok",
+   "rack": "rack2",
+   "u": 13,
+   "h": 2,
+   "metrics": {
+    "cpu": 59,
+    "mem": 40,
+    "up": "74 天 14 时",
+    "ip": "10.20.5.18"
+   }
+  },
+  {
+   "key": "nas1",
+   "kind": "server",
+   "id": "BJ-NAS-01",
+   "role_zh": "存储 · NAS",
+   "role_en": "Storage · NAS",
+   "model": "PowerVault ME5 · 24×8T",
+   "status": "warn",
+   "rack": "rack2",
+   "u": 15,
+   "h": 2,
+   "metrics": {
+    "cpu": 58,
+    "mem": 66,
+    "up": "301 天 02 时",
+    "ip": "10.20.5.40"
+   }
+  },
+  {
+   "key": "sw1",
+   "kind": "switch",
+   "id": "CORE-SW-01",
+   "role_zh": "堆叠主 · 上联",
+   "role_en": "Stack Master · Uplink",
+   "model": "S5735 · 48GE",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 31,
+   "h": 1,
+   "metrics": {
+    "util": 22,
+    "ports": "14 / 48"
+   }
+  },
+  {
+   "key": "sw2",
+   "kind": "switch",
+   "id": "CORE-SW-02",
+   "role_zh": "堆叠备 · 上联集团",
+   "role_en": "Stack Backup · Uplink HQ",
+   "model": "S5735 · 24GE + 4SFP",
+   "status": "ok",
+   "rack": "rack1",
+   "u": 30,
+   "h": 1,
+   "metrics": {
+    "util": 22,
+    "ports": "11 / 24"
+   }
+  },
+  {
+   "key": "sw3",
+   "kind": "switch",
+   "id": "ACC-SW-03",
+   "role_zh": "接入交换",
+   "role_en": "Access Switch",
+   "model": "S5735 · 24GE + 4SFP",
+   "status": "ok",
+   "rack": "rack2",
+   "u": 31,
+   "h": 1,
+   "metrics": {
+    "util": 27,
+    "ports": "5 / 24"
+   }
+  },
+  {
+   "key": "ups",
+   "kind": "ups",
+   "id": "UPS-01",
+   "role_zh": "机架式 UPS",
+   "role_en": "Rack UPS",
+   "model": "6kVA · 在线式",
+   "status": "ok",
+   "metrics": {
+    "load": 38,
+    "run": 24,
+    "vin": 220
+   }
+  },
+  {
+   "key": "ac",
+   "kind": "ac",
+   "id": "AC-01",
+   "role_zh": "机房空调",
+   "role_en": "Room AC",
+   "model": "12kW · 风冷",
+   "status": "ok",
+   "metrics": {
+    "set_t": 22,
+    "ret_t": 23.8,
+    "load": 56
+   }
+  },
+  {
+   "key": "wan",
+   "kind": "wan",
+   "id": "WAN-HQ",
+   "role_zh": "集团总部 · WAN",
+   "role_en": "Group HQ · WAN",
+   "model": "SD-WAN · 1 Gbps",
+   "status": "ok",
+   "metrics": {
+    "up": 15.3,
+    "down": 34.2,
+    "lat": 12,
+    "loss": 0.0
+   },
+   "bw": "1 Gbps"
+  },
+  {
+   "key": "odf",
+   "kind": "odf",
+   "id": "ODF-01",
+   "role_zh": "光端盒 · 上联出口",
+   "role_en": "ODF · Uplink Egress",
+   "model": "12 芯单模 · SC/UPC",
+   "status": "ok",
+   "metrics": {
+    "rx": "-8.9 dBm",
+    "tx": "-2.2 dBm",
+    "used": "2 芯"
+   }
+  }
+ ],
+ "alarms": [
+  {
+   "level": "warn",
+   "src": "R02",
+   "zone_zh": "机柜进风",
+   "zone_en": "Rack Intake",
+   "msg_zh": "进风温度 24.2℃，高于设定值 1.4℃",
+   "msg_en": "Intake 24.2℃ — 1.4℃ above setpoint",
+   "ago_s": 74
+  },
+  {
+   "level": "info",
+   "src": "BJ-SRV-02",
+   "zone_zh": "备份任务",
+   "zone_en": "Backup Job",
+   "msg_zh": "夜间备份完成，用时 46 分钟",
+   "msg_en": "Nightly backup finished in 46 min",
+   "ago_s": 288
+  }
+ ],
+ "views": [
+  {
+   "key": "overview",
+   "label_zh": "机房全景",
+   "label_en": "Room Overview",
+   "cam": {
+    "pos": [
+     9,
+     6,
+     9
+    ],
+    "target": [
+     0,
+     1,
+     0
+    ]
+   }
+  },
+  {
+   "key": "rack",
+   "label_zh": "机柜特写",
+   "label_en": "Rack Close-up",
+   "cam": {
+    "pos": [
+     1.2,
+     1.6,
+     2.2
+    ],
+    "target": [
+     0,
+     1,
+     -1
+    ]
+   }
+  },
+  {
+   "key": "wan",
+   "label_zh": "上联链路",
+   "label_en": "Uplink",
+   "cam": {
+    "pos": [
+     6,
+     5,
+     4
+    ],
+    "target": [
+     3,
+     2.4,
+     -1.5
+    ]
+   }
+  },
+  {
+   "key": "env",
+   "label_zh": "环境视图",
+   "label_en": "Environment",
+   "cam": {
+    "pos": [
+     5,
+     2.4,
+     5
+    ],
+    "target": [
+     0,
+     1.6,
+     0
+    ]
+   }
+  }
+ ],
+ "schema_version": "1.1"
+}
