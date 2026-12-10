@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import monitor_db as mdb
 import aifiles
+import aigrants
 import terminal
 
 # ------------------------------------------------------------------ settings
@@ -585,17 +586,66 @@ CONFIG_TOOLS += [
         "name": "save_twin",
         "description": "Propose creating (no id) or replacing (existing id) a digital twin site. Grid cells (~0.6 m); give the "
                        "COMPLETE rooms, racks and items lists. Racks: items {obj, u (lowest unit, 1 = bottom), h}, no overlaps. "
-                       "Items: {obj, kind, x, y, label}. Every obj must be a monitored object id from get_twins.",
+                       "Items: {obj, kind, x, y, label}. Every obj must be a monitored object id from get_twins. "
+                       "Display layouts (1.6.2): layout = datacenter | production | branch_room | multicloud with spec (the "
+                       "site spec from get_twin: name_zh/en, subtitle_zh/en, location.tz, dims, kpi, nav, devices[{key, kind, "
+                       "id, role_zh, role_en, model, status, metrics, rack, u, h, obj}], alarms, views); omit spec to start from "
+                       "the layout's template. rooms / racks / items are not used by display layouts.",
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string", "description": "existing site id to replace; omit to create"},
             "name": _S, "w": {"type": "integer"}, "h": {"type": "integer"}, "group": {"type": "integer"},
             "rooms": {"type": "array", "items": {"type": "object"}}, "racks": {"type": "array", "items": {"type": "object"}},
-            "items": {"type": "array", "items": {"type": "object"}}, "reason": _S}, "required": ["name", "w", "h", "reason"]}}},
+            "items": {"type": "array", "items": {"type": "object"}},
+            "layout": {"type": "string", "enum": ["custom", "datacenter", "production", "branch_room", "multicloud"]},
+            "spec": {"type": "object"}, "reason": _S}, "required": ["name", "w", "h", "reason"]}}},
     {"type": "function", "function": {
         "name": "generate_twins",
         "description": "Propose laying out digital twin sites automatically from the groups (one site per group). replace=true "
                        "also redraws sites that already exist.",
         "parameters": {"type": "object", "properties": {"replace": {"type": "boolean"}, "reason": _S}, "required": ["reason"]}}},
+    # 1.6.2 cloud resources
+    {"type": "function", "function": {
+        "name": "get_clouds",
+        "description": "Cloud accounts (Alibaba Cloud, Tencent Cloud, Baidu AI Cloud, Volcengine, AWS, Azure, Oracle Cloud, "
+                       "generic) with health and last error, every cloud resource (id, name, type, region, status, spec, CPU / "
+                       "memory %, days to expiry, idle flag), this month's spend per currency, accounts near / over budget, "
+                       "templates. Credentials are never included. template_id / provider returns the full template JSON.",
+        "parameters": {"type": "object", "properties": {"template_id": {"type": "integer"},
+                                                        "provider": {"type": "string", "description": "builtin template of this provider"}}}}},
+    {"type": "function", "function": {
+        "name": "save_cloud_template",
+        "description": "Propose saving a cloud management template (schema 1.0): {provider, version, resources:[{type, name_zh, "
+                       "name_en, host, version, action | path, params, items, page, fields{id, name, zone, spec, cpus, mem_gb | "
+                       "mem_mb, ip_private, ip_public, created, expires, raw_status}, metrics{…, names{cpu, mem, net_in, net_out}}, "
+                       "thresholds, actions{start, stop, reboot}, console_url}], billing, test}. Start from the builtin template "
+                       "(get_clouds provider=…). Hosts must be the provider's own API domain. dry_run=true only validates and "
+                       "maps an optional sample response (nothing saved, no confirmation needed). Saved templates are marked "
+                       "AI-drafted and are used only after an administrator selects them for an account.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer", "description": "existing template id to replace; omit to create"}, "name": _S, "note": _S,
+            "provider": {"type": "string", "enum": ["aliyun", "tencent", "baidu", "volcengine", "aws", "azure", "oci", "generic"]},
+            "body": {"type": "object"}, "sample": {"type": "object", "description": "one API response to test the field paths (dry run)"},
+            "dry_run": {"type": "boolean"}, "reason": _S}, "required": ["name", "provider", "body", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "configure_cloud_account",
+        "description": "Propose adding (no id) or changing a cloud account. cred_ref is a REFERENCE only: env:VARNAME (variable "
+                       "in monitor.env), file:/etc/opspulse/cloud/NAME.json (mode 600) or role: (instance role / managed identity "
+                       "on Alibaba Cloud, AWS, Azure). NEVER ask for or pass access keys / secrets; tell the administrator where "
+                       "to put them. interval in seconds (60-86400), budget per month (0 = none), cpu_warn in %.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "name": _S,
+            "provider": {"type": "string", "enum": ["aliyun", "tencent", "baidu", "volcengine", "aws", "azure", "oci", "generic"]},
+            "cred_ref": _S, "regions": {"type": "string", "description": "comma separated, empty = provider default"},
+            "template_id": {"type": "integer"}, "interval": {"type": "integer"}, "budget": {"type": "number"},
+            "cpu_warn": {"type": "number"}, "endpoint": _S, "enabled": {"type": "boolean"}, "notify": {"type": "boolean"},
+            "note": _S, "reason": _S}, "required": ["name", "provider", "cred_ref", "reason"]}}},
+    {"type": "function", "function": {
+        "name": "cloud_action",
+        "description": "Propose starting, stopping or rebooting one cloud server (ids from get_clouds). ALWAYS needs the "
+                       "administrator's confirmation (never remembered); stop and reboot also need their password / code again.",
+        "parameters": {"type": "object", "properties": {
+            "account_id": {"type": "integer"}, "res_id": _S, "action": {"type": "string", "enum": ["start", "stop", "reboot"]},
+            "reason": _S}, "required": ["account_id", "res_id", "action", "reason"]}}},
     {"type": "function", "function": {
         "name": "create_ticket",
         "description": "Propose opening a ticket (工单) in the built-in ticket system, e.g. for a problem found while "
@@ -615,7 +665,7 @@ CONFIG_TOOLS += [
             "required": ["no", "reason"]}}},
 ]
 CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth", "get_screens",
-                                                                 "get_screen", "get_twins", "get_twin"}
+                                                                 "get_screen", "get_twins", "get_twin", "get_clouds"}
 CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监控对象", "delete_server": "删除监控对象",
                 "set_watch": "设置监控项", "add_maintenance": "安排维护窗口", "end_maintenance": "结束维护窗口",
                 "add_site": "添加网站检查", "delete_site": "删除网站检查", "set_thresholds": "修改告警阈值",
@@ -623,9 +673,10 @@ CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监�
                 "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
                 "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式",
                 "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单",
-                "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生"}
+                "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生",
+                "save_cloud_template": "保存云管理模板", "configure_cloud_account": "配置云账号", "cloud_action": "云服务器操作"}
 SECRET_KEYS = ("password", "community", "api_key", "secret", "token", "private_key")
-LONG_ARGS = {"widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
+LONG_ARGS = {"body": 66000, "sample": 40000, "widgets": 40000, "descr": 8000, "comment": 4000, "resolution": 4000, "items": 40000, "idp_metadata": 60000, "idp_cert": 20000, "ca_cert": 10000}
 
 
 def tools_for(cfg, role):
@@ -665,6 +716,11 @@ def config_risk(name, args):
         return "替换数字孪生站点 %s 的全部布局" % args.get("id") if args.get("id") else ""
     if name == "generate_twins" and args.get("replace"):
         return "按分组重画全部数字孪生站点，已有布局会被覆盖"
+    if name == "cloud_action":                                   # 1.6.2: never remembered (aigrants.NEVER + risk)
+        return {"start": "在云上启动这台服务器（按量计费会开始计费）", "stop": "在云上停止这台服务器，业务会中断",
+                "reboot": "在云上重启这台服务器，业务会短暂中断"}.get(args.get("action"), "云上操作")
+    if name == "configure_cloud_account" and not args.get("id"):
+        return ""
     if name == "update_ticket" and args.get("status") == "closed":
         return "关闭工单"
     if name == "save_template":
@@ -798,6 +854,25 @@ def tool_data(name, args, scope=None):
                     "oncall_now": tickets.oncall_now(conn)["now"]}
         finally:
             conn.close()
+    if name == "get_clouds":                                       # 1.6.2
+        import cloudmon
+        import clouds
+        if scope is not None and not scope.everything:
+            return {"error": "cloud resources are only available to accounts that can see everything"}
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if args.get("template_id"):
+                t = cloudmon.get_template(conn, int(args["template_id"]))
+                return {"template": t} if t else {"error": "unknown template id"}
+            if args.get("provider"):
+                return {"template": clouds.BUILTIN.get(str(args["provider"])) or {"error": "unknown provider"}}
+            out = cloudmon.ai_summary(conn)
+            out["templates"] = [{k: t.get(k) for k in ("id", "provider", "name", "origin", "types", "used_by")} for t in cloudmon.list_templates(conn)]
+            out["credential_dir"] = clouds.base.cloud_dir()
+            return out
+        finally:
+            conn.close()
     if name == "get_twins":                                        # 1.6.0
         import twin
         conn = mdb.connect()
@@ -807,7 +882,8 @@ def tool_data(name, args, scope=None):
             groups = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
         finally:
             conn.close()
-        return {"sites": [{"id": x["id"], "name": x["name"], "group": x["cfg"].get("group"), "w": x["cfg"].get("w"), "h": x["cfg"].get("h"),
+        return {"layouts": twin.LAYOUTS, "sites": [{"id": x["id"], "name": x["name"], "group": x["cfg"].get("group"), "w": x["cfg"].get("w"), "h": x["cfg"].get("h"),
+                           "layout": x["cfg"].get("layout") or "custom",
                            "racks": len(x["cfg"].get("racks") or []), "items": len(x["cfg"].get("items") or [])} for x in sites],
                 "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "rack_units": twin.RACK_KINDS, "rules": twin.SCHEMA_HELP,
                 "objects": [dict(o, group=groups.get(o["group_id"], "")) for o in cat]}
@@ -1140,7 +1216,13 @@ answered (ping, tcp_ports, http_url, dns_name, ntp; snmp_on when UDP 161 is expe
 auth_user when an account is needed); 3) after approval inspect it with snmp_walk / http_fetch / modbus_read; 4) propose
 a template with save_template using only values you have seen, then update_server template=<id>. Prefer SNMP / HTTP /
 Modbus items; use command items (e.g. ipmitool -I lanplus -H {host} -U "$MON_USER" -E sdr, snmpget -v3, upsc) only for
-protocols the others cannot reach, keep them read-only, and say the tool must be installed on the probe."""
+protocols the others cannot reach, keep them read-only, and say the tool must be installed on the probe.
+Cloud resources (1.6.2): get_clouds lists cloud accounts, resources, spend, expiry and idle servers. configure_cloud_account
+takes a credential REFERENCE only (env:NAME / file:<credential_dir>/NAME.json / role:): tell the administrator to create a
+READ-ONLY sub-account and where to put its keys, and never ask for, repeat or pass access keys. For resources the built-in
+templates do not cover, draft with save_cloud_template: start from get_clouds provider=…, use only API names and field
+paths you are sure of, run dry_run=true first, then save (it is stored as AI-drafted). cloud_action (start / stop / reboot)
+is always confirmed one by one and never remembered; propose stop / reboot only when the user asked for it."""
 WRITE_RULES = {
     "admin": "Commands that change the server are held for the administrator's approval: propose at most one at a "
              "time, state the reason, expected impact and rollback in 'reason'. If rejected, do not retry it.",
@@ -1254,8 +1336,8 @@ def view(conn, chat):
                 continue
             meta = m.get("_meta") or {}
             it.update(meta)
-            if m.get("_pending"):
-                a = acts.get(m["_pending"]) or {}
+            if m.get("_pending") or m.get("_action"):
+                a = acts.get(m.get("_pending") or m.get("_action")) or {}
                 it.update({"state": a.get("status", "pending"), "action": a.get("id"), "risk": a.get("risk", ""),
                            "output": a.get("output") or "", "rc": a.get("rc")})
                 if a.get("kind") == "config":
@@ -1263,8 +1345,15 @@ def view(conn, chat):
                         it["args"] = json.loads(a.get("args") or "{}")
                     except ValueError:
                         pass
+                    if a.get("command") == "cloud_action" and (it.get("args") or {}).get("action") in ("stop", "reboot"):
+                        it["fresh_verify"] = True                   # 1.6.2: password / code every time
                     it.update({"config": True, "label": CONFIG_LABEL.get(a.get("command"), a.get("command")),
-                               "reason": a.get("reason") or "", "dropped": m.get("_dropped") or []})
+                               "reason": a.get("reason") or "", "dropped": m.get("_dropped") or [],
+                               "can_remember": aigrants.can_remember(a.get("command"), a.get("risk"), m.get("_dropped"))})
+                    if a.get("grant_id"):                       # 1.6.2: applied under an earlier approval
+                        g = conn.execute("SELECT * FROM ai_grants WHERE id=?", (a["grant_id"],)).fetchone()
+                        it["auto"] = {"grant": a["grant_id"], "dedup_of": a.get("dedup_of") or 0,
+                                      "scope": aigrants.scope_text(dict(g)) if g else ""}
             elif "state" not in meta:
                 it["state"] = "done"
     return {"id": chat["id"], "title": chat["title"], "status": chat["status"], "error": chat.get("error") or "",
@@ -1330,7 +1419,7 @@ def _with_images(conn, profile, raw, msgs, lang):
     return out
 
 
-def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None):
+def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, skip_pending=False):
     """Append a user message (new chat when chat_id is empty) and run the agent in a background thread.
     v2.17.2: `files` = ids of uploaded attachments (documents become text, pictures image parts)."""
     message = str(message or "").strip()
@@ -1349,7 +1438,16 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None):
             chat = get_chat(conn, chat_id, username)
             if not chat:
                 raise mdb.ValidationError("会话不存在")
-            if chat["status"] in ("running", "waiting"):
+            if chat["status"] == "waiting" and skip_pending:     # 1.6.2: skipped, shown on the cards
+                n = _skip_pending(conn, chat, username)
+                if n:
+                    audit("ai_actions_skipped", chat_id, "%d 项待确认的操作因发送新消息而跳过（未执行）" % n)
+                chat["status"] = "idle"
+            if chat["status"] == "waiting":
+                n = conn.execute("SELECT COUNT(*) FROM ai_actions WHERE chat_id=? AND status='pending'",
+                                 (chat_id,)).fetchone()[0]
+                raise mdb.ValidationError("还有 %d 项待确认的操作，请先确认或拒绝；也可以选择跳过它们（不会执行）再发送" % n)
+            if chat["status"] == "running":
                 raise mdb.ValidationError("上一个问题还在处理中，请等待完成或先停止")
         else:
             chat_id = secrets.token_hex(8)
@@ -1537,6 +1635,15 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
                                      "configuration; describe the change as a recommendation instead"})
         msg["_meta"] = {"state": "denied", "output": "只读账号或设置中已关闭“允许 AI 修改平台配置”"}
         return msg
+    if name == "save_cloud_template" and args.get("dry_run"):    # 1.6.2: validation only, nothing is saved
+        import cloudmon
+        try:
+            res = cloudmon.preview_template(args.get("body"), args.get("sample"))
+        except Exception as e:                                   # noqa: BLE001
+            res = {"ok": False, "error": str(e)[:600]}
+        msg["content"] = _clip(dict(res, dry_run=True))
+        msg["_meta"] = {"state": "done" if res.get("ok") else "error"}
+        return msg
     secret = lambda k: any(x in k.lower() for x in SECRET_KEYS)                          # noqa: E731
     dropped = [k for k in list(args) if secret(k)]
     clean = {k: v for k, v in args.items() if not secret(k) and k != "reason"
@@ -1544,10 +1651,16 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
              and len(json.dumps(v)) < LONG_ARGS.get(k, 500)}
     reason = str(args.get("reason") or "")[:500]
     target = str(args.get("server_id") or args.get("id") or args.get("target") or args.get("site_id") or "")[:64]
+    risk = config_risk(name, clean)
+    fp = aigrants.fingerprint(name, clean)
+    if aigrants.can_remember(name, risk, dropped):           # 1.6.2: the same kind of work was approved before
+        g = aigrants.match(conn, username, name, fp, chat.get("_sid", ""))
+        if g:
+            return _auto_config(conn, chat, name, clean, reason, target, fp, g, msg, username, audit)
     cur = conn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, reason, risk, status, created_at, "
-                       "kind, args) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (chat["id"], username, target, name, reason, config_risk(name, clean), "pending", int(time.time()),
-                        "config", json.dumps(clean, ensure_ascii=False)))
+                       "kind, args, fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (chat["id"], username, target, name, reason, risk, "pending", int(time.time()),
+                        "config", json.dumps(clean, ensure_ascii=False), fp))
     conn.commit()
     audit("ai_config_request", target, "%s %s" % (CONFIG_LABEL.get(name, name), json.dumps(clean, ensure_ascii=False)[:300]))
     msg["content"] = ""
@@ -1555,6 +1668,50 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
     if dropped:
         msg["_dropped"] = dropped
     return msg
+
+
+def _auto_config(conn, chat, name, clean, reason, target, fp, g, msg, username, audit):
+    """1.6.2: apply a platform change covered by an earlier "remember" approval, without a new confirmation card.
+    Recorded like an approved action (dedup_of = the action the administrator approved) and audited."""
+    now = int(time.time())
+    cur = conn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, reason, risk, status, created_at, "
+                       "decided_by, decided_at, kind, args, fingerprint, dedup_of, grant_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (chat["id"], username, target, name, reason, "", "running", now, username, now, "config",
+                        json.dumps(clean, ensure_ascii=False), fp, int(g["source_action"] or 0), g["id"]))
+    aid = cur.lastrowid
+    conn.commit()
+    try:
+        ok, text = PROVIDERS["config"](username, name, dict(clean, reason=reason), {})
+    except Exception as e:                                   # noqa: BLE001
+        ok, text = False, "内部错误：%s" % type(e).__name__
+    conn.execute("UPDATE ai_actions SET status=?, rc=?, output=? WHERE id=?", ("done" if ok else "failed", 0 if ok else 1,
+                                                                                text, aid))
+    aigrants.used(conn, g["id"])
+    if not ok:
+        aigrants.block(conn, username, fp)                   # a failure ends the grant: next time asks again
+    conn.commit()
+    scope = aigrants.scope_text(g)
+    audit("ai_config_auto", target, "%s → %s（按此前授权 #%d 自动执行，范围：%s，首次确认的操作 #%d）" % (
+        CONFIG_LABEL.get(name, name), "成功" if ok else "失败：" + text[:200], g["id"], scope, int(g["source_action"] or 0)))
+    msg["content"] = _clip({"status": "applied_under_earlier_approval" if ok else "failed_under_earlier_approval",
+                            "ok": ok, "message": text,
+                            "note": "The administrator approved this kind of change earlier and asked not to be asked "
+                                    "again (%s); it was applied without a new confirmation." % aigrants.scope_text(g, "en")})
+    msg["_action"] = aid
+    msg["_meta"] = {"state": "done" if ok else "failed"}
+    return msg
+
+
+def _skip_pending(conn, chat, username):
+    """1.6.2: the user sent a new message while changes were still waiting: mark them "skipped" (not run) instead of
+    rejecting them silently, and tell the model they were not executed."""
+    n = conn.execute("UPDATE ai_actions SET status='skipped', decided_by=?, decided_at=? WHERE chat_id=? AND status='pending'",
+                     (username, int(time.time()), chat["id"])).rowcount
+    for m in chat["messages"]:
+        if m.get("_pending") and m.get("content") == "":
+            m["content"] = json.dumps({"status": "skipped", "note": "Not executed: the user sent a new message without "
+                                       "deciding on this. Do not assume it was done; ask again if it is still needed."})
+    return n
 
 
 def _loop(chat_id, username, role, sid, lang, audit):
@@ -1566,6 +1723,7 @@ def _loop(chat_id, username, role, sid, lang, audit):
         chat = get_chat(conn, chat_id, username)
         if not chat:
             return
+        chat["_sid"] = sid                                     # 1.6.2: "remember for this session" grants
         for _ in range(cfg.get("max_steps", 8)):
             with _lock:
                 if (_running.get(chat_id) or {}).get("stop"):
@@ -1615,7 +1773,7 @@ def _loop(chat_id, username, role, sid, lang, audit):
         conn.close()
 
 
-def decide(action_id, username, sid, lang, approve, audit, secrets=None):
+def decide(action_id, username, sid, lang, approve, audit, secrets=None, remember=None):
     """Approve (run) or reject one pending command; resumes the chat once nothing is pending."""
     conn = mdb.connect()
     try:
@@ -1646,9 +1804,24 @@ def decide(action_id, username, sid, lang, approve, audit, secrets=None):
                 ok, text = PROVIDERS["config"](username, a["command"], args, secrets or {})
             conn.execute("UPDATE ai_actions SET status=?, rc=?, output=? WHERE id=?",
                          ("done" if ok else "failed", 0 if ok else 1, text, action_id))
+            try:
+                stored = json.loads(a["args"] or "{}")
+            except ValueError:
+                stored = {}
+            fp = a["fingerprint"] or aigrants.fingerprint(a["command"], stored)
+            grant = None
+            dropped = next((m.get("_dropped") for m in chat["messages"] if m.get("_pending") == action_id), None)
+            if not ok:
+                aigrants.block(conn, username, fp)
+            elif remember and remember.get("scope") in aigrants.SCOPES and not secrets and \
+                    aigrants.can_remember(a["command"], a["risk"], dropped):
+                grant = aigrants.create(conn, username, a["command"], fp, remember["scope"], remember.get("days"), sid,
+                                        action_id, CONFIG_LABEL.get(a["command"], a["command"]) +
+                                        (" · " + a["server_id"] if a["server_id"] else ""))
             conn.commit()
-            audit("ai_config_approved", a["server_id"], "%s → %s" % (CONFIG_LABEL.get(a["command"], a["command"]),
-                                                                    "成功" if ok else "失败：" + text[:200]))
+            audit("ai_config_approved", a["server_id"], "%s → %s%s" % (
+                CONFIG_LABEL.get(a["command"], a["command"]), "成功" if ok else "失败：" + text[:200],
+                "；记住此类操作（%s）" % aigrants.scope_text(grant) if grant else ""))
             result = {"status": "approved_and_applied" if ok else "approved_but_failed", "ok": ok, "message": text}
         elif approve:
             server = mdb.get_server(conn, a["server_id"])
@@ -1662,6 +1835,8 @@ def decide(action_id, username, sid, lang, approve, audit, secrets=None):
             audit("ai_command_approved", a["server_id"], "%s → rc=%s" % (a["command"][:300], rc))
             result = {"status": "approved_and_run", "exit_code": rc, "output": text}
         else:
+            if a["kind"] == "config" and a["fingerprint"]:
+                aigrants.block(conn, username, a["fingerprint"])
             audit("ai_config_rejected" if a["kind"] == "config" else "ai_command_rejected", a["server_id"],
                   CONFIG_LABEL.get(a["command"], a["command"])[:300])
             result = {"status": "rejected", "note": "The administrator rejected this. Do not retry it."}

@@ -1,0 +1,380 @@
+{
+ "id": "sydney-office",
+ "sort": 5,
+ "layout": "branch_room",
+ "name_zh": "悉尼办公室",
+ "name_en": "Sydney Office",
+ "subtitle_zh": "12F · 弱电间",
+ "subtitle_en": "12F · IDF Room",
+ "location": {
+  "city_zh": "悉尼",
+  "city_en": "Sydney",
+  "country": "Australia",
+  "tz": "Australia/Sydney",
+  "floor": "12F",
+  "area_m2": 12.0
+ },
+ "dims": {
+  "w": 3.6,
+  "d": 3.0,
+  "h": 2.7,
+  "racks": 1,
+  "u_total": 24
+ },
+ "kpi": [
+  {
+   "key": "u",
+   "label_zh": "U 位占用",
+   "label_en": "U Usage",
+   "value": 9,
+   "unit": "/24",
+   "tone": "cy"
+  },
+  {
+   "key": "srv",
+   "label_zh": "服务器在线",
+   "label_en": "Servers Online",
+   "value": 2,
+   "unit": "/2",
+   "tone": "ok"
+  },
+  {
+   "key": "lat",
+   "label_zh": "到集团时延",
+   "label_en": "HQ Latency",
+   "value": 14,
+   "unit": "ms",
+   "tone": "ok"
+  },
+  {
+   "key": "term",
+   "label_zh": "AP 在线终端",
+   "label_en": "AP Clients",
+   "value": 9,
+   "unit": "",
+   "tone": "cy"
+  }
+ ],
+ "nav": [
+  {
+   "group_zh": "概览",
+   "group_en": "OVERVIEW",
+   "view": "overview",
+   "items": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "sub": "ROOM · 3.6×3×2.7",
+     "view": "overview"
+    }
+   ]
+  },
+  {
+   "group_zh": "机柜设备",
+   "group_en": "RACK R01",
+   "view": "rack",
+   "items": [
+    {
+     "key": "rack",
+     "label_zh": "R01 · 24U 机柜",
+     "label_en": "R01 · 24U Rack",
+     "sub": "9U / 24U"
+    },
+    {
+     "key": "srv1",
+     "label_zh": "SY-SRV-01",
+     "label_en": "SY-SRV-01",
+     "sub_zh": "办公文件服务",
+     "sub_en": "Office File Server"
+    },
+    {
+     "key": "srv2",
+     "label_zh": "SY-SRV-02",
+     "label_en": "SY-SRV-02",
+     "sub_zh": "备份归档",
+     "sub_en": "Backup Archive"
+    },
+    {
+     "key": "sw1",
+     "label_zh": "SW-01",
+     "label_en": "SW-01",
+     "sub_zh": "接入交换机",
+     "sub_en": "Access Switch"
+    }
+   ]
+  },
+  {
+   "group_zh": "网络与上联",
+   "group_en": "NETWORK",
+   "view": "wan",
+   "items": [
+    {
+     "key": "wan",
+     "label_zh": "上联集团专线",
+     "label_en": "Uplink to HQ",
+     "sub_zh": "IPsec VPN · 100 Mbps",
+     "sub_en": "IPsec VPN · 100 Mbps"
+    },
+    {
+     "key": "odf",
+     "label_zh": "ODF-01",
+     "label_en": "ODF-01",
+     "sub_zh": "光端盒 · 上联出口",
+     "sub_en": "ODF · Uplink Egress"
+    }
+   ]
+  },
+  {
+   "group_zh": "环境设施",
+   "group_en": "FACILITY",
+   "view": "env",
+   "items": [
+    {
+     "key": "ups",
+     "label_zh": "UPS-01",
+     "label_en": "UPS-01",
+     "sub_zh": "塔式 UPS",
+     "sub_en": "Tower UPS"
+    },
+    {
+     "key": "ac",
+     "label_zh": "AC-01",
+     "label_en": "AC-01",
+     "sub_zh": "壁挂空调",
+     "sub_en": "Wall AC"
+    },
+    {
+     "key": "ap",
+     "label_zh": "AP-01",
+     "label_en": "AP-01",
+     "sub_zh": "无线接入点",
+     "sub_en": "Wireless AP"
+    }
+   ]
+  }
+ ],
+ "devices": [
+  {
+   "key": "rack",
+   "kind": "rack",
+   "id": "R01",
+   "role_zh": "24U 标准机柜",
+   "role_en": "24U Standard Rack",
+   "model": "600×900×1200 · 24U",
+   "status": "ok",
+   "u_total": 24,
+   "metrics": {
+    "u_used": 9,
+    "power_kw": 0.9,
+    "temp": 23.4
+   }
+  },
+  {
+   "key": "srv1",
+   "kind": "server",
+   "id": "SY-SRV-01",
+   "role_zh": "办公文件服务",
+   "role_en": "Office File Server",
+   "model": "T350 · 8C/32G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 5,
+   "h": 2,
+   "metrics": {
+    "cpu": 24,
+    "mem": 41,
+    "up": "204 天 05 时",
+    "ip": "10.48.1.11"
+   }
+  },
+  {
+   "key": "srv2",
+   "kind": "server",
+   "id": "SY-SRV-02",
+   "role_zh": "备份归档",
+   "role_en": "Backup Archive",
+   "model": "R350 · 4C/16G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 7,
+   "h": 2,
+   "metrics": {
+    "cpu": 46,
+    "mem": 37,
+    "up": "112 天 15 时",
+    "ip": "10.48.1.12"
+   }
+  },
+  {
+   "key": "sw1",
+   "kind": "switch",
+   "id": "SW-01",
+   "role_zh": "接入交换机",
+   "role_en": "Access Switch",
+   "model": "S5731 · 24GE",
+   "status": "ok",
+   "rack": "rack",
+   "u": 19,
+   "h": 1,
+   "metrics": {
+    "util": 18,
+    "ports": "6 / 24"
+   }
+  },
+  {
+   "key": "ups",
+   "kind": "ups",
+   "id": "UPS-01",
+   "role_zh": "塔式 UPS",
+   "role_en": "Tower UPS",
+   "model": "2kVA · 在线式",
+   "status": "ok",
+   "metrics": {
+    "load": 28,
+    "run": 31,
+    "vin": 230
+   }
+  },
+  {
+   "key": "ac",
+   "kind": "ac",
+   "id": "AC-01",
+   "role_zh": "壁挂空调",
+   "role_en": "Wall AC",
+   "model": "2.5kW · 单冷",
+   "status": "ok",
+   "metrics": {
+    "set_t": 23,
+    "ret_t": 23.4,
+    "load": 42
+   }
+  },
+  {
+   "key": "ap",
+   "kind": "ap",
+   "id": "AP-01",
+   "role_zh": "无线接入点",
+   "role_en": "Wireless AP",
+   "model": "Wi-Fi 6 · 吸顶",
+   "status": "ok",
+   "metrics": {
+    "clients": 9,
+    "ch": "5G · CH 36",
+    "rssi": -61
+   }
+  },
+  {
+   "key": "wan",
+   "kind": "wan",
+   "id": "WAN-HQ",
+   "role_zh": "集团总部 · WAN",
+   "role_en": "Group HQ · WAN",
+   "model": "IPsec VPN · 100 Mbps",
+   "status": "ok",
+   "metrics": {
+    "up": 15.9,
+    "down": 26.2,
+    "lat": 14,
+    "loss": 0.0
+   },
+   "bw": "100 Mbps"
+  },
+  {
+   "key": "odf",
+   "kind": "odf",
+   "id": "ODF-01",
+   "role_zh": "光端盒 · 上联出口",
+   "role_en": "ODF · Uplink Egress",
+   "model": "12 芯单模 · SC/UPC",
+   "status": "ok",
+   "metrics": {
+    "rx": "-8.9 dBm",
+    "tx": "-2.2 dBm",
+    "used": "2 芯"
+   }
+  }
+ ],
+ "alarms": [
+  {
+   "level": "info",
+   "src": "SW-01",
+   "zone_zh": "接入交换机",
+   "zone_en": "Access Switch",
+   "msg_zh": "端口 6/24 在用，上行 12 Mbps",
+   "msg_en": "6 of 24 ports active — 12 Mbps uplink",
+   "ago_s": 128
+  }
+ ],
+ "views": [
+  {
+   "key": "overview",
+   "label_zh": "机房全景",
+   "label_en": "Room Overview",
+   "cam": {
+    "pos": [
+     6,
+     4.4,
+     6
+    ],
+    "target": [
+     0,
+     1.0,
+     0
+    ]
+   }
+  },
+  {
+   "key": "rack",
+   "label_zh": "机柜特写",
+   "label_en": "Rack Close-up",
+   "cam": {
+    "pos": [
+     0.9,
+     1.4,
+     1.8
+    ],
+    "target": [
+     -0.7,
+     1.0,
+     -1.0
+    ]
+   }
+  },
+  {
+   "key": "wan",
+   "label_zh": "上联链路",
+   "label_en": "Uplink",
+   "cam": {
+    "pos": [
+     4.2,
+     3.4,
+     2.8
+    ],
+    "target": [
+     1.8,
+     2.0,
+     -1.2
+    ]
+   }
+  },
+  {
+   "key": "env",
+   "label_zh": "环境视图",
+   "label_en": "Environment",
+   "cam": {
+    "pos": [
+     3.4,
+     1.9,
+     3.6
+    ],
+    "target": [
+     0,
+     1.4,
+     0
+    ]
+   }
+  }
+ ],
+ "schema_version": "1.1"
+}

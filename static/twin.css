@@ -157,3 +157,8 @@ html[data-theme="light"], html[data-theme="glacier"]{--tw-floor-a:#f4f8fe; --tw-
 .tw-scr-card .kv{display:grid;grid-template-columns:auto 1fr;gap:calc(3*var(--u)) calc(12*var(--u))}
 .tw-scr-card .kv span{opacity:.7} .tw-scr-card .kv b{text-align:right;font-variant-numeric:tabular-nums}
 .tw-scr-card .x{position:absolute;right:calc(8*var(--u));top:calc(4*var(--u));cursor:pointer;opacity:.7;font-size:calc(16*var(--u))}
+
+/* 1.6.2 展示布局站点：嵌入的全屏布局 */
+.tw-xwrap .tw-bar-top .badge{margin-left:4px}
+.tw-xframe{flex:1;width:100%;min-height:0;border:0;border-radius:var(--radius, 8px);background:#050a11;box-shadow:0 0 0 1px var(--line, #1e3140)}
+.tw-xframe:fullscreen{border-radius:0}

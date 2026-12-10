@@ -19,6 +19,10 @@ const Q = new URLSearchParams(location.search);
 const app = $('#app');
 
 let MODE = 'user', TOKEN = '', SID = '';
+/* 1.6.2：固定文字在源头分语言（tt），用户数据（对象名、工单标题、人名）放进 data-i18n-skip，其余由 i18n.js 翻译 */
+const EN = !!(window.I18N && window.I18N.lang === 'en');
+const tt = (zh, en) => EN ? en : zh;
+const sk = v => `<span data-i18n-skip>${esc(v)}</span>`;
 (function(){
   const p = location.pathname; let m;
   if((m = p.match(/^\/s\/([A-Za-z0-9_-]{20,64})\/?$/))){ MODE = 'share'; TOKEN = m[1]; }
@@ -48,13 +52,15 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 function fmtN(v, d){ if(!num(v)) return '--'; v = +v; return d == null ? (Math.abs(v) >= 100 ? Math.round(v).toLocaleString() : String(+v.toFixed(1))) : v.toFixed(d); }
 function fmtBps(Bps){ if(!num(Bps)) return ['--', '']; let b = Bps * 8; const u = ['bps','Kbps','Mbps','Gbps','Tbps']; let i = 0;
   while(b >= 1000 && i < 4){ b /= 1000; i++; } return [b >= 100 ? String(Math.round(b)) : String(+b.toFixed(b < 10 ? 2 : 1)), u[i]]; }
-function fmtMin(m){ if(!num(m)) return ['--', '']; m = +m; if(m >= 1440) return [String(+(m/1440).toFixed(1)), '天']; if(m >= 120) return [String(+(m/60).toFixed(1)), '小时']; return [String(+m.toFixed(1)), '分钟']; }
+function fmtMin(m){ if(!num(m)) return ['--', '']; m = +m; const en = !!(window.I18N && window.I18N.lang === 'en');
+  if(m >= 1440) return [String(+(m/1440).toFixed(1)), en ? 'd' : '天']; if(m >= 120) return [String(+(m/60).toFixed(1)), en ? 'h' : '小时']; return [String(+m.toFixed(1)), en ? 'min' : '分钟']; }
 function hm(ts){ const d = new Date(ts * 1000); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
 function dm(ts){ const d = new Date(ts * 1000); return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1); }
 const spanLabel = h => h > 24 ? ({168:'7 天', 720:'30 天', 2160:'90 天', 8760:'1 年'}[h] || Math.round(h / 24) + ' 天') : h + ' 小时';
 function hms(ts){ const d = new Date(ts * 1000); return hm(ts) + ':' + pad2(d.getSeconds()); }
-function ago(ts){ if(!ts) return ''; const s = Date.now()/1000 - ts; if(s < 60) return '刚刚'; if(s < 3600) return Math.floor(s/60) + ' 分钟前';
-  if(s < 86400) return Math.floor(s/3600) + ' 小时前'; return Math.floor(s/86400) + ' 天前'; }
+function ago(ts){ if(!ts) return ''; const s = Date.now()/1000 - ts, en = !!(window.I18N && window.I18N.lang === 'en');
+  if(s < 60) return en ? 'just now' : '刚刚'; if(s < 3600) return Math.floor(s/60) + (en ? ' min ago' : ' 分钟前');
+  if(s < 86400) return Math.floor(s/3600) + (en ? ' h ago' : ' 小时前'); return Math.floor(s/86400) + (en ? ' d ago' : ' 天前'); }
 function lvOf(v, warn, crit){ return !num(v) ? '' : v >= crit ? 'crit' : v >= warn ? 'warn' : ''; }
 function goodLv(v, warn, crit){ return !num(v) ? '' : v < crit ? 'crit' : v < warn ? 'warn' : 'ok'; }
 const COL = {'' : 'var(--brand)', ok:'var(--ok)', warn:'var(--warn)', crit:'var(--danger)'};
@@ -158,14 +164,14 @@ function kpi(k, D){
   else if(k === 'availability'){ v = num(D.availability) ? (+D.availability).toFixed(2) : '--'; u = '%'; s = '近 24 小时'; lv = goodLv(D.availability, 99.9, 99) === 'ok' ? '' : goodLv(D.availability, 99.9, 99); }
   else if(k === 'resp_ms'){ const ms = (D.sites || []).filter(x => x.ok && num(x.ms)).map(x => x.ms); v = ms.length ? Math.round(avg(ms)) : '--'; u = 'ms'; s = (D.sites || []).length + ' 个网站';
     lv = lvOf(avg(ms), 800, 2000); sp = (D.sites || []).length ? null : null; }
-  else if(k === 'alerts'){ v = al.length; u = '条'; s = '严重 ' + crit + ' · 警告 ' + (al.length - crit); lv = crit ? 'crit' : al.length ? 'warn' : 'ok'; ic = crit ? 'crit' : al.length ? 'warn' : 'ok'; }
-  else if(k === 'crit'){ v = crit; u = '条'; s = crit ? '需立即处置' : '无严重告警'; lv = crit ? 'crit' : 'ok'; ic = lv; }
-  else if(k === 'alerts_today'){ v = D.alerts_today == null ? '--' : D.alerts_today; u = '次'; s = '今日触发'; }
-  else if(k === 'tickets_open'){ v = t.open == null ? '--' : t.open; u = '张'; s = '超时 ' + (t.overdue || 0) + ' · 未分配 ' + (t.unassigned || 0); lv = t.overdue ? 'warn' : ''; }
-  else if(k === 'tickets_today'){ v = t.today == null ? '--' : t.today; u = '张'; s = '今日已解决 ' + (t.resolved_today || 0); }
+  else if(k === 'alerts'){ v = al.length; u = tt('条', ''); s = tt('严重 ' + crit + ' · 警告 ' + (al.length - crit), crit + ' critical · ' + (al.length - crit) + ' warning'); lv = crit ? 'crit' : al.length ? 'warn' : 'ok'; ic = crit ? 'crit' : al.length ? 'warn' : 'ok'; }
+  else if(k === 'crit'){ v = crit; u = tt('条', ''); s = crit ? tt('需立即处置', 'Act now') : tt('无严重告警', 'No critical alerts'); lv = crit ? 'crit' : 'ok'; ic = lv; }
+  else if(k === 'alerts_today'){ v = D.alerts_today == null ? '--' : D.alerts_today; u = tt('次', ''); s = tt('今日触发', 'Fired today'); }
+  else if(k === 'tickets_open'){ v = t.open == null ? '--' : t.open; u = tt('张', ''); s = tt('超时 ' + (t.overdue || 0) + ' · 未分配 ' + (t.unassigned || 0), (t.overdue || 0) + ' overdue · ' + (t.unassigned || 0) + ' unassigned'); lv = t.overdue ? 'warn' : ''; }
+  else if(k === 'tickets_today'){ v = t.today == null ? '--' : t.today; u = tt('张', ''); s = tt('今日已解决 ', 'Resolved today ') + (t.resolved_today || 0); }
   else if(k === 'mttr'){ const f = fmtMin(t.mttr); v = f[0]; u = f[1]; s = '近 30 天已解决工单'; }
   else if(k === 'sla'){ v = num(t.sla_all) ? t.sla_all : '--'; u = '%'; s = '近 30 天'; lv = goodLv(t.sla_all, 95, 85) === 'ok' ? '' : goodLv(t.sla_all, 95, 85); }
-  else if(k === 'oncall'){ const n = (D.oncall && D.oncall.now) || []; v = n.length; u = '人'; s = n.map(x => x.name).slice(0, 3).join('、') || '未排班'; }
+  else if(k === 'oncall'){ const n = (D.oncall && D.oncall.now) || []; v = n.length; u = tt('人', ''); s = n.map(x => x.name).slice(0, 3).join(tt('、', ', ')) || tt('未排班', 'Nobody on duty'); }
   else if(k === 'sites_up'){ const l = D.sites || []; const a = l.filter(x => x.ok).length; v = a; u = '/ ' + l.length; s = l.length - a ? '异常 ' + (l.length - a) : '全部可用'; lv = l.length - a ? 'warn' : ''; }
   else if(k === 'cpu' || k === 'mem' || k === 'disk'){ const a = avg(sv.map(x => x[k])); v = num(a) ? a.toFixed(1) : '--'; u = '%'; lv = lvOf(a, 70, 85);
     const mx = Math.max(...sv.map(x => x[k]).filter(num), 0); s = '最高 ' + fmtN(mx) + '%'; sp = series(D, k, 24).vals; }
@@ -200,7 +206,7 @@ const W = {
     const h = +w.props.hours || 24, C = {rx:'var(--brand)', tx:'var(--third)'}, N = {rx:'入流量', tx:'出流量'};
     const ls = (w.props.series || []).map((k, i) => Object.assign({color:C[k], name:N[k], area:true}, series(D, k, h)));
     const sv = servers(D), rx = fmtBps(sum(sv.map(s => s.rx))), tx = fmtBps(sum(sv.map(s => s.tx)));
-    const x = `入口 <b class="num c-brand">${rx[0]}</b> ${rx[1]} · 出口 <b class="num" style="color:var(--third)">${tx[0]}</b> ${tx[1]} <span class="live">LIVE</span>`;
+    const x = `${tt('入口', 'In')} <b class="num c-brand">${rx[0]}</b> ${rx[1]} · ${tt('出口', 'Out')} <b class="num" style="color:var(--third)">${tx[0]}</b> ${tx[1]} <span class="live">LIVE</span>`;
     if(!ls.length || !ls.some(l => l.vals.some(num))) return ['<div class="empty">暂无流量数据</div>', x];
     return [lineChart({w:box.w, h:box.h}, ls.map(l => Object.assign(l, {vals:l.vals.map(v => num(v) ? v * 8 : v)})), {left:52, fmt:t => fmtBps(t / 8).join(''), start:ls[0].start, step:ls[0].step}), x, true]; }},
   status_donut:{en:'Status', r(w, D, box){
@@ -215,7 +221,7 @@ const W = {
     const lv = w.props.level || 'all'; if(lv !== 'all') al = al.filter(a => a.lv === lv);
     const items = al.slice(0, w.props.limit || 12);
     const chips = `<div class="chips"><span class="${lv === 'all' ? 'on' : ''}">全部 ${(D.alerts || []).length}</span><span class="crit ${lv === 'crit' ? 'on' : ''}">严重 ${cr}</span><span class="warn ${lv === 'warn' ? 'on' : ''}">警告 ${(D.alerts || []).length - cr}</span></div>`;
-    const body = items.length ? items.map(a => `<div class="al ${a.lv}"><div class="top"><span class="tag ${a.lv}">${a.lv === 'crit' ? '严重' : '警告'}</span><span>${esc(a.target)}</span>
+    const body = items.length ? items.map(a => `<div class="al ${a.lv}"><div class="top"><span class="tag ${a.lv}">${a.lv === 'crit' ? '严重' : '警告'}</span>${sk(a.target)}
       <span class="tm num">${a.since ? hms(a.since) : ''}</span></div><div class="msg">${esc(a.t)}</div>${a.since ? `<div class="tg">持续 ${esc(ago(a.since).replace('前', ''))}</div>` : ''}</div>`).join('')
       : '<div class="empty" style="position:static;height:80%">当前没有告警，系统运行平稳</div>';
     return [`<div style="display:flex;flex-direction:column;height:100%">${chips}<div class="list scroll" style="flex:1">${body}</div></div>`,
@@ -232,12 +238,12 @@ const W = {
       if(i % 3 === 0) g += `<text x="${(L + (i + .5) * iw / n).toFixed(1)}" y="${box.h - 4 * k}" text-anchor="middle">${hm(t.start + i * 3600)}</text>`;
     }
     const tot = sum(t.crit) + sum(t.warn);
-    return [`<svg class="svg" viewBox="0 0 ${box.w} ${box.h}" width="${box.w}" height="${box.h}">${g}</svg>`, `<span class="lg"><span><i style="background:var(--danger)"></i>严重 ${sum(t.crit)}</span><span><i style="background:var(--warn)"></i>警告 ${sum(t.warn)}</span></span> · 共 ${tot} 次`]; }},
+    return [`<svg class="svg" viewBox="0 0 ${box.w} ${box.h}" width="${box.w}" height="${box.h}">${g}</svg>`, `<span class="lg"><span><i style="background:var(--danger)"></i>严重 ${sum(t.crit)}</span><span><i style="background:var(--warn)"></i>警告 ${sum(t.warn)}</span></span> · ${tt('共 ' + tot + ' 次', tot + ' in total')}`]; }},
   event_stream:{en:'Event Stream', r(w, D){
     const ev = (D.events || []).slice(0, w.props.limit || 20);
     if(!ev.length) return ['<div class="empty">暂无事件</div>'];
     const tag = e => e.kind === 'ticket' ? ['T', 'TICKET'] : e.lv === 'ok' ? ['O', 'OK   '] : e.lv === 'crit' ? ['E', 'ERROR'] : e.lv === 'warn' ? ['W', 'WARN '] : ['I', 'INFO '];
-    return [`<div class="log scroll" style="height:100%">${ev.map(e => { const [c, l] = tag(e); return `<div><span class="t">${hms(e.ts)}</span> <span class="${c}">[${l}]</span> ${esc(e.target)} · ${esc(e.t)}</div>`; }).join('')}</div>`,
+    return [`<div class="log scroll" style="height:100%">${ev.map(e => { const [c, l] = tag(e); return `<div><span class="t">${hms(e.ts)}</span> <span class="${c}">[${l}]</span> ${sk(e.target)} · ${e.title ? sk(e.title) + ' · ' : ''}<span>${esc(e.text || e.t)}</span></div>`; }).join('')}</div>`,
       '<span class="live">STREAMING</span>']; }},
   topn:{en:'Top Consumers', r(w, D){
     const m = w.props.metric || 'cpu', val = s => m === 'net' ? (s.rx || 0) + (s.tx || 0) : m === 'load' ? s.load : s[m];
@@ -253,7 +259,7 @@ const W = {
     const n = list.length, ar = box.w / Math.max(1, box.h - 20 * K()); let cols = Math.max(1, Math.round(Math.sqrt(n * ar))); const rows = Math.ceil(n / cols);
     const big = (box.w / cols) > 70 * K() && ((box.h - 20 * K()) / rows) > 34 * K();
     return [`<div style="display:flex;flex-direction:column;height:100%"><div class="tiles" style="flex:1;grid-template-columns:repeat(${cols},1fr);grid-template-rows:repeat(${rows},1fr)">${list.map(s => {
-      const v = s.status === 'offline' ? null : s[m]; return `<div class="tile" title="${esc(s.name)} ${num(v) ? fmtN(v) + '%' : s.status === 'offline' ? '离线' : '--'}" style="background:${s.status === 'offline' ? 'rgba(var(--danger-rgb),.35)' : heatColor(v)}">${big ? `<span>${esc(s.name)}</span><span class="num">${num(v) ? fmtN(v) + '%' : s.status === 'offline' ? '离线' : '--'}</span>` : ''}</div>`; }).join('')}</div>
+      const v = s.status === 'offline' ? null : s[m]; const off = tt('离线', 'Offline'); return `<div class="tile" data-i18n-skip title="${esc(s.name)} ${num(v) ? fmtN(v) + '%' : s.status === 'offline' ? off : '--'}" style="background:${s.status === 'offline' ? 'rgba(var(--danger-rgb),.35)' : heatColor(v)}">${big ? `<span>${esc(s.name)}</span><span class="num">${num(v) ? fmtN(v) + '%' : s.status === 'offline' ? off : '--'}</span>` : ''}</div>`; }).join('')}</div>
       <div class="lg" style="justify-content:space-between;margin-top:calc(6*var(--u))"><span>低负载</span><span><i style="background:rgba(var(--accent-rgb),.6)"></i><i style="background:rgba(var(--ok-rgb),.7)"></i><i style="background:rgba(var(--warn-rgb),.8)"></i><i style="background:rgba(var(--danger-rgb),.9)"></i></span><span>高负载</span></div></div>`,
       n + ' 个对象 · ' + ({cpu:'CPU', mem:'内存', disk:'磁盘'}[m])]; }},
   group_map:{en:'Node Map', r(w, D, box){
@@ -273,7 +279,7 @@ const W = {
     g += `<circle cx="${cx}" cy="${cy}" r="${16 * k}" style="fill:rgba(var(--brand-rgb),.18);stroke:var(--brand)"/><circle cx="${cx}" cy="${cy}" r="${6 * k}" style="fill:var(--brand);filter:drop-shadow(0 0 ${8 * k}px var(--brand))"/>`;
     const c = stCount(list);
     return [`<svg class="svg" viewBox="0 0 ${box.w} ${box.h}" width="${box.w}" height="${box.h}">${g}</svg><div class="lg" style="position:absolute;left:calc(14*var(--u));bottom:calc(8*var(--u))"><span><i style="background:var(--ok)"></i>正常 ${c.ok}</span><span><i style="background:var(--warn)"></i>告警 ${c.warn + c.crit}</span><span><i style="background:var(--danger)"></i>离线 ${c.offline}</span></div>`,
-      `${nodes.length} 个分组 · ${list.length} 个对象 <span class="live">LIVE</span>`]; }},
+      `${tt(nodes.length + ' 个分组 · ' + list.length + ' 个对象', nodes.length + ' groups · ' + list.length + ' objects')} <span class="live">LIVE</span>`]; }},
   site_list:{en:'Websites', r(w, D){
     const l = (D.sites || []).slice(0, w.props.limit || 10); if(!l.length) return ['<div class="empty">尚未添加网站检查</div>'];
     const now = Date.now() / 1000;
@@ -308,7 +314,7 @@ const W = {
     if(!l.length) return ['<div class="empty">没有待处理的工单</div>', '<span class="tag ok">0 待处理</span>'];
     return [`<div class="list scroll">${l.map(x => `<div class="tk ${x.overdue ? 'over' : ''}"><div class="top"><span class="tag ${x.priority}">${x.priority}</span><span class="num">${esc(x.no)}</span>
       <span class="r tag ${x.status === 'new' ? 'mute' : x.status === 'processing' ? 'warn' : x.status === 'resolved' || x.status === 'closed' ? 'ok' : ''}">${ST[x.status] || x.status}</span></div>
-      <div class="tt">${esc(x.title)}</div><div class="meta"><span>${x.assignee ? '处理：' + esc(x.assignee) : '未分配'}</span><span>${x.overdue ? '<b class="c-danger">已超时</b> · ' : ''}${ago(x.created_at)}</span></div></div>`).join('')}</div>`,
+      <div class="tt" data-i18n-skip>${esc(x.title)}</div><div class="meta"><span>${x.assignee ? tt('处理：', 'Assignee: ') + sk(x.assignee) : '未分配'}</span><span>${x.overdue ? '<b class="c-danger">已超时</b> · ' : ''}${ago(x.created_at)}</span></div></div>`).join('')}</div>`,
       `<span class="tag ${t.open ? 'warn' : 'ok'}">${t.open || 0} 待处理</span>`]; }},
   ticket_stats:{en:'Tickets & SLA', r(w, D, box){
     const t = D.tickets || {}, b = t.by_status || {}; const C = {new:'var(--danger)', processing:'var(--warn)', pending:'var(--third)', resolved:'var(--ok)', closed:'var(--muted)'};
@@ -319,22 +325,22 @@ const W = {
       <div class="lg" style="justify-content:center">${parts.filter(p => p.v).map(p => `<span><i style="background:${p.color}"></i>${N[p.k]} ${p.v}</span>`).join('')}</div></div>
       <div style="display:flex;flex-direction:column;gap:calc(10*var(--u))"><div class="boxes"><div class="box"><span>平均处置时长</span><b class="num c-brand">${m[0]}<small class="c-muted" style="font-size:.5em"> ${m[1]}</small></b></div>
       <div class="box"><span>SLA 达成率</span><b class="num ${goodLv(t.sla_all, 95, 85) === 'ok' ? 'c-ok' : goodLv(t.sla_all, 95, 85) ? 'c-' + (goodLv(t.sla_all, 95, 85) === 'crit' ? 'danger' : 'warn') : ''}">${num(t.sla_all) ? t.sla_all + '%' : '--'}</b></div></div>
-      <div class="stk" style="gap:calc(6*var(--u))">${['P1', 'P2', 'P3', 'P4'].map(p => `<div class="st"><div class="h"><span>${p} 解决时效</span><span class="num">${num(sla[p]) ? sla[p] + '%' : '--'}</span></div><div class="tr"><i class="${num(sla[p]) && sla[p] < 85 ? 'crit' : num(sla[p]) && sla[p] < 95 ? 'warn' : 'ok'}" style="width:${num(sla[p]) ? sla[p] : 0}%"></i></div></div>`).join('')}</div></div></div>`,
+      <div class="stk" style="gap:calc(6*var(--u))">${['P1', 'P2', 'P3', 'P4'].map(p => `<div class="st"><div class="h"><span>${p} ${tt('解决时效', 'resolution SLA')}</span><span class="num">${num(sla[p]) ? sla[p] + '%' : '--'}</span></div><div class="tr"><i class="${num(sla[p]) && sla[p] < 85 ? 'crit' : num(sla[p]) && sla[p] < 95 ? 'warn' : 'ok'}" style="width:${num(sla[p]) ? sla[p] : 0}%"></i></div></div>`).join('')}</div></div></div>`,
       '本月目标 ≥ 95%']; }},
   ticket_timeline:{en:'Incident Timeline', r(w, D){
     const top = (D.tickets || {}).top; if(!top) return ['<div class="empty">当前没有未关闭的工单</div>', '<span class="tag ok">无进行中事件</span>'];
     const K2 = {created:'created', status:'status', assign:'assign', comment:'comment', priority:'status', edit:'comment', sync:'comment'};
     const ev = (top.timeline || []).slice(-8);
-    return [`<div class="tl-head"><span class="tag ${top.priority}">${top.priority}</span><span class="num c-muted">${esc(top.no)}</span><b>${esc(top.title)}</b></div>
-      <div class="tl scroll" style="height:calc(100% - 30*var(--u))">${ev.map(e => `<div class="ev ${K2[e.kind] || ''} ${/已解决|resolved/.test(e.text) ? 'done' : ''}"><div class="h"><b>${esc({created:'工单创建', status:'状态变更', assign:'指派处理', comment:'处置记录', priority:'优先级调整', edit:'信息更新', sync:'外部同步'}[e.kind] || e.kind)}${e.user ? ' · ' + esc(e.user) : ''}</b><span class="num">${hms(e.ts)}</span></div><p>${esc(e.text)}</p></div>`).join('')}</div>`,
+    return [`<div class="tl-head"><span class="tag ${top.priority}">${top.priority}</span><span class="num c-muted">${esc(top.no)}</span><b data-i18n-skip>${esc(top.title)}</b></div>
+      <div class="tl scroll" style="height:calc(100% - 30*var(--u))">${ev.map(e => `<div class="ev ${K2[e.kind] || ''} ${/已解决|resolved/.test(e.text) ? 'done' : ''}"><div class="h"><b>${esc({created:'工单创建', status:'状态变更', assign:'指派处理', comment:'处置记录', priority:'优先级调整', edit:'信息更新', sync:'外部同步'}[e.kind] || e.kind)}${e.user ? ' · ' + sk(e.user) : ''}</b><span class="num">${hms(e.ts)}</span></div><p ${e.kind === 'comment' ? 'data-i18n-skip' : ''}>${esc(e.text)}</p></div>`).join('')}</div>`,
       `<span class="tag ${top.overdue ? 'crit' : 'warn'}">${esc(top.no)} · ${top.overdue ? '已超时' : 'ONGOING'}</span>`]; }},
   oncall:{en:'On-call Team', r(w, D){
     const o = D.oncall || {}, now = o.now || [], up = o.upcoming || [];
     if(!now.length && !up.length) return ['<div class="empty">尚未排班（控制台 → 工单与值班 → 值班）</div>'];
-    return [`<div class="list scroll" style="gap:0">${now.map(p => `<div class="oc"><div class="av">${esc(p.name.slice(0, 1))}</div><div class="who"><b>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b>
-      <span>${p.ticket ? '处置 ' + esc(p.ticket.no) + ' · ' + esc(p.ticket.title) : (w.props.show_contact && p.contact ? esc(p.contact) : '值班中')}</span></div>
+    return [`<div class="list scroll" style="gap:0">${now.map(p => `<div class="oc"><div class="av" data-i18n-skip>${esc(p.name.slice(0, 1))}</div><div class="who"><b data-i18n-skip>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b>
+      <span>${p.ticket ? tt('处置 ', 'Working on ') + sk(p.ticket.no + ' · ' + p.ticket.title) : (w.props.show_contact && p.contact ? sk(p.contact) : '值班中')}</span></div>
       <span class="stt ${p.ticket ? 'c-danger' : 'c-ok'}"><i class="dot ${p.ticket ? 'crit' : ''}"></i>${p.ticket ? '处理中' : '在岗'}</span></div>`).join('')}
-      ${up.map(p => `<div class="oc" style="opacity:.6"><div class="av">${esc(p.name.slice(0, 1))}</div><div class="who"><b>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b><span>接班 ${(d => pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + ' ' + hm(p.start))(new Date(p.start * 1000))}</span></div><span class="stt c-muted">待命</span></div>`).join('')}</div>`,
+      ${up.map(p => `<div class="oc" style="opacity:.6"><div class="av" data-i18n-skip>${esc(p.name.slice(0, 1))}</div><div class="who"><b data-i18n-skip>${esc(p.name)}${p.role ? ' · ' + esc(p.role) : ''}</b><span>${tt('接班 ', 'From ')}${(d => pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + ' ' + hm(p.start))(new Date(p.start * 1000))}</span></div><span class="stt c-muted">待命</span></div>`).join('')}</div>`,
       now.length + ' 在岗']; }},
   security:{en:'Security Posture', r(w, D, box){
     const x = D.security; if(!x) return ['<div class="empty">尚未进行安全检查</div>'];
@@ -343,7 +349,7 @@ const W = {
     return [`<div class="split"><div style="display:grid;place-items:center">${ring({w:s, h:s}, x.score, COL[lv], num(x.score) ? x.score : '--', '')}</div>
       <div class="stk"><div class="boxes"><div class="box"><span>严重问题</span><b class="num c-danger">${x.crit}</b></div><div class="box"><span>警告</span><b class="num c-warn">${x.warn}</b></div></div>
       ${[['CRITICAL', '严重漏洞', 'crit'], ['HIGH', '高危漏洞', 'warn'], ['MEDIUM', '中危漏洞', ''], ['LOW', '低危漏洞', 'th']].map(([k, n, c]) => `<div class="st"><div class="h"><span>${n}</span><span class="num">${v[k] || 0}</span></div><div class="tr"><i class="${c}" style="width:${100 * (v[k] || 0) / mx}%"></i></div></div>`).join('')}</div></div>`,
-      x.assets + ' 个资产' + (x.kev ? ` · <b class="c-danger">在野利用 ${x.kev}</b>` : '')]; }},
+      tt(x.assets + ' 个资产', x.assets + ' assets') + (x.kev ? ` · <b class="c-danger">${tt('在野利用', 'Exploited')} ${x.kev}</b>` : '')]; }},
   radar:{en:'Health Radar', r(w, D, box){
     const dims = w.props.dims || []; if(dims.length < 3) return ['<div class="empty">至少选择 3 个维度</div>'];
     const al = D.alerts || [], crit = al.filter(a => a.lv === 'crit').length;
@@ -355,8 +361,8 @@ const W = {
     g += `<polygon points="${pts}" style="fill:rgba(var(--brand-rgb),.22);stroke:var(--brand);stroke-width:${1.6 * k};filter:drop-shadow(0 0 ${5 * k}px var(--brand))"/>`;
     dims.forEach((d, i) => { const [x, y] = pt(i, R * val(d) / 100); g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${3 * k}" style="fill:var(--brand)"/>`; });
     const score = Math.round(avg(dims.map(val)));
-    return [`<svg class="svg" viewBox="0 0 ${box.w} ${box.h}" width="${box.w}" height="${box.h}">${g}</svg>`, `综合 <b class="num c-brand">${score}</b> 分`]; }},
-  text:{en:'Notice', r(w){ return [`<div class="txt ${w.props.size || 'm'}">${esc(w.props.content || '（在编辑器中填写文字内容）')}</div>`]; }},
+    return [`<svg class="svg" viewBox="0 0 ${box.w} ${box.h}" width="${box.w}" height="${box.h}">${g}</svg>`, tt(`综合 <b class="num c-brand">${score}</b> 分`, `Overall <b class="num c-brand">${score}</b>`)]; }},
+  text:{en:'Notice', r(w){ return [`<div class="txt ${w.props.size || 'm'}">${(w.props.content ? sk(w.props.content) : esc(tt('（在编辑器中填写文字内容）', '(Enter the text in the editor)')))}</div>`]; }},
 };
 
 /* ------------------------------------------------------------------ 主题与缩放 */
@@ -388,7 +394,7 @@ function shell(){
   const title = c.title || DEF_TITLE, sub = c.subtitle || [S.br.name, c.name].filter(Boolean).join(' · ');
   const tabs = S.screens.length > 1 ? `<nav class="hd-tabs">${S.screens.map((s, i) => `<a href="${MODE === 'share' ? '#' : '/screen/' + esc(s.id) + location.search.replace(/[?&]edit=1/, '')}" data-i="${i}" class="${i === S.idx ? 'on' : ''}">${esc(s.name)}</a>`).join('')}</nav>` : '<div class="hd-sp"></div>';
   app.innerHTML = `<div class="bg grid"></div><div class="bg glow"></div>
-  <div class="scr"><header class="hd"><div class="hd-brand">${brandLogo()}<div class="hd-t"><h1>${esc(title)}</h1><p>${esc(sub)}</p></div></div>${tabs}
+  <div class="scr"><header class="hd"><div class="hd-brand">${brandLogo()}<div class="hd-t"><h1 ${c.title ? 'data-i18n-skip' : ''}>${esc(title)}</h1><p data-i18n-skip>${esc(sub)}</p></div></div>${tabs}
     <div class="hd-right"><div class="themes" title="配色">${THEMES.map(t => `<button type="button" data-t="${t}" title="${THEME_NAME[t]}" style="color:${SWATCH[t]}"><i></i></button>`).join('')}</div>
     <div class="chip-st" id="stChip"><i class="dot"></i><div><b>--</b><span>--</span></div></div>
     <div class="sync"><b>实时同步中</b><span id="syncT">--</span></div>
@@ -417,6 +423,12 @@ function twLoad3d(){
   return tw3P;
 }
 const isTwin = () => S.cfg && S.cfg.kind === 'twin';
+/* 1.6.2：设置了展示布局的站点，整页用设计好的布局（/twin-view/...）显示；多个大屏轮播时保留顶部页签 */
+const twinLayoutSite = () => isTwin() && S.cfg.site && S.cfg.site.layout && S.cfg.site.layout !== 'custom';
+function twinFrameUrl(){
+  const id = S.screens[S.idx].id;
+  return MODE === 'share' ? `/twin-view/s/${TOKEN}?screen=${encodeURIComponent(id)}&embed=1` : `/twin-view/${encodeURIComponent(id.replace(/^twin-/, ''))}?embed=1`;
+}
 function twinLayout(){
   return `<div class="tw-scr"><div class="tw-stage" id="twStage"><div class="tw3" id="tw3"></div><svg id="twSvg"></svg>
       <div class="tw-legend">${['ok','warn','crit','offline','maint'].map(k => `<span><i class="tw-dot st-${k}"></i>${TwinCore.ST_LABEL[k]}</span>`).join('')}</div>
@@ -496,6 +508,14 @@ function twPaint(){
 }
 function grid(){
   const c = S.cfg, gm = $('#gm'); gm.style.setProperty('--rows', c.rows || 20);
+  document.body.classList.toggle('twx-on', !!twinLayoutSite());
+  document.body.classList.toggle('twx-single', !!twinLayoutSite() && S.screens.length < 2);
+  if(twinLayoutSite()){
+    if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
+    const url = twinFrameUrl(), cur = gm.querySelector('iframe.twx-frame');
+    if(!cur || cur.dataset.src !== url) gm.innerHTML = `<iframe class="twx-frame" data-src="${esc(url)}" src="${esc(url)}" title="${esc(S.cfg.name || '')}" allow="fullscreen"></iframe>`;
+    return;
+  }
   if(isTwin()){
     if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
     gm.innerHTML = twinLayout(); TWS.sel = null;
@@ -506,7 +526,7 @@ function grid(){
   if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
   gm.innerHTML = (c.widgets || []).map(w => { const d = W[w.type] || {}; const cat = S.cat[w.type] || {};
     return `<section class="pn ${d.bare ? 'bare' : ''} ${S.sel === w.id ? 'sel' : ''}" data-id="${esc(w.id)}" style="${place(w)}">${d.bare ? '' :
-      `<div class="pn-h"><i class="bar"></i><b>${esc(w.title || cat.name || w.type)}</b><span class="en">${esc(d.en || '')}</span><span class="x"></span></div>`}
+      `<div class="pn-h"><i class="bar"></i><b ${w.title ? 'data-i18n-skip' : ''}>${esc(w.title || cat.name || w.type)}</b><span class="en">${esc(d.en || '')}</span><span class="x"></span></div>`}
       <div class="pn-b${d.bare ? ' flush' : ''}" ${d.bare ? 'style="padding:0"' : ''}></div><i class="rs"></i><span class="wtag">${esc(cat.name || w.type)} · ${w.w}×${w.h}</span></section>`; }).join('');
   if(S.editing) gridBg();
   paint();
@@ -535,15 +555,18 @@ function status(){
     chip.querySelector('b').textContent = crit ? '严重告警处置中' : al.length ? '部分服务告警' : '系统运行平稳';
     chip.querySelector('span').textContent = `正常 ${c.ok} · 告警 ${c.warn + c.crit} · 离线 ${c.offline}`; }
   const ft = $('#ftSt'); if(ft){ ft.className = 'st0 ' + lv; ft.querySelector('span').textContent = crit ? '严重告警处置中' : al.length ? '存在告警' : '系统运行正常'; }
-  const sy = $('#syncT'); if(sy) sy.textContent = '更新 ' + hms(D.ts);
+  const sy = $('#syncT'); if(sy) sy.textContent = tt('更新 ', 'Updated ') + hms(D.ts);
   if(S.cfg.ticker === false){ $('#mq').innerHTML = ''; return; }
   const t = D.tickets || {}, on = (D.oncall && D.oncall.now) || [], [a, b] = online(D);
-  let txt = `【运行播报】在线对象 ${a}/${b}，活跃告警 ${al.length} 条（严重 ${crit}）；待处理工单 ${t.open || 0} 张${t.overdue ? '（超时 ' + t.overdue + '）' : ''}；` +
-    (on.length ? '当前值班：' + on.map(p => p.name + (p.role ? '（' + p.role + '）' : '')).join('、') + '；' : '') +
-    (num(D.availability) ? `近 24 小时可用率 ${(+D.availability).toFixed(2)}%。` : '');
-  al.slice(0, 6).forEach(x => { txt += `　【${x.lv === 'crit' ? '严重' : '告警'}】${x.target}：${x.t}`; });
-  const mq = $('#mq'); if(mq.__t !== txt){ mq.__t = txt; mq.innerHTML = `<div>${esc(txt)}　　　　${esc(txt)}</div>`;
-    mq.firstChild.style.setProperty('--mqd', Math.max(30, txt.length * .35) + 's'); }
+  const pieces = [];
+  pieces.push(esc(tt(`【运行播报】在线对象 ${a}/${b}，活跃告警 ${al.length} 条（严重 ${crit}）；待处理工单 ${t.open || 0} 张${t.overdue ? '（超时 ' + t.overdue + '）' : ''}；`,
+    `[Status] Online ${a}/${b}, active alerts ${al.length} (${crit} critical); open tickets ${t.open || 0}${t.overdue ? ' (' + t.overdue + ' overdue)' : ''}; `)));
+  if(on.length) pieces.push(esc(tt('当前值班：', 'On duty: ')) + sk(on.map(p => p.name + (p.role ? (EN ? ' (' + p.role + ')' : '（' + p.role + '）') : '')).join(tt('、', ', '))) + esc(tt('；', '; ')));
+  if(num(D.availability)) pieces.push(esc(tt(`近 24 小时可用率 ${(+D.availability).toFixed(2)}%。`, `24-hour availability ${(+D.availability).toFixed(2)}%.`)));
+  al.slice(0, 6).forEach(x => { pieces.push(`　<b>${esc(x.lv === 'crit' ? tt('【严重】', '[Critical] ') : tt('【告警】', '[Warning] '))}</b>${sk(x.target)}${esc(tt('：', ': '))}<span>${esc(x.t)}</span>`); });
+  const html = pieces.join('');
+  const mq = $('#mq'); if(mq.__t !== html){ mq.__t = html; mq.innerHTML = `<div>${html}　　　　${html}</div>`;
+    mq.firstChild.style.setProperty('--mqd', Math.max(30, mq.textContent.length * .17) + 's'); }
 }
 function tick(){
   const d = new Date(), wk = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][d.getDay()];
@@ -709,8 +732,7 @@ function renderEditor(){
       <div class="row2">${field('刷新间隔（秒）', `<input type="number" id="sRefresh" min="10" max="600" value="${c.refresh || 30}">`)}${field('画布行数（8–48）', `<input type="number" id="sRows" min="8" max="48" value="${c.rows || 20}">`)}</div>
       <label class="ck"><input type="checkbox" id="sTicker" ${c.ticker !== false ? 'checked' : ''}>底部滚动播报</label>
       <div class="sec">用 AI 设计</div>
-      <div class="hint">“AI 设计”会打开 AI 助手并带上这块大屏，说清你的要求即可，AI 提出的布局要你确认后才保存（保存后刷新本页查看）。
-      也可以点“JSON”复制给外部 AI（ChatGPT、Claude 等）的说明，把它返回的 JSON 粘贴回来；外部 AI 智能体也可以通过“AI 接入”的令牌直接调用 save_screen。</div>
+      <div class="hint">“AI 设计”会打开 AI 助手并带上这块大屏，说清你的要求即可，AI 提出的布局要你确认后才保存（保存后刷新本页查看）。 也可以点“JSON”复制给外部 AI（ChatGPT、Claude 等）的说明，把它返回的 JSON 粘贴回来；外部 AI 智能体也可以通过“AI 接入”的令牌直接调用 save_screen。</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn" id="sAi">AI 设计</button><button type="button" class="btn" id="sJson">JSON / 外部 AI</button></div>`;
   }
   ed.innerHTML = `<div class="ed-h"><b>编辑：${esc(c.name)}</b><button type="button" class="btn ${S.panel === 'add' ? 'pri' : ''}" data-pn="add">＋ 添加组件</button>

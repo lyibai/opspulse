@@ -29,3 +29,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+## Open-source security scanners (optional, not bundled)
+
+The security checks can run these programs when an administrator has installed them. They are separate programs,
+are not shipped with OpsPulse, and are only executed as external commands; their licences apply to them, not to OpsPulse.
+
+| Program | Licence | Used for | Where it runs |
+|---|---|---|---|
+| Trivy (Aqua Security) | Apache-2.0 | CVE matching of the package list (SBOM) | scan node: `<dir>/trivy`, database `<dir>/trivy-cache` |
+| Grype (Anchore) | Apache-2.0 | CVE matching of the same SBOM, alone or merged with Trivy | scan node: `<dir>/grype`, database `<dir>/grype-db` |
+| Lynis (CISOfy) | GPL-3.0 | read-only host audit | copied from the tools folder to the checked server for the run |
+| OpenSCAP (`oscap`) + SCAP Security Guide | LGPL-2.1+ / BSD-3-Clause | read-only `xccdf eval` compliance assessment | installed by the administrator on the checked server |
+| Nmap | Nmap Public Source License | top-1000-port scan of public addresses | monitoring server (`PATH` or the tools folder) |
+
+The vulnerability data used by Trivy and Grype comes from their upstream feeds under those projects' terms; the CISA
+Known Exploited Vulnerabilities catalogue is a U.S. government work.

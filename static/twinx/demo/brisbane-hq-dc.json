@@ -1,0 +1,418 @@
+{
+ "id": "brisbane-hq-dc",
+ "sort": 1,
+ "layout": "datacenter",
+ "name_zh": "布里斯班总部 · 数据中心",
+ "name_en": "Brisbane HQ · Data Center",
+ "subtitle_zh": "3F · 核心机房",
+ "subtitle_en": "3F · Core Data Hall",
+ "location": {
+  "city_zh": "布里斯班",
+  "city_en": "Brisbane",
+  "country": "Australia",
+  "tz": "Australia/Brisbane",
+  "floor": "3F",
+  "area_m2": 314.6
+ },
+ "dims": {
+  "w": 24.0,
+  "d": 13.1,
+  "h": 4.2,
+  "racks": 44,
+  "u_total": 1412
+ },
+ "kpi": [
+  {
+   "key": "pue",
+   "label_zh": "PUE",
+   "label_en": "PUE",
+   "value": 1.42,
+   "unit": "",
+   "tone": "warn"
+  },
+  {
+   "key": "power",
+   "label_zh": "总功率",
+   "label_en": "Total Power",
+   "value": 462,
+   "unit": "kW",
+   "tone": "ok"
+  },
+  {
+   "key": "temp",
+   "label_zh": "均温",
+   "label_en": "Avg Temp",
+   "value": 24.6,
+   "unit": "℃",
+   "tone": "cy"
+  },
+  {
+   "key": "avail",
+   "label_zh": "可用性",
+   "label_en": "Availability",
+   "value": 99.98,
+   "unit": "%",
+   "tone": "ok"
+  },
+  {
+   "key": "online",
+   "label_zh": "机柜在线率",
+   "label_en": "Rack Online",
+   "value": 100.0,
+   "unit": "%",
+   "tone": "ok"
+  }
+ ],
+ "nav": [
+  {
+   "group_zh": "分区导航",
+   "group_en": "ZONES",
+   "items": [
+    {
+     "key": "z_cabling",
+     "label": "布线间",
+     "sub": "18 台",
+     "metric": "正常",
+     "view": "overview"
+    },
+    {
+     "key": "z_weak",
+     "label": "弱电机房",
+     "sub": "26 台",
+     "metric": "正常",
+     "view": "overview"
+    },
+    {
+     "key": "z_power",
+     "label": "UPS 和蓄电池室",
+     "sub": "6 台",
+     "metric": "正常",
+     "view": "overview"
+    },
+    {
+     "key": "z_ops",
+     "label": "运维区",
+     "sub": "—",
+     "metric": "—",
+     "view": "overview"
+    }
+   ]
+  },
+  {
+   "group_zh": "基础设施",
+   "group_en": "INFRA",
+   "items": [
+    {
+     "key": "i_ups",
+     "label": "UPS 主机",
+     "sub": "Eaton 9PX · A/B",
+     "metric": "双机并联",
+     "view": "power"
+    },
+    {
+     "key": "i_batt",
+     "label": "蓄电池组",
+     "sub": "2 × 40 节",
+     "metric": "浮充",
+     "view": "power"
+    },
+    {
+     "key": "i_env",
+     "label": "动环监测",
+     "sub": "温湿度 / 漏水",
+     "metric": "正常",
+     "view": "env"
+    },
+    {
+     "key": "i_pac",
+     "label": "精密空调",
+     "sub": "PAC-01 / 02",
+     "metric": "运行",
+     "view": "env"
+    }
+   ]
+  }
+ ],
+ "devices": [
+  {
+   "key": "rack_row_a",
+   "kind": "rack_row",
+   "id": "A 列",
+   "role_zh": "机柜列 · 9 台 · 布线间",
+   "role_en": "Rack Row · 9 racks · Cabling Room",
+   "model": "600×1200×2000 · 42U",
+   "status": "ok",
+   "metrics": {
+    "racks": 9,
+    "u_used": 372,
+    "power_kw": 118.4,
+    "temp": 24.4
+   },
+   "row": "A"
+  },
+  {
+   "key": "rack_row_b",
+   "kind": "rack_row",
+   "id": "B 列",
+   "role_zh": "机柜列 · 9 台 · 布线间",
+   "role_en": "Rack Row · 9 racks · Cabling Room",
+   "model": "600×1200×2000 · 42U",
+   "status": "ok",
+   "metrics": {
+    "racks": 9,
+    "u_used": 391,
+    "power_kw": 124.6,
+    "temp": 24.7
+   },
+   "row": "B"
+  },
+  {
+   "key": "rack_row_c",
+   "kind": "rack_row",
+   "id": "C 列",
+   "role_zh": "机柜列 · 13 台 · 弱电机房",
+   "role_en": "Rack Row · 13 racks · Equipment Room",
+   "model": "600×1200×2000 · 42U",
+   "status": "warn",
+   "metrics": {
+    "racks": 13,
+    "u_used": 318,
+    "power_kw": 102.2,
+    "temp": 25.4
+   },
+   "row": "C"
+  },
+  {
+   "key": "rack_row_d",
+   "kind": "rack_row",
+   "id": "D 列",
+   "role_zh": "机柜列 · 13 台 · 弱电机房",
+   "role_en": "Rack Row · 13 racks · Equipment Room",
+   "model": "600×1200×2000 · 42U",
+   "status": "ok",
+   "metrics": {
+    "racks": 13,
+    "u_used": 331,
+    "power_kw": 116.8,
+    "temp": 24.5
+   },
+   "row": "D"
+  },
+  {
+   "key": "ups_a",
+   "kind": "ups",
+   "id": "UPS-A",
+   "role_zh": "UPS 主机 · A 路",
+   "role_en": "UPS A · Feed A",
+   "model": "Eaton 9PX 20kVA · 并联",
+   "status": "ok",
+   "metrics": {
+    "load": 46,
+    "run": 32,
+    "vin": 400,
+    "mode": "双变换在线"
+   }
+  },
+  {
+   "key": "ups_b",
+   "kind": "ups",
+   "id": "UPS-B",
+   "role_zh": "UPS 主机 · B 路",
+   "role_en": "UPS B · Feed B",
+   "model": "Eaton 9PX 20kVA · 并联",
+   "status": "ok",
+   "metrics": {
+    "load": 44,
+    "run": 33,
+    "vin": 400,
+    "mode": "双变换在线"
+   }
+  },
+  {
+   "key": "batt",
+   "kind": "battery",
+   "id": "BATT-01",
+   "role_zh": "蓄电池组",
+   "role_en": "Battery Bank",
+   "model": "2 × 40 节 · 12V 100Ah",
+   "status": "ok",
+   "metrics": {
+    "soc": 100,
+    "temp": 23.8,
+    "years": "3 年 2 个月"
+   }
+  },
+  {
+   "key": "pac1",
+   "kind": "ac",
+   "id": "PAC-01",
+   "role_zh": "精密空调",
+   "role_en": "Precision AC",
+   "model": "35kW · 下送风 · EC 风机",
+   "status": "ok",
+   "metrics": {
+    "set_t": 22,
+    "ret_t": 24.4,
+    "load": 62
+   }
+  },
+  {
+   "key": "pac2",
+   "kind": "ac",
+   "id": "PAC-02",
+   "role_zh": "精密空调",
+   "role_en": "Precision AC",
+   "model": "35kW · 下送风 · EC 风机",
+   "status": "ok",
+   "metrics": {
+    "set_t": 22,
+    "ret_t": 24.6,
+    "load": 58
+   }
+  },
+  {
+   "key": "env",
+   "kind": "env",
+   "id": "ENV-01",
+   "role_zh": "动环主机",
+   "role_en": "Environment Unit",
+   "model": "温湿度 / 漏水 / 烟感",
+   "status": "ok",
+   "metrics": {
+    "temp": 24.6,
+    "hum": 48,
+    "leak": "无"
+   }
+  },
+  {
+   "key": "pdu",
+   "kind": "pdu",
+   "id": "PDU-A1",
+   "role_zh": "列头柜",
+   "role_en": "Busway PDU",
+   "model": "400A · 双路输入",
+   "status": "ok",
+   "metrics": {
+    "load": 48
+   }
+  }
+ ],
+ "alarms": [
+  {
+   "level": "warn",
+   "src": "BATT-01",
+   "zone_zh": "UPS 电池组",
+   "zone_en": "UPS Battery",
+   "msg_zh": "电池组已使用 3 年 2 个月，建议做容量检测",
+   "msg_en": "Battery in service 3 yr 2 mo — capacity test advised",
+   "ago_s": 56
+  },
+  {
+   "level": "warn",
+   "src": "C 列",
+   "zone_zh": "机柜进风",
+   "zone_en": "Rack Intake",
+   "msg_zh": "C 列平均进风 25.4℃，高于 B 列 0.7℃",
+   "msg_en": "Row C intake 25.4℃ — 0.7℃ above Row B",
+   "ago_s": 118
+  },
+  {
+   "level": "warn",
+   "src": "PAC-02",
+   "zone_zh": "回风温度",
+   "zone_en": "Return Air",
+   "msg_zh": "回风温度 26.1℃ 接近告警阈值 27℃",
+   "msg_en": "Return air 26.1℃ approaching 27℃ threshold",
+   "ago_s": 204
+  },
+  {
+   "level": "info",
+   "src": "ENV-01",
+   "zone_zh": "动环",
+   "zone_en": "Environment",
+   "msg_zh": "漏水检测正常，烟感无告警",
+   "msg_en": "No leak detected, smoke sensor clear",
+   "ago_s": 361
+  },
+  {
+   "level": "info",
+   "src": "PDU-A1",
+   "zone_zh": "列头柜",
+   "zone_en": "Busway PDU",
+   "msg_zh": "A 路负载 48%，B 路 46%，偏差 2%",
+   "msg_en": "Feed A 48% vs Feed B 46% — 2% imbalance",
+   "ago_s": 512
+  }
+ ],
+ "views": [
+  {
+   "key": "overview",
+   "label_zh": "机房全景",
+   "label_en": "Room Overview",
+   "cam": {
+    "pos": [
+     26,
+     20,
+     30
+    ],
+    "target": [
+     12,
+     0,
+     7
+    ]
+   }
+  },
+  {
+   "key": "rack",
+   "label_zh": "机柜特写",
+   "label_en": "Rack Close-up",
+   "cam": {
+    "pos": [
+     6,
+     2.2,
+     6
+    ],
+    "target": [
+     4,
+     1.2,
+     3
+    ]
+   }
+  },
+  {
+   "key": "power",
+   "label_zh": "供电区",
+   "label_en": "Power Zone",
+   "cam": {
+    "pos": [
+     26,
+     8,
+     14
+    ],
+    "target": [
+     19,
+     1,
+     8
+    ]
+   }
+  },
+  {
+   "key": "env",
+   "label_zh": "环境视图",
+   "label_en": "Environment",
+   "cam": {
+    "pos": [
+     14,
+     9,
+     20
+    ],
+    "target": [
+     12,
+     1,
+     7
+    ]
+   }
+  }
+ ],
+ "schema_version": "1.1"
+}

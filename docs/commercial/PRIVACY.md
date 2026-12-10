@@ -44,6 +44,12 @@ Only when the customer configures it. 仅在客户配置后发生：
 The software contains no telemetry, usage reporting, advertising or licence check-in; licence verification is local.
 软件不含遥测、使用统计、广告或联网授权校验；许可证在本地校验。
 
+The activation request code that an administrator copies and sends to the supplier (1.6.2+) contains only a random
+installation ID, hashes of three machine factors (not the values), a hash of a per-installation secret, the software
+version and the number of monitored objects. It is sent only when the administrator chooses to send it.
+管理员复制并发给供应商的激活请求码（1.6.2 起）只含随机安装编号、三项硬件信息的哈希值（不含原值）、本安装密钥的哈希值、
+软件版本和监控对象数量，只在管理员主动发送时才离开服务器。
+
 ## 4. Shared links / 分享链接
 
 Big-screen and digital-twin share links show monitoring data to anyone with the link (and password, if set). They leave

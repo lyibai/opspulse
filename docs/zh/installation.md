@@ -67,6 +67,10 @@ sudo bash deploy/install.sh --domain monitor.example.com --email admin@example.c
    - **Trivy**（漏洞扫描）：漏洞库约 2 GB，**内存 2 GB 以下的服务器不要放在本机**。放到一台内存更大的 Linux 服务器（扫描节点）的 `/opt/opspulse-sectools/trivy`，在该服务器上执行
      `/opt/opspulse-sectools/trivy image --download-db-only --cache-dir /opt/opspulse-sectools/trivy-cache`，
      然后在“工具与设置”里把“漏洞扫描节点”选为这台服务器。扫描时被检查的服务器只提供软件包清单，不安装任何东西。
+   - **可选的开源扫描器（1.6.2）**：在“安全检查 → 工具与设置 → 扫描引擎”里为每类检查选择引擎，默认仍是原有方案（Trivy / Lynis / 内置暴露面探测），所选工具未安装时自动回到默认引擎：
+     - **Grype**（Anchore，Apache-2.0）：与 Trivy 读取同一份软件包清单，可单独用或“Trivy + Grype 合并去重”。放到扫描节点的 `/opt/opspulse-sectools/grype`，再点“立即更新漏洞库”（漏洞库在 `/opt/opspulse-sectools/grype-db`）。
+     - **OpenSCAP**：在需要合规评估的 Linux 服务器上安装 `openscap-scanner` 和 `scap-security-guide`（Debian / Ubuntu：`openscap-scanner` 或 `libopenscap8` + `ssg-debderived`），深度审计引擎选 OpenSCAP 或“Lynis + OpenSCAP”。只做 `oscap xccdf eval` 评估，不做任何修复。
+     - **Nmap**：在监控服务器上 `dnf install nmap` / `apt install nmap`，暴露面引擎选 Nmap 或“内置 + Nmap”，扫描公网地址的前 1000 个常用端口。
 6. **备份**：见第 8 节。
 
 ## 4. 升级、证书、卸载
