@@ -1,8 +1,10 @@
+import { SITE, LANG, makeZh, pick as pickF, esc, cityNow, hmAgo, wireHeader, translateAll as translateDom, onLive,
+  alarmsNow, devsOf, LIVE, liveStatus } from './runtime.js';
+import { applyTheme3D } from './theme3d.js';
 const THREE = window.THREEX;
 const { OrbitControls } = window.THREEX;
 
 /* ============ 中英双语 (i18n) ============ */
-const LANG = localStorage.getItem('twin_lang') === 'en' ? 'en' : 'zh';
 const ZH2EN = {
 "13 台云主机 + SAP Cloud ERP（CE 版）": "13 Hosts + SAP Cloud ERP (CE)",
 "拖拽旋转 · 滚轮缩放 · 点击云平台 / 云主机查看详情": "Drag rotate · Scroll zoom · Click cloud / host for details",
@@ -151,40 +153,16 @@ const ZH2EN = {
 "星期": "",
 "台": ""
 };
-const _i18nKeys = Object.keys(ZH2EN).sort((a, b) => b.length - a.length);
-function zh(s) {
-  if (LANG !== 'en' || typeof s !== 'string' || !s) return s;
-  if (ZH2EN[s] !== undefined) return ZH2EN[s];
-  let out = s;
-  for (const k of _i18nKeys) { if (out.indexOf(k) >= 0) out = out.split(k).join(ZH2EN[k]); }
-  return out;
-}
-function translateAll() {
-  if (LANG !== 'en' || !document.body) return;
-  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(n) {
-      const p = n.parentElement;
-      if (!p) return NodeFilter.FILTER_REJECT;
-      const tag = p.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'CANVAS') return NodeFilter.FILTER_REJECT;
-      return (n.nodeValue && n.nodeValue.trim()) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    }
-  });
-  const arr = [];
-  while (w.nextNode()) arr.push(w.currentNode);
-  arr.forEach(n => { const o = zh(n.nodeValue); if (o !== n.nodeValue) n.nodeValue = o; });
-}
-if (LANG === 'en') document.title = 'Public Cloud · Multi-Cloud Topology | 3D Digital Twin';
-const langBtn = document.getElementById('langBtn');
-if (langBtn) {
-  langBtn.textContent = LANG === 'en' ? '中文' : 'EN';
-  langBtn.title = LANG === 'en' ? 'Switch to Chinese' : 'Switch to English';
-  langBtn.onclick = () => { localStorage.setItem('twin_lang', LANG === 'en' ? 'zh' : 'en'); location.reload(); };
-}
+const zh = makeZh(ZH2EN);
+function translateAll() { translateDom(zh); }
+const SITE_TITLE = wireHeader(zh);
+/* hosts linked to monitored objects: devices of kind "host" ({id, obj}) or cloud devices with hosts[{id, obj}] */
+const HOST_LINK = {};
+(SITE.devices || []).forEach((d) => {
+  if (d.kind === 'host' && d.obj) HOST_LINK[d.id] = d.obj;
+  (d.hosts || []).forEach((h) => { if (h && h.id && h.obj) HOST_LINK[h.id] = h.obj; });
+});
 
-/* =========================================================
-   0. 语义色（与机房 / 产线模块一致）
-   ========================================================= */
 const COL = {
   ok: 0x2dd4a7, warn: 0xf5a524, err: 0xef4444,
   cy: 0x22d3ee, cy2: 0x38bdf8, off: 0x5b7285
@@ -435,6 +413,16 @@ const CLOUDS = [
     hosts: []
   }
 ];
+devsOf('cloud').forEach((d) => {
+  const c = CLOUDS.find((x) => x.key === d.key || x.name === d.id || x.en.toLowerCase().indexOf(String(d.id).toLowerCase()) >= 0);
+  if (!c) return;
+  const reg = pickF(d, 'role').split(' · ').slice(1).join(' · ');
+  if (reg) c.sr = reg;
+  if (Array.isArray(d.hosts) && d.hosts.length && d.hosts[0].spec) {
+    c.hosts = d.hosts.slice(0, 8).map((h) => ({ id: h.id, spec: h.spec || '', biz: h.biz || '', cpu: +h.cpu || 30, mem: +h.mem || 50, up: h.up || '—' }));
+    c.count = c.hosts.length;
+  }
+});
 const CLOUD_BY_KEY = Object.fromEntries(CLOUDS.map(c => [c.key, c]));
 CLOUDS.forEach(c => {
   c.hosts.forEach(h => { h.base = h.cpu; h.memBase = h.mem; h.cloud = c; });
@@ -1109,7 +1097,8 @@ document.getElementById('gwList').innerHTML = GW.map(g => `
   </div>`).join('');
 
 /* 告警 */
-const ALARMS = [
+const ALARMS_SITE = alarmsNow();
+const ALARMS = ALARMS_SITE.length ? ALARMS_SITE.map((a) => ({ lv: a.lv === 'info' ? 'warn' : a.lv, info: a.lv === 'info', src: a.src, zone: a.zone, msg: a.msg, live: a.live })) : [
   { lv: 'err', src: 'aws-worker-04', zone: 'AWS · us-east-1', msg: 'CPU 持续 > 85%，已触发横向扩容' },
   { lv: 'warn', src: 'volcano-edge-01', zone: '火山云 · 华北 2', msg: '单点实例，无冗余节点，故障即中断采集' },
   { lv: 'warn', src: 'tencent-cache-01', zone: '腾讯云 · 华南 1', msg: '内存占用 79%，接近 80% 告警线' },
@@ -1121,24 +1110,23 @@ const alarmList = document.getElementById('alarmList');
 function renderAlarms() {
   const now = new Date();
   alarmList.innerHTML = ALARMS.map((a, i) => {
-    const t = new Date(now.getTime() - (i * 167 + 48) * 1000);
-    const hh = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
-    const c = a.lv === 'err' ? HEXC.err : HEXC.warn;
+    const hh = a.live ? cityNow().hm : hmAgo(i * 167 + 48);
+    const c = a.lv === 'err' ? HEXC.err : a.info ? HEXC.cy : HEXC.warn;
     return `<div class="alarm flex items-start gap-2 py-[5px]">
       <span class="mt-[5px] h-1.5 w-1.5 rounded-full shrink-0" style="background:${c}"></span>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-1.5">
-          <span class="num text-[10.5px] text-cy truncate">${zh(a.src)}</span>
+          <span class="num text-[10.5px] text-cy truncate" data-i18n-skip>${esc(zh(a.src))}</span>
           <span class="ml-auto num text-[9px] text-mut/70 shrink-0">${hh}</span>
         </div>
-        <div class="text-[9px] text-mut truncate">${zh(a.zone)}</div>
-        <div class="text-[10px] truncate" style="color:${a.lv === 'err' ? 'rgba(239,68,68,.92)' : 'rgba(245,165,36,.86)'}">${zh(a.msg)}</div>
+        <div class="text-[9px] text-mut truncate" data-i18n-skip>${esc(zh(a.zone))}</div>
+        <div class="text-[10px] truncate" data-i18n-skip style="color:${a.lv === 'err' ? 'rgba(239,68,68,.92)' : a.info ? 'rgba(109,138,163,.95)' : 'rgba(245,165,36,.86)'}">${esc(zh(a.msg))}</div>
       </div>
     </div>`;
   }).join('');
   const errN = ALARMS.filter(a => a.lv === 'err').length;
   const el = document.getElementById('alarmCount');
-  el.textContent = ALARMS.length + zh(' 条');
+  el.textContent = ALARMS.length + (LANG === 'en' ? '' : ' 条');
   el.style.color = errN ? HEXC.err : HEXC.warn;
 }
 renderAlarms();
@@ -1189,6 +1177,12 @@ function updateData() {
     n.cpu = clamp(n.cpu + (n.base - n.cpu) * 0.18 + (Math.random() - 0.5) * 7, 8, 96);
     n.mem = clamp(n.mem + (n.memBase - n.mem) * 0.2 + (Math.random() - 0.5) * 3, 18, 93);
     n.status = statusOfCpu(n.cpu, n.mem);
+    const o = HOST_LINK[n.id] && LIVE.objects[HOST_LINK[n.id]];
+    if (o) {
+      if (typeof o.cpu === 'number') { n.base = o.cpu; n.cpu = o.cpu; }
+      if (typeof o.mem === 'number') { n.memBase = o.mem; n.mem = o.mem; }
+      n.status = liveStatus(o.st, n.status);
+    }
     applyNodeColor(n);
   });
 
@@ -1713,10 +1707,9 @@ function animate(now) {
 
 /* 时钟 */
 function tickClock() {
-  const d = new Date();
-  clockEl.textContent = d.toLocaleTimeString(LANG === 'en' ? 'en-GB' : 'zh-CN', { hour12: false });
-  const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
-  dateEl.textContent = zh(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 星期${wd}`);
+  const c = cityNow();
+  clockEl.textContent = c.time;
+  dateEl.textContent = c.date;
 }
 tickClock();
 setInterval(tickClock, 1000);
@@ -1739,4 +1732,11 @@ scene.updateMatrixWorld(true);
 requestAnimationFrame(animate);
 
 /* 一次性翻译静态 DOM（顶栏/面板/按钮/图例/初始列表） */
+(function fillStatic() {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('hdrName', SITE_TITLE); set('hdrSub', pickF(SITE, 'subtitle'));
+})();
+applyTheme3D({ THREE, scene, renderer });
+window.addEventListener('twinx-theme', () => applyTheme3D({ THREE, scene, renderer }));
+onLive(() => updateData());
 translateAll();

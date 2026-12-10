@@ -138,61 +138,65 @@
    "key": "rack_row_a",
    "kind": "rack_row",
    "id": "A 列",
-   "role_zh": "机柜列 · 12 台",
-   "role_en": "Rack Row A · 12 racks",
+   "role_zh": "机柜列 · 9 台 · 布线间",
+   "role_en": "Rack Row · 9 racks · Cabling Room",
    "model": "600×1200×2000 · 42U",
    "status": "ok",
    "metrics": {
-    "racks": 12,
+    "racks": 9,
     "u_used": 372,
     "power_kw": 118.4,
     "temp": 24.4
-   }
+   },
+   "row": "A"
   },
   {
    "key": "rack_row_b",
    "kind": "rack_row",
    "id": "B 列",
-   "role_zh": "机柜列 · 12 台",
-   "role_en": "Rack Row B · 12 racks",
+   "role_zh": "机柜列 · 9 台 · 布线间",
+   "role_en": "Rack Row · 9 racks · Cabling Room",
    "model": "600×1200×2000 · 42U",
    "status": "ok",
    "metrics": {
-    "racks": 12,
+    "racks": 9,
     "u_used": 391,
     "power_kw": 124.6,
     "temp": 24.7
-   }
+   },
+   "row": "B"
   },
   {
    "key": "rack_row_c",
    "kind": "rack_row",
    "id": "C 列",
-   "role_zh": "机柜列 · 10 台",
-   "role_en": "Rack Row C · 10 racks",
+   "role_zh": "机柜列 · 13 台 · 弱电机房",
+   "role_en": "Rack Row · 13 racks · Equipment Room",
    "model": "600×1200×2000 · 42U",
    "status": "warn",
    "metrics": {
-    "racks": 10,
+    "racks": 13,
     "u_used": 318,
     "power_kw": 102.2,
     "temp": 25.4
-   }
+   },
+   "row": "C"
   },
   {
    "key": "rack_row_d",
    "kind": "rack_row",
    "id": "D 列",
-   "role_zh": "机柜列 · 10 台",
-   "role_en": "Rack Row D · 10 racks",
+   "role_zh": "机柜列 · 13 台 · 弱电机房",
+   "role_en": "Rack Row · 13 racks · Equipment Room",
    "model": "600×1200×2000 · 42U",
    "status": "ok",
    "metrics": {
-    "racks": 10,
+    "racks": 13,
     "u_used": 331,
     "power_kw": 116.8,
     "temp": 24.5
-   }
+   },
+   "row": "D"
   },
   {
    "key": "ups_a",

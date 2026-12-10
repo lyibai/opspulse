@@ -149,6 +149,21 @@ def branch(site, rnd):
     return site
 
 
+def datacenter(site):
+    """Rack rows follow the room plan: cabling room rows A / B (9 each), equipment room rows C / D (13 each, cold aisle)."""
+    plan = {"A": (9, "布线间", "Cabling Room"), "B": (9, "布线间", "Cabling Room"), "C": (13, "弱电机房", "Equipment Room"),
+            "D": (13, "弱电机房", "Equipment Room")}
+    for d in site["devices"]:
+        if d["kind"] == "rack_row":
+            row = d["id"][0]
+            n, zz, ze = plan.get(row, (10, "", ""))
+            d["row"] = row
+            d["metrics"]["racks"] = n
+            d["role_zh"], d["role_en"] = "机柜列 · %d 台 · %s" % (n, zz), "Rack Row · %d racks · %s" % (n, ze)
+    site["dims"]["racks"] = sum(p[0] for p in plan.values())
+    return site
+
+
 def main():
     src = sys.argv[1]
     data = json.load(open(src, encoding="utf-8"))
@@ -159,6 +174,8 @@ def main():
         s = copy.deepcopy(s)
         if s["layout"] == "branch_room":
             s = branch(s, rnd)
+        if s["layout"] == "datacenter":
+            s = datacenter(s)
         s["schema_version"] = "1.1"
         sites.append(s)
         with open(os.path.join(OUT, s["id"] + ".json"), "w", encoding="utf-8") as f:

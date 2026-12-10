@@ -1,8 +1,10 @@
+import { SITE, LANG, makeZh, pick as pickF, esc, cityNow, hmAgo, wireHeader, translateAll as translateDom, onLive, overlay,
+  alarmsNow, devsOf, kpi, LIVE, liveStatus } from './runtime.js';
+import { applyTheme3D } from './theme3d.js';
 const THREE = window.THREEX;
 const { OrbitControls } = window.THREEX;
 
 /* ============ 中英双语 (i18n) ============ */
-const LANG = localStorage.getItem('twin_lang') === 'en' ? 'en' : 'zh';
 const ZH2EN = {
 "拖拽旋转 · 滚轮缩放 · 右键平移 · 点击设备查看详情": "Drag rotate · Scroll zoom · Right-drag pan · Click device for details",
 "布里斯班总部 · 实时运行态势": "Brisbane HQ · Live Operations",
@@ -100,47 +102,16 @@ const ZH2EN = {
 "台": ""
 };
 function tr(s){ return LANG === 'en' ? (ZH2EN[s] !== undefined ? ZH2EN[s] : s) : s; }
-const _i18nKeys = Object.keys(ZH2EN).sort((a,b)=>b.length-a.length);
-/* 字符串内中文片段 -> 英文（长词优先，避免子串误伤）；用于动态生成文本的源头翻译 */
-function zh(s){
-  if (LANG !== 'en' || typeof s !== 'string') return s;
-  let out = s;
-  for (const k of _i18nKeys){ if (out.indexOf(k) >= 0) out = out.split(k).join(ZH2EN[k]); }
-  return out;
-}
-/* 只翻译指定容器内的文本节点：静态面板 + 首屏已生成的列表。
-   绝不遍历 body 里的 <script>（含本模块源码）和 3D 舞台，避免误改与卡顿。 */
-function i18nWalk(root){
-  if (LANG !== 'en' || !root) return;
-  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-  const nodes = [];
-  while (w.nextNode()) nodes.push(w.currentNode);
-  nodes.forEach(n => {
-    const v = n.nodeValue; if (!v || !v.trim()) return;
-    const out = zh(v);
-    if (out !== v) n.nodeValue = out;
-  });
-}
-function translateAll(){
-  if (LANG !== 'en') return;
-  const selectors = ['header','aside','#zoneNav','#infraList','#envList','#alarmList','#infoCard','#hint','#langBtn'];
-  const seen = new Set();
-  selectors.forEach(sel => {
-    document.querySelectorAll(sel).forEach(el => {
-      if (seen.has(el)) return;
-      seen.add(el);
-      i18nWalk(el);
-    });
-  });
-  document.title = 'Brisbane HQ · Data Center | 3D Digital Twin';
-}
-if (LANG === 'en') document.title = 'Brisbane HQ · Data Center | 3D Digital Twin';
-const langBtn = document.getElementById('langBtn');
-if (langBtn){
-  langBtn.textContent = LANG === 'en' ? '中文' : 'EN';
-  langBtn.title = LANG === 'en' ? 'Switch to Chinese' : 'Switch to English';
-  langBtn.onclick = () => { localStorage.setItem('twin_lang', LANG === 'en' ? 'zh' : 'en'); location.reload(); };
-}
+const zh = makeZh(ZH2EN);
+function translateAll() { translateDom(zh); }
+const SITE_TITLE = wireHeader(zh);
+const M = (d, k, v) => (d && d.metrics && d.metrics[k] != null ? d.metrics[k] : v);
+const ROWS = {};
+devsOf('rack_row').forEach((d) => { ROWS[(d.row || d.id || '').charAt(0).toUpperCase()] = d; });
+const rowCount = (row, def, max) => Math.max(0, Math.min(max, Math.round(+M(ROWS[row], 'racks', def))));
+/* individual racks linked to monitored objects: devices of kind "rack" whose id matches a rack (e.g. C03) */
+const RACK_LINK = {};
+devsOf('rack').forEach((d) => { RACK_LINK[d.id] = d; });
 
 /* =========================================================
    0. 基础常量 —— 依据 CAD 平面图 1:1 建模（单位：米）
@@ -580,11 +551,14 @@ function buildRack(cfg) {
   anchor.position.set(0, h + 0.42, 0);
   g.add(anchor);
 
+  const link = RACK_LINK[id];
+  const rowDev = ROWS[id.charAt(0)];
   const rec = {
-    kind: 'rack', id, zone, group: g, led, dots, anchor,
+    kind: 'rack', id, zone, group: g, led, dots, anchor, obj: link ? link.obj || '' : '', row: id.charAt(0),
+    rowTemp: +M(rowDev, 'temp', 24.5),
     w, d, h, dx, dy,
-    temp: 22 + rnd() * 8,
-    load: 32 + rnd() * 58,
+    temp: +M(rowDev, 'temp', 24.5) - 2.2 + rnd() * 5.2,
+    load: 32 + rnd() * 50,
     uTotal: 42, uUsed: 12 + Math.floor(rnd() * 26),
     basePower: 4.6 + rnd() * 4.2,
     status: 'ok',
@@ -597,7 +571,7 @@ function buildRack(cfg) {
 
 /* —— 布线间：上下两排，各 9 台（600×1200）—— */
 const roomA_x0 = 1.3;
-const groupsA = [['A', 9, 0], ['B', 9, Math.PI]];
+const groupsA = [['A', rowCount('A', 9, 11), 0], ['B', rowCount('B', 9, 11), Math.PI]];
 groupsA.forEach(([prefix, count, rot]) => {
   const zc = prefix === 'A' ? 1.85 : 4.1;
   for (let i = 0; i < count; i++) {
@@ -612,14 +586,15 @@ groupsA.forEach(([prefix, count, rot]) => {
 
 /* —— 弱电机房：两列，各 13 台，面对面，中间冷通道 —— */
 const colA_x = 11.06, colB_x = 14.33, colZ0 = 3.55;
-for (let i = 0; i < 13; i++) {
-  buildRack({
+const N_C = rowCount('C', 13, 13), N_D = rowCount('D', 13, 13);
+for (let i = 0; i < Math.max(N_C, N_D); i++) {
+  if (i < N_C) buildRack({
     id: 'C' + String(i + 1).padStart(2, '0'),
     x: colA_x, z: colZ0 + RACK_W / 2 + i * RACK_W,
     rotY: Math.PI / 2, zone: '弱电机房',
     dx: i % 2 ? 20 : -20
   });
-  buildRack({
+  if (i < N_D) buildRack({
     id: 'D' + String(i + 1).padStart(2, '0'),
     x: colB_x, z: colZ0 + RACK_W / 2 + i * RACK_W,
     rotY: -Math.PI / 2, zone: '弱电机房',
@@ -711,8 +686,9 @@ function buildUnit(cfg) {
   anchor.position.set(0, h + 0.4, 0);
   g.add(anchor);
 
+  const udev = (SITE.devices || []).find((d) => d.id === id);
   const rec = {
-    kind: 'unit', id, zone, group: g, led, dots: [], anchor,
+    kind: 'unit', id, zone, group: g, led, dots: [], anchor, obj: udev ? udev.obj || '' : '', baseStatus: udev ? udev.status : 'ok',
     w, d, h,
     temp: 20 + rnd() * 5,
     load: 40 + rnd() * 40,
@@ -727,12 +703,14 @@ function buildUnit(cfg) {
 }
 
 const UPS_X = 20.6, UPS_Z = [5.0, 6.96, 8.93, 10.9];
-buildUnit({ id: 'UPS-01', x: UPS_X - 0.66, z: UPS_Z[0], w: 1.3, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室' });
-buildUnit({ id: 'BAT-01', x: UPS_X + 0.68, z: UPS_Z[0], w: 1.34, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室', louvers: false });
-buildUnit({ id: 'UPS-02', x: UPS_X - 0.66, z: UPS_Z[1], w: 1.3, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室' });
-buildUnit({ id: 'BAT-02', x: UPS_X + 0.68, z: UPS_Z[1], w: 1.34, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室', louvers: false });
-buildUnit({ id: 'PAC-01', x: UPS_X, z: UPS_Z[2], w: 2.66, d: 1.15, h: 2.05, rotY: -Math.PI / 2, zone: 'UPS 室' });
-buildUnit({ id: 'PAC-02', x: UPS_X, z: UPS_Z[3], w: 2.66, d: 1.15, h: 2.05, rotY: -Math.PI / 2, zone: 'UPS 室' });
+const UPS_IDS = devsOf('ups').map((d) => d.id), AC_IDS = devsOf('ac').map((d) => d.id), BAT_IDS = devsOf('battery').map((d) => d.id);
+const unitId = (list, i, def) => list[i] || def;
+buildUnit({ id: unitId(UPS_IDS, 0, 'UPS-01'), x: UPS_X - 0.66, z: UPS_Z[0], w: 1.3, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室' });
+buildUnit({ id: unitId(BAT_IDS, 0, 'BAT-01'), x: UPS_X + 0.68, z: UPS_Z[0], w: 1.34, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室', louvers: false });
+buildUnit({ id: unitId(UPS_IDS, 1, 'UPS-02'), x: UPS_X - 0.66, z: UPS_Z[1], w: 1.3, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室' });
+buildUnit({ id: unitId(BAT_IDS, 1, 'BAT-02'), x: UPS_X + 0.68, z: UPS_Z[1], w: 1.34, d: 1.15, h: 2.0, rotY: -Math.PI / 2, zone: 'UPS 室', louvers: false });
+buildUnit({ id: unitId(AC_IDS, 0, 'PAC-01'), x: UPS_X, z: UPS_Z[2], w: 2.66, d: 1.15, h: 2.05, rotY: -Math.PI / 2, zone: 'UPS 室' });
+buildUnit({ id: unitId(AC_IDS, 1, 'PAC-02'), x: UPS_X, z: UPS_Z[3], w: 2.66, d: 1.15, h: 2.05, rotY: -Math.PI / 2, zone: 'UPS 室' });
 
 /* =========================================================
    9. 运维区：双 85 寸大屏 + 操作台 + 座椅
@@ -857,6 +835,8 @@ racks.forEach(r => {
    11. 数字孪生数据
    ========================================================= */
 function statusOf(r) {
+  const o = r.obj && LIVE.objects[r.obj];
+  if (o) { if (typeof o.cpu === 'number') r.load = o.cpu; return liveStatus(o.st, 'ok'); }
   if (r.load > 88 || r.temp > 30.4) return 'err';
   if (r.load > 78 || r.temp > 28.6) return 'warn';
   return 'ok';
@@ -902,6 +882,12 @@ const ZONE_DEFS = [
   { key: 'UPS 和蓄电池室', en: 'POWER', count: 6, target: [19.2, 0, 7.9], cam: [14.5, 9.5, 14.0] },
   { key: '运维区', en: 'OPERATION', count: 0, target: [4.2, 0, 10.2], cam: [9.5, 8.5, 16.5] }
 ];
+const NAVZ = (SITE.nav && SITE.nav[0] && SITE.nav[0].items) || [];
+ZONE_DEFS.forEach((z, i) => {
+  const it = NAVZ[i];
+  if (it) { z.label = pickF(it, 'label'); }
+  z.count = z.key === '布线间' ? groupsA.reduce((a, g) => a + g[1], 0) : z.key === '弱电机房' ? N_C + N_D : z.count;
+});
 const zoneNav = document.getElementById('zoneNav');
 ZONE_DEFS.forEach((z, i) => {
   const b = document.createElement('button');
@@ -909,7 +895,7 @@ ZONE_DEFS.forEach((z, i) => {
   b.innerHTML = `
     <span class="num text-[10px] text-mut/70 w-3">0${i + 1}</span>
     <span class="flex-1 min-w-0">
-      <span class="block text-[12px] text-txt/90 leading-tight truncate">${zh(z.key)}</span>
+      <span class="block text-[12px] text-txt/90 leading-tight truncate">${esc(zh(z.label || z.key))}</span>
       <span class="block text-[9px] text-mut/60 tracking-[.16em] leading-tight">${z.en}</span>
     </span>
     <span class="num text-[10px] text-mut">${z.count ? z.count + ' 台' : '—'}</span>`;
@@ -931,21 +917,26 @@ const INFRA = [
   ['列头柜', '6 台', '正常', 'ok'],
   ['桥架', '强弱电分离', '敷设中', 'warn']
 ];
+const NAVI = (SITE.nav && SITE.nav[1] && SITE.nav[1].items) || [];
+if (NAVI.length) {
+  INFRA.length = 0;
+  NAVI.forEach((it) => INFRA.push([pickF(it, 'label'), pickF(it, 'sub'), pickF(it, 'metric'), /敷设|告警|注意|偏高/.test(it.metric || '') ? 'warn' : 'ok']));
+}
 const infraList = document.getElementById('infraList');
 infraList.innerHTML = INFRA.map(([a, b, c, s]) => `
   <div class="flex items-center gap-2">
     <span class="h-1 w-1 rounded-full shrink-0" style="background:${s === 'warn' ? '#fbbf24' : s === 'cy' ? '#22d3ee' : '#34d399'}"></span>
     <span class="text-txt/80 w-[62px] shrink-0">${zh(a)}</span>
-    <span class="text-mut flex-1 truncate text-[10px]">${b}</span>
+    <span class="text-mut flex-1 truncate text-[10px]">${esc(zh(b))}</span>
     <span class="num text-[10px]" style="color:${s === 'warn' ? '#fbbf24' : '#7fd6c4'}">${zh(c)}</span>
   </div>`).join('');
 
 /* 环境指标 */
 const ENV = [
-  { k: '机房温度', unit: '℃', v: 24.6, max: 40, color: '#22d3ee', fmt: 1 },
+  { k: '机房温度', unit: '℃', v: +(kpi('temp') || { value: 24.6 }).value, max: 40, color: '#22d3ee', fmt: 1 },
   { k: '相对湿度', unit: '%', v: 48, max: 100, color: '#38bdf8', fmt: 0 },
-  { k: '总功率', unit: 'kW', v: 462, max: 520, color: '#34d399', fmt: 0 },
-  { k: 'PUE', unit: '', v: 1.42, max: 2, color: '#fbbf24', fmt: 2 }
+  { k: '总功率', unit: 'kW', v: +(kpi('power') || { value: 462 }).value, max: Math.max(520, +(kpi('power') || { value: 462 }).value * 1.15), color: '#34d399', fmt: 0 },
+  { k: 'PUE', unit: '', v: +(kpi('pue') || { value: 1.42 }).value, max: 2, color: '#fbbf24', fmt: 2 }
 ];
 const envList = document.getElementById('envList');
 envList.innerHTML = ENV.map((e, i) => `
@@ -961,10 +952,23 @@ envList.innerHTML = ENV.map((e, i) => `
 const alarmList = document.getElementById('alarmList');
 function renderAlarms() {
   const bad = racks.filter(r => r.status !== 'ok').sort((a, b) => (a.status === 'err' ? -1 : 1) - (b.status === 'err' ? -1 : 1));
-  const now = new Date();
-  const rows = bad.slice(0, 5).map((r, i) => {
-    const t = new Date(now.getTime() - (i * 137 + 42) * 1000);
-    const hh = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+  const fixed = alarmsNow().filter((a) => a.lv !== 'info' || a.live).slice(0, 4);
+  const head = fixed.map((a, i) => {
+    const hh = a.live ? cityNow().hm : hmAgo(a.ago || (i * 137 + 42));
+    return `<div class="alarm flex items-start gap-2 py-[6px]">
+      <span class="mt-[5px] h-1.5 w-1.5 rounded-full shrink-0" style="background:${a.lv === 'err' ? '#f87171' : a.lv === 'warn' ? '#fbbf24' : '#22d3ee'}"></span>
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-1.5">
+          <span class="num text-[11px] text-cy" data-i18n-skip>${esc(zh(a.src))}</span>
+          <span class="text-[9.5px] text-mut" data-i18n-skip>${esc(zh(a.zone))}</span>
+          <span class="ml-auto num text-[9.5px] text-mut/70">${hh}</span>
+        </div>
+        <div class="text-[10.5px] ${a.lv === 'err' ? 'text-err/90' : a.lv === 'warn' ? 'text-warn/85' : 'text-mut'} truncate" data-i18n-skip>${esc(zh(a.msg))}</div>
+      </div>
+    </div>`;
+  });
+  const rows = head.concat(bad.slice(0, Math.max(0, 6 - head.length)).map((r, i) => {
+    const hh = hmAgo(i * 137 + 42 + 300);
     const msg = r.status === 'err'
       ? (r.load > 88 ? zh(`负载 ${r.load.toFixed(0)}% 超阈值`) : zh(`回风温度 ${r.temp.toFixed(1)}℃ 超限`))
       : (r.temp > 28.6 ? zh(`温度 ${r.temp.toFixed(1)}℃ 偏高`) : zh(`负载 ${r.load.toFixed(0)}% 偏高`));
@@ -979,11 +983,11 @@ function renderAlarms() {
         <div class="text-[10.5px] ${r.status === 'err' ? 'text-err/90' : 'text-warn/85'} truncate">${msg}</div>
       </div>
     </div>`;
-  });
+  }));
   if (!rows.length) rows.push('<div class="py-4 text-center text-[11px] text-mut">'+zh('暂无活动告警')+'</div>');
   alarmList.innerHTML = rows.join('');
-  document.getElementById('alarmCount').textContent = bad.length + zh(' 条');
-  document.getElementById('alarmCount').style.color = bad.some(r => r.status === 'err') ? '#f87171' : '#fbbf24';
+  document.getElementById('alarmCount').textContent = (bad.length + head.length) + (LANG === 'en' ? '' : ' 条');
+  document.getElementById('alarmCount').style.color = (bad.some(r => r.status === 'err') || fixed.some((a) => a.lv === 'err')) ? '#f87171' : '#fbbf24';
 }
 renderAlarms();
 
@@ -1026,6 +1030,13 @@ function refreshKpi() {
   });
   document.getElementById('sSave').textContent = (18 + (1.45 - pue) * 20).toFixed(1) + '%';
 }
+
+/* 让模拟的总功率与站点 KPI 一致（IT 负载 × 1.385 ≈ 总功率） */
+(function calibrate() {
+  const want = +(kpi('power') || { value: 0 }).value;
+  const it = racks.reduce((acc, r) => acc + powerOf(r), 0);
+  if (want > 0 && it > 0) { const f = (want / 1.385) / it; racks.forEach((r) => { r.basePower *= f; }); }
+})();
 
 /* 定时抖动，制造实时感 */
 function tick() {
@@ -1101,7 +1112,7 @@ function showInfo(r, m) {
   bar.style.background = r.status === 'err' ? '#f87171' : r.status === 'warn' ? '#fbbf24' : '#22d3ee';
   document.getElementById('icNote').textContent =
     zh(r.status === 'ok' ? '各项指标正常' : r.status === 'warn' ? '指标接近阈值，建议关注' : '已超阈值，请立即处理');
-  document.getElementById('icUpd').textContent = zh('更新于 ') + new Date().toLocaleTimeString(LANG === 'en' ? 'en-GB' : 'zh-CN', { hour12: false });
+  document.getElementById('icUpd').textContent = zh('更新于 ') + cityNow().time;
 
   const stageRect = host.getBoundingClientRect();
   let x = m.x - stageRect.left + 18;
@@ -1229,10 +1240,9 @@ requestAnimationFrame(animate);
 
 /* 时钟 */
 function tickClock() {
-  const d = new Date();
-  clockEl.textContent = d.toLocaleTimeString('zh-CN', { hour12: false });
-  const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
-  dateEl.textContent = zh(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 星期${wd}`);
+  const c = cityNow();
+  clockEl.textContent = c.time;
+  dateEl.textContent = c.date;
 }
 tickClock();
 setInterval(tickClock, 1000);
@@ -1247,6 +1257,17 @@ function onResize() {
 }
 window.addEventListener('resize', onResize);
 new ResizeObserver(onResize).observe(host);
+
+/* 站点信息 */
+(function fillStatic() {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('hdrName', SITE_TITLE); set('hdrSub', pickF(SITE, 'subtitle'));
+  const loc = SITE.location || {};
+  set('spFloor', loc.floor || '—'); set('spArea', String(loc.area_m2 || '—')); set('spRacks', String(racks.filter((r) => r.kind === 'rack').length));
+})();
+applyTheme3D({ THREE, scene, renderer });
+window.addEventListener('twinx-theme', () => applyTheme3D({ THREE, scene, renderer }));
+onLive(() => { racks.forEach(refreshStatus); refreshKpi(); renderAlarms(); });
 
 /* 初次翻译：静态 DOM + 首屏已生成的动态内容 */
 translateAll();

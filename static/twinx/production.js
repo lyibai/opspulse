@@ -1,8 +1,10 @@
+import { SITE, LANG, makeZh, pick as pickF, esc, cityNow, hmAgo, wireHeader, translateAll as translateDom, onLive,
+  alarmsNow, kpi, LIVE, liveStatus } from './runtime.js';
+import { applyTheme3D } from './theme3d.js';
 const THREE = window.THREEX;
 const { OrbitControls } = window.THREEX;
 
 /* ============ 中英双语 (i18n) ============ */
-const LANG = localStorage.getItem('twin_lang') === 'en' ? 'en' : 'zh';
 const ZH2EN = {
 "拖拽旋转 · 滚轮缩放 · 点击设备查看详情": "Drag rotate · Scroll zoom · Click device for details",
 "当前浏览器未启用硬件加速，请开启后刷新页面": "Hardware acceleration is off. Enable it and refresh",
@@ -154,38 +156,13 @@ const ZH2EN = {
 "星期": "",
 "台": ""
 };
-const _i18nKeys = Object.keys(ZH2EN).sort((a, b) => b.length - a.length);
-/* 片段翻译：先整串查表，再按长词优先替换片段；非英文态原样返回 */
-function zh(s) {
-  if (LANG !== 'en' || typeof s !== 'string' || !s) return s;
-  if (ZH2EN[s] !== undefined) return ZH2EN[s];
-  let out = s;
-  for (const k of _i18nKeys) { if (out.indexOf(k) >= 0) out = out.split(k).join(ZH2EN[k]); }
-  return out;
-}
-/* 一次性翻译静态 DOM（跳过 script/style/canvas，避免误伤源码） */
-function translateAll() {
-  if (LANG !== 'en' || !document.body) return;
-  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(n) {
-      const p = n.parentElement;
-      if (!p) return NodeFilter.FILTER_REJECT;
-      const tag = p.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'CANVAS') return NodeFilter.FILTER_REJECT;
-      return (n.nodeValue && n.nodeValue.trim()) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    }
-  });
-  const arr = [];
-  while (w.nextNode()) arr.push(w.currentNode);
-  arr.forEach(n => { const o = zh(n.nodeValue); if (o !== n.nodeValue) n.nodeValue = o; });
-}
-if (LANG === 'en') document.title = 'Luoyang Manufacturing Base · Production Line & Energy | 3D Digital Twin';
-const langBtn = document.getElementById('langBtn');
-if (langBtn) {
-  langBtn.textContent = LANG === 'en' ? '中文' : 'EN';
-  langBtn.title = LANG === 'en' ? 'Switch to Chinese' : 'Switch to English';
-  langBtn.onclick = () => { localStorage.setItem('twin_lang', LANG === 'en' ? 'zh' : 'en'); location.reload(); };
-}
+const zh = makeZh(ZH2EN);
+function translateAll() { translateDom(zh); }
+const SITE_TITLE = wireHeader(zh);
+const KV = (k, d) => { const x = kpi(k); return x && x.value != null ? +x.value : d; };
+const OEE0 = KV('oee', 84.2), YLD0 = KV('yield', 98.6), FPY0 = KV('fpy', 96.1), UTIL0 = KV('util', 88.2), OUT0 = KV('output', 6842);
+const DEV_BY_ID = {};
+(SITE.devices || []).forEach((d) => { DEV_BY_ID[d.id] = d; });
 
 /* =========================================================
    0. 基础常量 —— 按 CAD 平面图 1:1 建模（单位：米）
@@ -1439,7 +1416,8 @@ ZONES.forEach((z, i) => {
 });
 
 /* 告警 */
-const ALARMS = [
+const ALARMS_SITE = alarmsNow();
+const ALARMS = ALARMS_SITE.length ? ALARMS_SITE.map((a) => ({ lv: a.lv === 'info' ? 'warn' : a.lv, info: a.lv === 'info', src: a.src, zone: a.zone, msg: a.msg, live: a.live })) : [
   { lv: 'err', src: 'MNT-03', zone: 'SMT 主产线', msg: '贴片机 #3 吸嘴堵塞，已停机待处理' },
   { lv: 'warn', src: 'EPC-102', zone: 'EPC 物料区', msg: '库存低于安全水位（42 / 120）' },
   { lv: 'warn', src: 'RFL-01', zone: 'SMT 主产线', msg: '回流焊 3 区温度偏高 4.2℃' },
@@ -1451,25 +1429,24 @@ const alarmList = document.getElementById('alarmList');
 function renderAlarms() {
   const now = new Date();
   const rows = ALARMS.map((a, i) => {
-    const t = new Date(now.getTime() - (i * 173 + 55) * 1000);
-    const hh = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
-    const c = a.lv === 'err' ? '#ef4444' : '#f5a524';
+    const hh = a.live ? cityNow().hm : hmAgo(i * 173 + 55);
+    const c = a.lv === 'err' ? '#ef4444' : a.info ? '#22d3ee' : '#f5a524';
     return `<div class="alarm flex items-start gap-2 py-[5px]">
       <span class="mt-[5px] h-1.5 w-1.5 rounded-full shrink-0" style="background:${c}"></span>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-1.5">
-          <span class="num text-[10.5px] text-cy">${a.src}</span>
-          <span class="text-[9px] text-mut truncate">${zh(a.zone)}</span>
+          <span class="num text-[10.5px] text-cy" data-i18n-skip>${esc(a.src)}</span>
+          <span class="text-[9px] text-mut truncate" data-i18n-skip>${esc(zh(a.zone))}</span>
           <span class="ml-auto num text-[9px] text-mut/70 shrink-0">${hh}</span>
         </div>
-        <div class="text-[10px] truncate" style="color:${a.lv === 'err' ? 'rgba(239,68,68,.92)' : 'rgba(245,165,36,.86)'}">${zh(a.msg)}</div>
+        <div class="text-[10px] truncate" data-i18n-skip style="color:${a.lv === 'err' ? 'rgba(239,68,68,.92)' : a.info ? 'rgba(109,138,163,.95)' : 'rgba(245,165,36,.86)'}">${esc(zh(a.msg))}</div>
       </div>
     </div>`;
   });
   alarmList.innerHTML = rows.join('');
   const errN = ALARMS.filter(a => a.lv === 'err').length;
   const el = document.getElementById('alarmCount');
-  el.textContent = ALARMS.length + zh(' 条');
+  el.textContent = ALARMS.length + (LANG === 'en' ? '' : ' 条');
   el.style.color = errN ? '#ef4444' : '#f5a524';
 }
 renderAlarms();
@@ -1671,6 +1648,13 @@ function updateData() {
     r.ct = Math.max(8, r.ct + (Math.random() - 0.5) * 0.6);
   }
 
+  /* 关联了监控对象的设备：状态取实时值 */
+  RECS.forEach((r) => {
+    const d = DEV_BY_ID[r.id];
+    const o = d && d.obj && LIVE.objects[d.obj];
+    if (o) r.status = liveStatus(o.st, r.status);
+  });
+
   /* 线体 WIP（线体上可见料数 × 全流程在制系数 ≈ 全厂在制品） */
   let wipRaw = 0;
   LINES.forEach(l => {
@@ -1693,11 +1677,11 @@ function updateData() {
   /* 综合 KPI */
   const errN = RECS.filter(r => r.status === 'err').length;
   const warnN = RECS.filter(r => r.status === 'warn').length;
-  const oee = Math.max(62, Math.min(93, 84.2 - errN * 3.4 - warnN * 0.8 + (Math.random() - 0.5) * 0.9));
+  const oee = Math.max(55, Math.min(97, OEE0 + 2.4 - errN * 3.4 - warnN * 0.8 + (Math.random() - 0.5) * 0.9));
   const uph = Math.round(1240 + (oee - 82.4) * 12 + (Math.random() - 0.5) * 18);
-  const yld = 98.6 - errN * 0.5 + (Math.random() - 0.5) * 0.2;
+  const yld = Math.min(99.9, YLD0 + 0.6 - errN * 0.5 + (Math.random() - 0.5) * 0.2);
   const ach = Math.max(60, Math.min(99, 91.4 + (Math.random() - 0.5) * 0.8));
-  const util = Math.max(60, Math.min(99, 88.2 - errN * 2.2 + (Math.random() - 0.5) * 0.6));
+  const util = Math.max(55, Math.min(99, UTIL0 + 2.2 - errN * 2.2 + (Math.random() - 0.5) * 0.6));
 
   document.getElementById('oeeVal').textContent = oee.toFixed(1);
   document.getElementById('oeeRing').style.setProperty('--deg', Math.round((oee / 100) * 360) + 'deg');
@@ -1709,20 +1693,20 @@ function updateData() {
   document.getElementById('bAch').style.width = ach + '%';
   document.getElementById('kWip').innerHTML = wipTotal + '<span class="text-[9px] text-mut ml-0.5">pcs</span>';
   document.getElementById('kUtil').innerHTML = util.toFixed(1) + '<span class="text-[9px] text-mut ml-0.5">%</span>';
-  document.getElementById('kFpy').innerHTML = (yld - 2.5).toFixed(1) + '<span class="text-[9px] text-mut ml-0.5">%</span>';
+  document.getElementById('kFpy').innerHTML = (FPY0 + (yld - YLD0) * 0.8).toFixed(1) + '<span class="text-[9px] text-mut ml-0.5">%</span>';
   document.getElementById('kDown').innerHTML = Math.round(42 + errN * 18) + '<span class="text-[9px] text-mut ml-0.5">min</span>';
 
   document.getElementById('kpiOnline').textContent = util.toFixed(1) + '%';
   document.getElementById('kpiWip').textContent = wipTotal;
   document.getElementById('kpiAch').textContent = ach.toFixed(1) + '%';
-  document.getElementById('hdrOut').textContent = (6842 + Math.round((Date.now() / 1000) % 300)).toLocaleString('en-US').replace(',', ' ');
+  document.getElementById('hdrOut').textContent = (OUT0 + Math.round((Date.now() / 1000) % 300)).toLocaleString('en-US').replace(',', ' ');
 
   SPARK.push(uph);
   if (SPARK.length > 40) SPARK.shift();
   renderSpark();
 
   /* 告警列表轻微轮转 */
-  if (Math.random() > 0.55) {
+  if (Math.random() > 0.55 && !ALARMS.some((a) => a.live)) {
     ALARMS.push(ALARMS.shift());
     renderAlarms();
   }
@@ -1746,10 +1730,9 @@ const v3 = new THREE.Vector3();
 const tmpV = new THREE.Vector3();
 
 function tickClock() {
-  const d = new Date();
-  clockEl.textContent = d.toLocaleTimeString(LANG === 'en' ? 'en-GB' : 'zh-CN', { hour12: false });
-  const wd = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
-  dateEl.textContent = zh(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 星期${wd}`);
+  const c = cityNow();
+  clockEl.textContent = c.time;
+  dateEl.textContent = c.date;
 }
 tickClock();
 setInterval(tickClock, 1000);
@@ -1924,6 +1907,14 @@ onResize();
   controls.target.set(v.target[0], v.target[1], v.target[2]);
   controls.update();
 })();
+
+(function fillStatic() {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('hdrName', SITE_TITLE); set('hdrSub', pickF(SITE, 'subtitle'));
+})();
+applyTheme3D({ THREE, scene, renderer });
+window.addEventListener('twinx-theme', () => applyTheme3D({ THREE, scene, renderer }));
+onLive(() => updateData());
 
 /* 一次性翻译静态 DOM（顶栏/面板/按钮/图例/初始列表） */
 translateAll();
