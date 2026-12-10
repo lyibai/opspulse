@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OpsPulse · 数字孪生</title>
+<link rel="stylesheet" href="/static/twinx/fonts.css" />
+<link rel="stylesheet" href="/static/twinx/production.css" />
+<link rel="stylesheet" href="/static/twinx/theme.css" />
+<script src="/static/twinx/boot.js"></script>
+</head>
+<body class="font-body text-txt">
+<div class="relative h-screen w-screen overflow-hidden flex flex-col">
+
+  <!-- ============ 顶栏 ============ -->
+  <header class="relative z-30 h-[54px] shrink-0 flex items-center gap-4 px-4 border-b border-line bg-ink2/90">
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="relative h-8 w-8 grid place-items-center shrink-0">
+        <div class="absolute inset-0 rounded-[3px] border border-cy/60 rotate-45"></div>
+        <div class="absolute inset-[7px] rounded-[1px] bg-cy/80"></div>
+      </div>
+      <div class="min-w-0">
+        <h1 class="text-[15px] font-medium tracking-[.06em] leading-tight truncate">洛阳制造基地 <span class="text-mut font-light">/</span> 产线与能源 <span class="text-mut font-light">·</span> 一厂 SMT 与总装车间</h1>
+        <p class="text-[10px] tracking-[.3em] text-mut/80 leading-tight">MES DIGITAL TWIN · PRODUCTION LINE 3D VISUALIZATION</p>
+      </div>
+    </div>
+
+    <div class="hidden md:flex items-center gap-1.5 ml-3 text-[11px] shrink-0">
+      <span class="h-1.5 w-1.5 rounded-full bg-ok pulse"></span>
+      <span class="text-ok/90 tracking-wider">产线运行中</span>
+      <span class="mx-1 h-3 w-px bg-line"></span>
+      <span class="text-mut">采集周期</span><span class="num text-cy">3s</span>
+      <span class="mx-1 h-3 w-px bg-line"></span>
+      <span class="text-mut">设备</span><span class="num text-cy">39</span><span class="text-mut">台</span>
+    </div>
+
+    <div class="ml-auto flex items-center gap-4 shrink-0">
+      <div class="hidden lg:flex items-center gap-3 text-[11px] text-mut">
+        <span>班次 <span class="num text-txt">白班 A</span></span>
+        <span>AGV <span class="num text-ok">3 在线</span></span>
+        <span>今日产量 <span class="num text-txt" id="hdrOut">6 842</span></span>
+      </div>
+      <div class="h-6 w-px bg-line hidden lg:block"></div>
+      <button id="langBtn" class="rounded-[2px] border border-line2 px-2 py-[5px] text-[10px] tracking-widest text-mut transition-colors hover:text-cy hover:border-cy" title="Switch language / 切换语言">EN</button>
+      <div class="text-right leading-none">
+        <div id="clock" class="num text-[17px] text-cy2 tracking-wider">00:00:00</div>
+        <div id="dateline" class="text-[10px] text-mut tracking-widest mt-0.5">2026-12-10 星期四</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ 主体 ============ -->
+  <main class="relative flex-1 min-h-0 flex">
+
+    <!-- 左侧面板 -->
+    <aside class="hidden md:flex w-[238px] xl:w-[258px] shrink-0 flex-col gap-2 p-2.5 overflow-hidden">
+      <section class="panel corner relative rounded-[3px] p-3 flex-1 min-h-0 flex flex-col">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">分区导航</h2>
+          <span class="num text-[10px] text-mut/70">12 ZONES</span>
+        </div>
+        <div class="mt-2 flex-1 min-h-0 overflow-y-auto scroll-none flex flex-col gap-[2px]" id="zoneNav"></div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">产线状态</h2>
+          <span class="num text-[10px] text-mut/70">LINE STATUS</span>
+        </div>
+        <div class="mt-2 flex flex-col gap-[7px] text-[11px]" id="lineList"></div>
+        <div class="mt-2.5 pt-2 border-t border-line/60 grid grid-cols-3 gap-1 text-center">
+          <div><div class="num text-[13px] text-ok" id="kpiOnline">97.4%</div><div class="text-[9px] text-mut">设备稼动</div></div>
+          <div><div class="num text-[13px] text-txt" id="kpiWip">386</div><div class="text-[9px] text-mut">在制品 WIP</div></div>
+          <div><div class="num text-[13px] text-cy" id="kpiAch">91.4%</div><div class="text-[9px] text-mut">计划达成</div></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 3D 舞台 -->
+    <section class="relative flex-1 min-w-0">
+      <div id="stage" class="absolute inset-0"></div>
+      <div id="labels" class="absolute inset-0 overflow-hidden pointer-events-none"></div>
+      <div class="absolute inset-0 pointer-events-none" style="background:radial-gradient(ellipse at 50% 46%, transparent 40%, rgba(3,7,12,.74) 100%)"></div>
+      <div class="absolute inset-x-0 top-0 h-16 pointer-events-none" style="background:linear-gradient(180deg, rgba(5,10,17,.85), transparent)"></div>
+      <div class="absolute inset-x-0 bottom-0 h-16 pointer-events-none" style="background:linear-gradient(0deg, rgba(5,10,17,.85), transparent)"></div>
+
+      <!-- 视角切换 -->
+      <div class="absolute left-3 top-3 z-20 flex flex-col gap-1.5">
+        <div class="panel rounded-[3px] p-1 flex items-center gap-1 flex-wrap">
+          <button class="btn-view on rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest" data-view="overview">全景</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="top">俯视</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="smt">SMT 线</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="storage">仓储区</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="agv">跟随 AGV</button>
+        </div>
+        <div class="panel rounded-[3px] px-2 py-[5px] text-[10px] text-mut flex items-center gap-2 max-w-[300px]">
+          <span class="num text-cy2 truncate" id="hint">拖拽旋转 · 滚轮缩放 · 点击设备查看详情</span>
+        </div>
+      </div>
+
+      <!-- 图例 -->
+      <div class="absolute left-3 bottom-3 z-20 panel rounded-[3px] px-2.5 py-2 flex items-center gap-3 text-[10px] text-mut">
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-ok inline-block"></i>运行</span>
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-warn inline-block"></i>待机 / 换线</span>
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-err inline-block"></i>故障停机</span>
+        <span class="w-px h-3 bg-line"></span>
+        <span class="num" id="camInfo">CAM · OVERVIEW</span>
+      </div>
+
+      <!-- 设备信息卡 -->
+      <div id="infoCard" class="absolute z-30 w-[246px] rounded-[3px] panel corner p-0 opacity-0 pointer-events-none" style="transform:translateY(6px)">
+        <div class="flex items-center justify-between px-2.5 py-1.5 border-b border-line/70">
+          <div class="flex items-baseline gap-1.5 min-w-0">
+            <span class="num text-[15px] font-bold text-cy truncate" id="icId">MNT-01</span>
+            <span class="text-[10px] text-mut truncate" id="icZone">SMT 主产线</span>
+          </div>
+          <span class="text-[10px] px-1.5 py-[1px] rounded-[2px] shrink-0 ml-1" id="icStatus">运行</span>
+        </div>
+        <div class="px-2.5 pt-1.5 pb-1 text-[11px] text-txt/90 truncate" id="icName">高速贴片机</div>
+        <div class="px-2.5 pb-1.5 grid grid-cols-3 gap-x-2 gap-y-1.5 text-[10.5px]">
+          <div><div class="text-mut">节拍 CT</div><div class="num text-[13px] text-txt" id="icCt">—</div></div>
+          <div><div class="text-mut">OEE</div><div class="num text-[13px] text-txt" id="icOee">—</div></div>
+          <div><div class="text-mut">良率</div><div class="num text-[13px] text-txt" id="icYld">—</div></div>
+        </div>
+        <div class="px-2.5 pb-2">
+          <div class="flex items-center justify-between text-[9.5px] text-mut mb-1">
+            <span>当前工单</span><span class="num text-cy2" id="icWo">—</span>
+          </div>
+          <div class="bar"><i id="icBar" class="bg-ok" style="width:0%"></i></div>
+          <div class="mt-1 flex justify-between text-[9.5px] text-mut"><span id="icNote">运行正常</span><span class="num" id="icUpd">—</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧面板 -->
+    <aside class="hidden lg:flex w-[286px] xl:w-[318px] shrink-0 flex-col gap-2 p-2.5 overflow-hidden">
+      <section class="panel corner relative rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">综合效率</h2>
+          <span class="num text-[10px] text-mut/70">OEE / TODAY</span>
+        </div>
+        <div class="mt-2 flex items-center gap-3">
+          <div class="relative h-[64px] w-[64px] shrink-0">
+            <div class="donut absolute inset-0 rounded-full" id="oeeRing" style="--deg:0deg"></div>
+            <div class="absolute inset-0 grid place-items-center">
+              <div class="text-center leading-none">
+                <div class="num text-[17px] text-cy" id="oeeVal">82.4</div>
+                <div class="text-[8px] text-mut tracking-widest mt-0.5">OEE %</div>
+              </div>
+            </div>
+          </div>
+          <div class="flex-1 min-w-0 flex flex-col gap-[5px]">
+            <div>
+              <div class="flex justify-between text-[10px] text-mut"><span>UPH 产出</span><span class="num text-txt" id="kUph">1 240</span></div>
+              <div class="bar mt-[3px]"><i class="bg-cy" id="bUph" style="width:82%"></i></div>
+            </div>
+            <div>
+              <div class="flex justify-between text-[10px] text-mut"><span>良率</span><span class="num text-txt" id="kYld">98.6%</span></div>
+              <div class="bar mt-[3px]"><i class="bg-ok" id="bYld" style="width:98%"></i></div>
+            </div>
+            <div>
+              <div class="flex justify-between text-[10px] text-mut"><span>计划达成</span><span class="num text-txt" id="kAch">91.4%</span></div>
+              <div class="bar mt-[3px]"><i class="bg-cy2" id="bAch" style="width:91%"></i></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">关键指标</h2>
+          <span class="num text-[10px] text-mut/70">KPI</span>
+        </div>
+        <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+          <div>
+            <div class="text-[10px] text-mut">在制品 WIP</div>
+            <div class="num text-[15px] text-txt leading-tight" id="kWip">386<span class="text-[9px] text-mut ml-0.5">pcs</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">设备稼动率</div>
+            <div class="num text-[15px] text-ok leading-tight" id="kUtil">88.2<span class="text-[9px] text-mut ml-0.5">%</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">直通率 FPY</div>
+            <div class="num text-[15px] text-txt leading-tight" id="kFpy">96.1<span class="text-[9px] text-mut ml-0.5">%</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">停机时长</div>
+            <div class="num text-[15px] text-warn leading-tight" id="kDown">42<span class="text-[9px] text-mut ml-0.5">min</span></div>
+          </div>
+        </div>
+        <div class="mt-2.5 pt-2 border-t border-line/60">
+          <div class="flex items-baseline justify-between">
+            <span class="text-[10px] text-mut">UPH 趋势 · 近 2 小时</span>
+            <span class="num text-[10px] text-cy" id="sparkNow">1 240/h</span>
+          </div>
+          <svg viewBox="0 0 260 44" preserveAspectRatio="none" class="w-full h-[44px] mt-1">
+            <defs>
+              <linearGradient id="gspark" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#22d3ee" stop-opacity=".34"/>
+                <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <polygon id="sparkFill" fill="url(#gspark)" points=""/>
+            <polyline id="sparkLine" fill="none" stroke="#22d3ee" stroke-width="1.4" points=""/>
+          </svg>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 flex-1 min-h-0 flex flex-col">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">实时告警</h2>
+          <span class="num text-[10px] text-err/90" id="alarmCount">5 条</span>
+        </div>
+        <div class="mt-1.5 flex-1 min-h-0 overflow-y-auto scroll-none flex flex-col divide-y divide-line/40" id="alarmList"></div>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<script src="/static/three-bundle.js"></script>
+<script type="module" src="/static/twinx/production.js"></script>
+</body>
+</html>

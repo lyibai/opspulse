@@ -1,0 +1,3576 @@
+{
+ "schema_version": "1.1",
+ "generated_at": "2026-12-10",
+ "generator": "tools/twinx/enrich_demo.py",
+ "description_zh": "OpsPulse Demo 数字孪生 8 站点数据集：字段与 5 个参考 UI 页面的数据结构对齐，含中英双语字段。",
+ "description_en": "OpsPulse demo digital-twin dataset for 8 sites; field names align with the 5 reference UI pages, bilingual.",
+ "themes": [
+  "dark",
+  "light-glass"
+ ],
+ "sites": [
+  {
+   "id": "brisbane-hq-dc",
+   "sort": 1,
+   "layout": "datacenter",
+   "name_zh": "布里斯班总部 · 数据中心",
+   "name_en": "Brisbane HQ · Data Center",
+   "subtitle_zh": "3F · 核心机房",
+   "subtitle_en": "3F · Core Data Hall",
+   "location": {
+    "city_zh": "布里斯班",
+    "city_en": "Brisbane",
+    "country": "Australia",
+    "tz": "Australia/Brisbane",
+    "floor": "3F",
+    "area_m2": 314.6
+   },
+   "dims": {
+    "w": 24.0,
+    "d": 13.1,
+    "h": 4.2,
+    "racks": 44,
+    "u_total": 1412
+   },
+   "kpi": [
+    {
+     "key": "pue",
+     "label_zh": "PUE",
+     "label_en": "PUE",
+     "value": 1.42,
+     "unit": "",
+     "tone": "warn"
+    },
+    {
+     "key": "power",
+     "label_zh": "总功率",
+     "label_en": "Total Power",
+     "value": 462,
+     "unit": "kW",
+     "tone": "ok"
+    },
+    {
+     "key": "temp",
+     "label_zh": "均温",
+     "label_en": "Avg Temp",
+     "value": 24.6,
+     "unit": "℃",
+     "tone": "cy"
+    },
+    {
+     "key": "avail",
+     "label_zh": "可用性",
+     "label_en": "Availability",
+     "value": 99.98,
+     "unit": "%",
+     "tone": "ok"
+    },
+    {
+     "key": "online",
+     "label_zh": "机柜在线率",
+     "label_en": "Rack Online",
+     "value": 100.0,
+     "unit": "%",
+     "tone": "ok"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "分区导航",
+     "group_en": "ZONES",
+     "items": [
+      {
+       "key": "z_cabling",
+       "label": "布线间",
+       "sub": "18 台",
+       "metric": "正常",
+       "view": "overview"
+      },
+      {
+       "key": "z_weak",
+       "label": "弱电机房",
+       "sub": "26 台",
+       "metric": "正常",
+       "view": "overview"
+      },
+      {
+       "key": "z_power",
+       "label": "UPS 和蓄电池室",
+       "sub": "6 台",
+       "metric": "正常",
+       "view": "overview"
+      },
+      {
+       "key": "z_ops",
+       "label": "运维区",
+       "sub": "—",
+       "metric": "—",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "基础设施",
+     "group_en": "INFRA",
+     "items": [
+      {
+       "key": "i_ups",
+       "label": "UPS 主机",
+       "sub": "Eaton 9PX · A/B",
+       "metric": "双机并联",
+       "view": "power"
+      },
+      {
+       "key": "i_batt",
+       "label": "蓄电池组",
+       "sub": "2 × 40 节",
+       "metric": "浮充",
+       "view": "power"
+      },
+      {
+       "key": "i_env",
+       "label": "动环监测",
+       "sub": "温湿度 / 漏水",
+       "metric": "正常",
+       "view": "env"
+      },
+      {
+       "key": "i_pac",
+       "label": "精密空调",
+       "sub": "PAC-01 / 02",
+       "metric": "运行",
+       "view": "env"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack_row_a",
+     "kind": "rack_row",
+     "id": "A 列",
+     "role_zh": "机柜列 · 12 台",
+     "role_en": "Rack Row A · 12 racks",
+     "model": "600×1200×2000 · 42U",
+     "status": "ok",
+     "metrics": {
+      "racks": 12,
+      "u_used": 372,
+      "power_kw": 118.4,
+      "temp": 24.4
+     }
+    },
+    {
+     "key": "rack_row_b",
+     "kind": "rack_row",
+     "id": "B 列",
+     "role_zh": "机柜列 · 12 台",
+     "role_en": "Rack Row B · 12 racks",
+     "model": "600×1200×2000 · 42U",
+     "status": "ok",
+     "metrics": {
+      "racks": 12,
+      "u_used": 391,
+      "power_kw": 124.6,
+      "temp": 24.7
+     }
+    },
+    {
+     "key": "rack_row_c",
+     "kind": "rack_row",
+     "id": "C 列",
+     "role_zh": "机柜列 · 10 台",
+     "role_en": "Rack Row C · 10 racks",
+     "model": "600×1200×2000 · 42U",
+     "status": "warn",
+     "metrics": {
+      "racks": 10,
+      "u_used": 318,
+      "power_kw": 102.2,
+      "temp": 25.4
+     }
+    },
+    {
+     "key": "rack_row_d",
+     "kind": "rack_row",
+     "id": "D 列",
+     "role_zh": "机柜列 · 10 台",
+     "role_en": "Rack Row D · 10 racks",
+     "model": "600×1200×2000 · 42U",
+     "status": "ok",
+     "metrics": {
+      "racks": 10,
+      "u_used": 331,
+      "power_kw": 116.8,
+      "temp": 24.5
+     }
+    },
+    {
+     "key": "ups_a",
+     "kind": "ups",
+     "id": "UPS-A",
+     "role_zh": "UPS 主机 · A 路",
+     "role_en": "UPS A · Feed A",
+     "model": "Eaton 9PX 20kVA · 并联",
+     "status": "ok",
+     "metrics": {
+      "load": 46,
+      "run": 32,
+      "vin": 400,
+      "mode": "双变换在线"
+     }
+    },
+    {
+     "key": "ups_b",
+     "kind": "ups",
+     "id": "UPS-B",
+     "role_zh": "UPS 主机 · B 路",
+     "role_en": "UPS B · Feed B",
+     "model": "Eaton 9PX 20kVA · 并联",
+     "status": "ok",
+     "metrics": {
+      "load": 44,
+      "run": 33,
+      "vin": 400,
+      "mode": "双变换在线"
+     }
+    },
+    {
+     "key": "batt",
+     "kind": "battery",
+     "id": "BATT-01",
+     "role_zh": "蓄电池组",
+     "role_en": "Battery Bank",
+     "model": "2 × 40 节 · 12V 100Ah",
+     "status": "ok",
+     "metrics": {
+      "soc": 100,
+      "temp": 23.8,
+      "years": "3 年 2 个月"
+     }
+    },
+    {
+     "key": "pac1",
+     "kind": "ac",
+     "id": "PAC-01",
+     "role_zh": "精密空调",
+     "role_en": "Precision AC",
+     "model": "35kW · 下送风 · EC 风机",
+     "status": "ok",
+     "metrics": {
+      "set_t": 22,
+      "ret_t": 24.4,
+      "load": 62
+     }
+    },
+    {
+     "key": "pac2",
+     "kind": "ac",
+     "id": "PAC-02",
+     "role_zh": "精密空调",
+     "role_en": "Precision AC",
+     "model": "35kW · 下送风 · EC 风机",
+     "status": "ok",
+     "metrics": {
+      "set_t": 22,
+      "ret_t": 24.6,
+      "load": 58
+     }
+    },
+    {
+     "key": "env",
+     "kind": "env",
+     "id": "ENV-01",
+     "role_zh": "动环主机",
+     "role_en": "Environment Unit",
+     "model": "温湿度 / 漏水 / 烟感",
+     "status": "ok",
+     "metrics": {
+      "temp": 24.6,
+      "hum": 48,
+      "leak": "无"
+     }
+    },
+    {
+     "key": "pdu",
+     "kind": "pdu",
+     "id": "PDU-A1",
+     "role_zh": "列头柜",
+     "role_en": "Busway PDU",
+     "model": "400A · 双路输入",
+     "status": "ok",
+     "metrics": {
+      "load": 48
+     }
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "BATT-01",
+     "zone_zh": "UPS 电池组",
+     "zone_en": "UPS Battery",
+     "msg_zh": "电池组已使用 3 年 2 个月，建议做容量检测",
+     "msg_en": "Battery in service 3 yr 2 mo — capacity test advised",
+     "ago_s": 56
+    },
+    {
+     "level": "warn",
+     "src": "C 列",
+     "zone_zh": "机柜进风",
+     "zone_en": "Rack Intake",
+     "msg_zh": "C 列平均进风 25.4℃，高于 B 列 0.7℃",
+     "msg_en": "Row C intake 25.4℃ — 0.7℃ above Row B",
+     "ago_s": 118
+    },
+    {
+     "level": "warn",
+     "src": "PAC-02",
+     "zone_zh": "回风温度",
+     "zone_en": "Return Air",
+     "msg_zh": "回风温度 26.1℃ 接近告警阈值 27℃",
+     "msg_en": "Return air 26.1℃ approaching 27℃ threshold",
+     "ago_s": 204
+    },
+    {
+     "level": "info",
+     "src": "ENV-01",
+     "zone_zh": "动环",
+     "zone_en": "Environment",
+     "msg_zh": "漏水检测正常，烟感无告警",
+     "msg_en": "No leak detected, smoke sensor clear",
+     "ago_s": 361
+    },
+    {
+     "level": "info",
+     "src": "PDU-A1",
+     "zone_zh": "列头柜",
+     "zone_en": "Busway PDU",
+     "msg_zh": "A 路负载 48%，B 路 46%，偏差 2%",
+     "msg_en": "Feed A 48% vs Feed B 46% — 2% imbalance",
+     "ago_s": 512
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       26,
+       20,
+       30
+      ],
+      "target": [
+       12,
+       0,
+       7
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       6,
+       2.2,
+       6
+      ],
+      "target": [
+       4,
+       1.2,
+       3
+      ]
+     }
+    },
+    {
+     "key": "power",
+     "label_zh": "供电区",
+     "label_en": "Power Zone",
+     "cam": {
+      "pos": [
+       26,
+       8,
+       14
+      ],
+      "target": [
+       19,
+       1,
+       8
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       14,
+       9,
+       20
+      ],
+      "target": [
+       12,
+       1,
+       7
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "luoyang-mfg",
+   "sort": 2,
+   "layout": "production",
+   "name_zh": "洛阳制造基地 · 产线与能源",
+   "name_en": "Luoyang Manufacturing Base · Line & Energy",
+   "subtitle_zh": "一厂 SMT 与总装车间",
+   "subtitle_en": "Plant 1 · SMT & Assembly Hall",
+   "location": {
+    "city_zh": "洛阳",
+    "city_en": "Luoyang",
+    "country": "China",
+    "tz": "Asia/Shanghai",
+    "floor": "1F",
+    "area_m2": 8600.0
+   },
+   "dims": {
+    "w": 120.0,
+    "d": 76.0,
+    "h": 6.5,
+    "devices": 39,
+    "lines": 4
+   },
+   "kpi": [
+    {
+     "key": "oee",
+     "label_zh": "综合效率 OEE",
+     "label_en": "Overall OEE",
+     "value": 86.4,
+     "unit": "%",
+     "tone": "cy"
+    },
+    {
+     "key": "yield",
+     "label_zh": "良率",
+     "label_en": "Yield",
+     "value": 99.2,
+     "unit": "%",
+     "tone": "ok"
+    },
+    {
+     "key": "fpy",
+     "label_zh": "直通率 FPY",
+     "label_en": "FPY",
+     "value": 97.8,
+     "unit": "%",
+     "tone": "ok"
+    },
+    {
+     "key": "util",
+     "label_zh": "设备稼动率",
+     "label_en": "Utilization",
+     "value": 91.0,
+     "unit": "%",
+     "tone": "ok"
+    },
+    {
+     "key": "output",
+     "label_zh": "今日产量",
+     "label_en": "Output Today",
+     "value": 12480,
+     "unit": "pcs",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "产线导航",
+     "group_en": "LINES",
+     "items": [
+      {
+       "key": "z_smt",
+       "label": "SMT 主产线",
+       "sub": "9 台",
+       "metric": "运行",
+       "view": "overview"
+      },
+      {
+       "key": "z_dip",
+       "label": "DIP / 组装线",
+       "sub": "6 台",
+       "metric": "运行",
+       "view": "overview"
+      },
+      {
+       "key": "z_long",
+       "label": "长线体区",
+       "sub": "14 台",
+       "metric": "换线",
+       "view": "overview"
+      },
+      {
+       "key": "z_east",
+       "label": "东侧设备群",
+       "sub": "12 台",
+       "metric": "运行",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "物流与仓储",
+     "group_en": "LOGISTICS",
+     "items": [
+      {
+       "key": "z_epc",
+       "label": "EPC 物料区",
+       "sub": "3 组",
+       "metric": "齐套",
+       "view": "warehouse"
+      },
+      {
+       "key": "z_high",
+       "label": "成品立体库",
+       "sub": "4 区",
+       "metric": "86%",
+       "view": "warehouse"
+      },
+      {
+       "key": "z_raw",
+       "label": "原料库",
+       "sub": "1 区",
+       "metric": "正常",
+       "view": "warehouse"
+      },
+      {
+       "key": "z_dock",
+       "label": "装卸月台",
+       "sub": "4 位",
+       "metric": "2 辆在卸",
+       "view": "warehouse"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "smt1",
+     "kind": "line",
+     "id": "SMT-01",
+     "role_zh": "SMT 主产线",
+     "role_en": "SMT Main Line",
+     "model": "贴片 + 回流焊 + AOI",
+     "status": "ok",
+     "metrics": {
+      "oee": 88.2,
+      "output": 4260,
+      "util": 93
+     }
+    },
+    {
+     "key": "smt2",
+     "kind": "line",
+     "id": "SMT-02",
+     "role_zh": "SMT 副产线",
+     "role_en": "SMT Line 2",
+     "model": "贴片 + 回流焊 + AOI",
+     "status": "ok",
+     "metrics": {
+      "oee": 85.6,
+      "output": 3980,
+      "util": 90
+     }
+    },
+    {
+     "key": "dip1",
+     "kind": "line",
+     "id": "DIP-01",
+     "role_zh": "DIP 插件线",
+     "role_en": "DIP Assembly",
+     "model": "插件 + 波峰焊",
+     "status": "ok",
+     "metrics": {
+      "oee": 82.4,
+      "output": 2140,
+      "util": 88
+     }
+    },
+    {
+     "key": "long1",
+     "kind": "line",
+     "id": "LNB-01",
+     "role_zh": "长线体 1",
+     "role_en": "Long Line 1",
+     "model": "总装 + 测试",
+     "status": "warn",
+     "metrics": {
+      "oee": 74.8,
+      "output": 1980,
+      "util": 76,
+      "note": "换线中"
+     }
+    },
+    {
+     "key": "agv1",
+     "kind": "agv",
+     "id": "AGV-01",
+     "role_zh": "潜伏式 AGV",
+     "role_en": "Underride AGV",
+     "model": "载重 500kg · 激光 SLAM",
+     "status": "ok",
+     "metrics": {
+      "battery": 78,
+      "trips": 146,
+      "speed": 0.9
+     }
+    },
+    {
+     "key": "agv2",
+     "kind": "agv",
+     "id": "AGV-02",
+     "role_zh": "潜伏式 AGV",
+     "role_en": "Underride AGV",
+     "model": "载重 500kg · 激光 SLAM",
+     "status": "ok",
+     "metrics": {
+      "battery": 64,
+      "trips": 138,
+      "speed": 0.85
+     }
+    },
+    {
+     "key": "hb",
+     "kind": "warehouse",
+     "id": "HB-01",
+     "role_zh": "成品立体库",
+     "role_en": "High-bay Store",
+     "model": "4 巷 × 12 层 · 3 840 货位",
+     "status": "ok",
+     "metrics": {
+      "occupancy": 86,
+      "picks": 1024
+     }
+    },
+    {
+     "key": "epc",
+     "kind": "warehouse",
+     "id": "EPC-101",
+     "role_zh": "EPC 物料区",
+     "role_en": "EPC Storage",
+     "model": "3 组 · 齐套配送",
+     "status": "ok",
+     "metrics": {
+      "kits": 42,
+      "shortage": 0
+     }
+    },
+    {
+     "key": "dock",
+     "kind": "dock",
+     "id": "DOCK-01",
+     "role_zh": "装卸月台",
+     "role_en": "Loading Dock",
+     "model": "4 月台位",
+     "status": "ok",
+     "metrics": {
+      "trucks": 2,
+      "boxes_today": 1284
+     }
+    },
+    {
+     "key": "energy",
+     "kind": "energy",
+     "id": "EN-MAIN",
+     "role_zh": "能源总表",
+     "role_en": "Main Energy Meter",
+     "model": "10kV 进线 · 分项计量",
+     "status": "ok",
+     "metrics": {
+      "kw": 1860,
+      "kwh_today": 12480,
+      "pue_like": 1.0
+     }
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "LNB-01",
+     "zone_zh": "长线体区",
+     "zone_en": "Long Lines",
+     "msg_zh": "换线中，OEE 74.8% 低于目标 82%",
+     "msg_en": "Changeover in progress — OEE 74.8% vs 82% target",
+     "ago_s": 42
+    },
+    {
+     "level": "warn",
+     "src": "SMT-02",
+     "zone_zh": "贴片机",
+     "zone_en": "Mounter",
+     "msg_zh": "1 号贴片头吸嘴真空偏低，建议保养",
+     "msg_en": "Nozzle vacuum low on head #1 — maintenance advised",
+     "ago_s": 168
+    },
+    {
+     "level": "info",
+     "src": "HB-01",
+     "zone_zh": "立体库",
+     "zone_en": "High-bay",
+     "msg_zh": "库位占用 86%，接近 90% 预警线",
+     "msg_en": "Occupancy 86% — near the 90% warning line",
+     "ago_s": 302
+    },
+    {
+     "level": "info",
+     "src": "AGV-02",
+     "zone_zh": "AGV",
+     "zone_en": "AGV",
+     "msg_zh": "电量 64%，将于低峰期自动回充",
+     "msg_en": "Battery 64% — auto-recharge scheduled off-peak",
+     "ago_s": 455
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "车间全景",
+     "label_en": "Hall Overview",
+     "cam": {
+      "pos": [
+       60,
+       52,
+       96
+      ],
+      "target": [
+       60,
+       0,
+       38
+      ]
+     }
+    },
+    {
+     "key": "line",
+     "label_zh": "产线特写",
+     "label_en": "Line Close-up",
+     "cam": {
+      "pos": [
+       30,
+       14,
+       26
+      ],
+      "target": [
+       21,
+       2,
+       12
+      ]
+     }
+    },
+    {
+     "key": "warehouse",
+     "label_zh": "仓储区",
+     "label_en": "Warehouse",
+     "cam": {
+      "pos": [
+       70,
+       34,
+       84
+      ],
+      "target": [
+       58,
+       0,
+       50
+      ]
+     }
+    },
+    {
+     "key": "dock",
+     "label_zh": "装卸月台",
+     "label_en": "Loading Dock",
+     "cam": {
+      "pos": [
+       50,
+       16,
+       92
+      ],
+      "target": [
+       50,
+       0,
+       71
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "beijing-rd",
+   "sort": 3,
+   "layout": "branch_room",
+   "name_zh": "北京研发中心 · 机房",
+   "name_en": "Beijing R&D Center · Server Room",
+   "subtitle_zh": "5F · 研发机房",
+   "subtitle_en": "5F · R&D Server Room",
+   "location": {
+    "city_zh": "北京",
+    "city_en": "Beijing",
+    "country": "China",
+    "tz": "Asia/Shanghai",
+    "floor": "5F",
+    "area_m2": 38.0
+   },
+   "dims": {
+    "w": 7.2,
+    "d": 5.2,
+    "h": 2.9,
+    "racks": 2,
+    "u_total": 84
+   },
+   "kpi": [
+    {
+     "key": "u",
+     "label_zh": "U 位占用",
+     "label_en": "U Usage",
+     "value": 29,
+     "unit": "/84",
+     "tone": "cy"
+    },
+    {
+     "key": "srv",
+     "label_zh": "服务器在线",
+     "label_en": "Servers Online",
+     "value": 9,
+     "unit": "/9",
+     "tone": "ok"
+    },
+    {
+     "key": "lat",
+     "label_zh": "到集团时延",
+     "label_en": "HQ Latency",
+     "value": 12,
+     "unit": "ms",
+     "tone": "ok"
+    },
+    {
+     "key": "temp",
+     "label_zh": "机房温度",
+     "label_en": "Room Temp",
+     "value": 23.8,
+     "unit": "℃",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "概览",
+     "group_en": "OVERVIEW",
+     "view": "overview",
+     "items": [
+      {
+       "key": "overview",
+       "label_zh": "机房全景",
+       "label_en": "Room Overview",
+       "sub": "ROOM · 7.2×5.2×2.9",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R01",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack1",
+       "label_zh": "R01 · 42U 机柜",
+       "label_en": "R01 · 42U Rack",
+       "sub": "18U / 42U"
+      },
+      {
+       "key": "srv_a",
+       "label_zh": "BJ-SRV-01",
+       "label_en": "BJ-SRV-01",
+       "sub_zh": "编译构建",
+       "sub_en": "Build Farm"
+      },
+      {
+       "key": "srv_b",
+       "label_zh": "BJ-SRV-02",
+       "label_en": "BJ-SRV-02",
+       "sub_zh": "代码仓库",
+       "sub_en": "Git Server"
+      },
+      {
+       "key": "srv3",
+       "label_zh": "BJ-SRV-03",
+       "label_en": "BJ-SRV-03",
+       "sub_zh": "文件服务",
+       "sub_en": "File Service"
+      },
+      {
+       "key": "srv4",
+       "label_zh": "BJ-SRV-04",
+       "label_en": "BJ-SRV-04",
+       "sub_zh": "域控 / DNS",
+       "sub_en": "DC / DNS"
+      },
+      {
+       "key": "srv5",
+       "label_zh": "BJ-SRV-05",
+       "label_en": "BJ-SRV-05",
+       "sub_zh": "备份归档",
+       "sub_en": "Backup Archive"
+      },
+      {
+       "key": "srv6",
+       "label_zh": "BJ-SRV-06",
+       "label_en": "BJ-SRV-06",
+       "sub_zh": "监控 NVR",
+       "sub_en": "NVR Monitoring"
+      },
+      {
+       "key": "sw2",
+       "label_zh": "CORE-SW-02",
+       "label_en": "CORE-SW-02",
+       "sub_zh": "堆叠备 · 上联集团",
+       "sub_en": "Stack Backup · Uplink HQ"
+      },
+      {
+       "key": "sw1",
+       "label_zh": "CORE-SW-01",
+       "label_en": "CORE-SW-01",
+       "sub_zh": "堆叠主 · 上联",
+       "sub_en": "Stack Master · Uplink"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R02",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack2",
+       "label_zh": "R02 · 42U 机柜",
+       "label_en": "R02 · 42U Rack",
+       "sub": "11U / 42U"
+      },
+      {
+       "key": "srv7",
+       "label_zh": "BJ-SRV-07",
+       "label_en": "BJ-SRV-07",
+       "sub_zh": "应用服务",
+       "sub_en": "App Server"
+      },
+      {
+       "key": "srv8",
+       "label_zh": "BJ-SRV-08",
+       "label_en": "BJ-SRV-08",
+       "sub_zh": "数据库",
+       "sub_en": "Database"
+      },
+      {
+       "key": "nas1",
+       "label_zh": "BJ-NAS-01",
+       "label_en": "BJ-NAS-01",
+       "sub_zh": "存储 · NAS",
+       "sub_en": "Storage · NAS"
+      },
+      {
+       "key": "sw3",
+       "label_zh": "ACC-SW-03",
+       "label_en": "ACC-SW-03",
+       "sub_zh": "接入交换",
+       "sub_en": "Access Switch"
+      }
+     ]
+    },
+    {
+     "group_zh": "网络与上联",
+     "group_en": "NETWORK",
+     "view": "wan",
+     "items": [
+      {
+       "key": "wan",
+       "label_zh": "上联集团专线",
+       "label_en": "Uplink to HQ",
+       "sub_zh": "SD-WAN · 1 Gbps",
+       "sub_en": "SD-WAN · 1 Gbps"
+      },
+      {
+       "key": "odf",
+       "label_zh": "ODF-01",
+       "label_en": "ODF-01",
+       "sub_zh": "光端盒 · 上联出口",
+       "sub_en": "ODF · Uplink Egress"
+      }
+     ]
+    },
+    {
+     "group_zh": "环境设施",
+     "group_en": "FACILITY",
+     "view": "env",
+     "items": [
+      {
+       "key": "ups",
+       "label_zh": "UPS-01",
+       "label_en": "UPS-01",
+       "sub_zh": "机架式 UPS",
+       "sub_en": "Rack UPS"
+      },
+      {
+       "key": "ac",
+       "label_zh": "AC-01",
+       "label_en": "AC-01",
+       "sub_zh": "机房空调",
+       "sub_en": "Room AC"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack1",
+     "kind": "rack",
+     "id": "R01",
+     "role_zh": "42U 标准机柜",
+     "role_en": "42U Standard Rack",
+     "model": "600×900×2000 · 42U",
+     "status": "ok",
+     "u_total": 42,
+     "metrics": {
+      "u_used": 18,
+      "power_kw": 2.4,
+      "temp": 23.6
+     }
+    },
+    {
+     "key": "rack2",
+     "kind": "rack",
+     "id": "R02",
+     "role_zh": "42U 标准机柜",
+     "role_en": "42U Standard Rack",
+     "model": "600×900×2000 · 42U",
+     "status": "warn",
+     "u_total": 42,
+     "metrics": {
+      "u_used": 11,
+      "power_kw": 1.6,
+      "temp": 24.2
+     }
+    },
+    {
+     "key": "srv_a",
+     "kind": "server",
+     "id": "BJ-SRV-01",
+     "role_zh": "编译构建",
+     "role_en": "Build Farm",
+     "model": "R650 · 32C/128G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 11,
+     "h": 2,
+     "metrics": {
+      "cpu": 64,
+      "mem": 72,
+      "up": "88 天 06 时",
+      "ip": "10.20.5.11"
+     }
+    },
+    {
+     "key": "srv_b",
+     "kind": "server",
+     "id": "BJ-SRV-02",
+     "role_zh": "代码仓库",
+     "role_en": "Git Server",
+     "model": "R450 · 16C/64G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 13,
+     "h": 2,
+     "metrics": {
+      "cpu": 38,
+      "mem": 54,
+      "up": "132 天 11 时",
+      "ip": "10.20.5.12"
+     }
+    },
+    {
+     "key": "srv3",
+     "kind": "server",
+     "id": "BJ-SRV-03",
+     "role_zh": "文件服务",
+     "role_en": "File Service",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 15,
+     "h": 2,
+     "metrics": {
+      "cpu": 33,
+      "mem": 45,
+      "up": "118 天 09 时",
+      "ip": "10.20.5.13"
+     }
+    },
+    {
+     "key": "srv4",
+     "kind": "server",
+     "id": "BJ-SRV-04",
+     "role_zh": "域控 / DNS",
+     "role_en": "DC / DNS",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 17,
+     "h": 2,
+     "metrics": {
+      "cpu": 36,
+      "mem": 42,
+      "up": "217 天 11 时",
+      "ip": "10.20.5.14"
+     }
+    },
+    {
+     "key": "srv5",
+     "kind": "server",
+     "id": "BJ-SRV-05",
+     "role_zh": "备份归档",
+     "role_en": "Backup Archive",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 19,
+     "h": 2,
+     "metrics": {
+      "cpu": 52,
+      "mem": 44,
+      "up": "174 天 21 时",
+      "ip": "10.20.5.15"
+     }
+    },
+    {
+     "key": "srv6",
+     "kind": "server",
+     "id": "BJ-SRV-06",
+     "role_zh": "监控 NVR",
+     "role_en": "NVR Monitoring",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 21,
+     "h": 2,
+     "metrics": {
+      "cpu": 63,
+      "mem": 46,
+      "up": "127 天 17 时",
+      "ip": "10.20.5.16"
+     }
+    },
+    {
+     "key": "srv7",
+     "kind": "server",
+     "id": "BJ-SRV-07",
+     "role_zh": "应用服务",
+     "role_en": "App Server",
+     "model": "R450 · 16C/64G",
+     "status": "ok",
+     "rack": "rack2",
+     "u": 11,
+     "h": 2,
+     "metrics": {
+      "cpu": 54,
+      "mem": 39,
+      "up": "140 天 17 时",
+      "ip": "10.20.5.17"
+     }
+    },
+    {
+     "key": "srv8",
+     "kind": "server",
+     "id": "BJ-SRV-08",
+     "role_zh": "数据库",
+     "role_en": "Database",
+     "model": "R650 · 24C/128G",
+     "status": "ok",
+     "rack": "rack2",
+     "u": 13,
+     "h": 2,
+     "metrics": {
+      "cpu": 59,
+      "mem": 40,
+      "up": "74 天 14 时",
+      "ip": "10.20.5.18"
+     }
+    },
+    {
+     "key": "nas1",
+     "kind": "server",
+     "id": "BJ-NAS-01",
+     "role_zh": "存储 · NAS",
+     "role_en": "Storage · NAS",
+     "model": "PowerVault ME5 · 24×8T",
+     "status": "warn",
+     "rack": "rack2",
+     "u": 15,
+     "h": 2,
+     "metrics": {
+      "cpu": 58,
+      "mem": 66,
+      "up": "301 天 02 时",
+      "ip": "10.20.5.40"
+     }
+    },
+    {
+     "key": "sw1",
+     "kind": "switch",
+     "id": "CORE-SW-01",
+     "role_zh": "堆叠主 · 上联",
+     "role_en": "Stack Master · Uplink",
+     "model": "S5735 · 48GE",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 31,
+     "h": 1,
+     "metrics": {
+      "util": 22,
+      "ports": "14 / 48"
+     }
+    },
+    {
+     "key": "sw2",
+     "kind": "switch",
+     "id": "CORE-SW-02",
+     "role_zh": "堆叠备 · 上联集团",
+     "role_en": "Stack Backup · Uplink HQ",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "ok",
+     "rack": "rack1",
+     "u": 30,
+     "h": 1,
+     "metrics": {
+      "util": 22,
+      "ports": "11 / 24"
+     }
+    },
+    {
+     "key": "sw3",
+     "kind": "switch",
+     "id": "ACC-SW-03",
+     "role_zh": "接入交换",
+     "role_en": "Access Switch",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "ok",
+     "rack": "rack2",
+     "u": 31,
+     "h": 1,
+     "metrics": {
+      "util": 27,
+      "ports": "5 / 24"
+     }
+    },
+    {
+     "key": "ups",
+     "kind": "ups",
+     "id": "UPS-01",
+     "role_zh": "机架式 UPS",
+     "role_en": "Rack UPS",
+     "model": "6kVA · 在线式",
+     "status": "ok",
+     "metrics": {
+      "load": 38,
+      "run": 24,
+      "vin": 220
+     }
+    },
+    {
+     "key": "ac",
+     "kind": "ac",
+     "id": "AC-01",
+     "role_zh": "机房空调",
+     "role_en": "Room AC",
+     "model": "12kW · 风冷",
+     "status": "ok",
+     "metrics": {
+      "set_t": 22,
+      "ret_t": 23.8,
+      "load": 56
+     }
+    },
+    {
+     "key": "wan",
+     "kind": "wan",
+     "id": "WAN-HQ",
+     "role_zh": "集团总部 · WAN",
+     "role_en": "Group HQ · WAN",
+     "model": "SD-WAN · 1 Gbps",
+     "status": "ok",
+     "metrics": {
+      "up": 15.3,
+      "down": 34.2,
+      "lat": 12,
+      "loss": 0.0
+     },
+     "bw": "1 Gbps"
+    },
+    {
+     "key": "odf",
+     "kind": "odf",
+     "id": "ODF-01",
+     "role_zh": "光端盒 · 上联出口",
+     "role_en": "ODF · Uplink Egress",
+     "model": "12 芯单模 · SC/UPC",
+     "status": "ok",
+     "metrics": {
+      "rx": "-8.9 dBm",
+      "tx": "-2.2 dBm",
+      "used": "2 芯"
+     }
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "R02",
+     "zone_zh": "机柜进风",
+     "zone_en": "Rack Intake",
+     "msg_zh": "进风温度 24.2℃，高于设定值 1.4℃",
+     "msg_en": "Intake 24.2℃ — 1.4℃ above setpoint",
+     "ago_s": 74
+    },
+    {
+     "level": "info",
+     "src": "BJ-SRV-02",
+     "zone_zh": "备份任务",
+     "zone_en": "Backup Job",
+     "msg_zh": "夜间备份完成，用时 46 分钟",
+     "msg_en": "Nightly backup finished in 46 min",
+     "ago_s": 288
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       9,
+       6,
+       9
+      ],
+      "target": [
+       0,
+       1,
+       0
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       1.2,
+       1.6,
+       2.2
+      ],
+      "target": [
+       0,
+       1,
+       -1
+      ]
+     }
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联链路",
+     "label_en": "Uplink",
+     "cam": {
+      "pos": [
+       6,
+       5,
+       4
+      ],
+      "target": [
+       3,
+       2.4,
+       -1.5
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       5,
+       2.4,
+       5
+      ],
+      "target": [
+       0,
+       1.6,
+       0
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "shenzhen-ops",
+   "sort": 4,
+   "layout": "branch_room",
+   "name_zh": "深圳运营中心",
+   "name_en": "Shenzhen Operations Center",
+   "subtitle_zh": "8F · 网络间",
+   "subtitle_en": "8F · Network Room",
+   "location": {
+    "city_zh": "深圳",
+    "city_en": "Shenzhen",
+    "country": "China",
+    "tz": "Asia/Shanghai",
+    "floor": "8F",
+    "area_m2": 22.0
+   },
+   "dims": {
+    "w": 5.0,
+    "d": 4.0,
+    "h": 2.8,
+    "racks": 1,
+    "u_total": 42
+   },
+   "kpi": [
+    {
+     "key": "u",
+     "label_zh": "U 位占用",
+     "label_en": "U Usage",
+     "value": 14,
+     "unit": "/42",
+     "tone": "cy"
+    },
+    {
+     "key": "srv",
+     "label_zh": "服务器在线",
+     "label_en": "Servers Online",
+     "value": 4,
+     "unit": "/4",
+     "tone": "ok"
+    },
+    {
+     "key": "lat",
+     "label_zh": "到集团时延",
+     "label_en": "HQ Latency",
+     "value": 6,
+     "unit": "ms",
+     "tone": "ok"
+    },
+    {
+     "key": "term",
+     "label_zh": "AP 在线终端",
+     "label_en": "AP Clients",
+     "value": 12,
+     "unit": "",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "概览",
+     "group_en": "OVERVIEW",
+     "view": "overview",
+     "items": [
+      {
+       "key": "overview",
+       "label_zh": "机房全景",
+       "label_en": "Room Overview",
+       "sub": "ROOM · 5×4×2.8",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R01",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack",
+       "label_zh": "R01 · 42U 机柜",
+       "label_en": "R01 · 42U Rack",
+       "sub": "14U / 42U"
+      },
+      {
+       "key": "srv1",
+       "label_zh": "SZ-SRV-01",
+       "label_en": "SZ-SRV-01",
+       "sub_zh": "呼叫平台",
+       "sub_en": "Contact Center"
+      },
+      {
+       "key": "srv2",
+       "label_zh": "SZ-SRV-02",
+       "label_en": "SZ-SRV-02",
+       "sub_zh": "文件服务",
+       "sub_en": "File Service"
+      },
+      {
+       "key": "srv3",
+       "label_zh": "SZ-SRV-03",
+       "label_en": "SZ-SRV-03",
+       "sub_zh": "备份归档",
+       "sub_en": "Backup Archive"
+      },
+      {
+       "key": "srv4",
+       "label_zh": "SZ-SRV-04",
+       "label_en": "SZ-SRV-04",
+       "sub_zh": "监控 NVR",
+       "sub_en": "NVR Monitoring"
+      },
+      {
+       "key": "sw2",
+       "label_zh": "CORE-SW-02",
+       "label_en": "CORE-SW-02",
+       "sub_zh": "堆叠备 · 上联集团",
+       "sub_en": "Stack Backup · Uplink HQ"
+      },
+      {
+       "key": "sw1",
+       "label_zh": "CORE-SW-01",
+       "label_en": "CORE-SW-01",
+       "sub_zh": "堆叠主 · 上联",
+       "sub_en": "Stack Master · Uplink"
+      }
+     ]
+    },
+    {
+     "group_zh": "网络与上联",
+     "group_en": "NETWORK",
+     "view": "wan",
+     "items": [
+      {
+       "key": "odf",
+       "label_zh": "ODF-01",
+       "label_en": "ODF-01",
+       "sub_zh": "光端盒",
+       "sub_en": "ODF"
+      },
+      {
+       "key": "wan",
+       "label_zh": "上联集团专线",
+       "label_en": "Uplink to HQ",
+       "sub_zh": "MPLS VPN · 500 Mbps",
+       "sub_en": "MPLS VPN · 500 Mbps"
+      }
+     ]
+    },
+    {
+     "group_zh": "环境设施",
+     "group_en": "FACILITY",
+     "view": "env",
+     "items": [
+      {
+       "key": "ups",
+       "label_zh": "UPS-01",
+       "label_en": "UPS-01",
+       "sub_zh": "塔式 UPS",
+       "sub_en": "Tower UPS"
+      },
+      {
+       "key": "ac",
+       "label_zh": "AC-01",
+       "label_en": "AC-01",
+       "sub_zh": "壁挂空调",
+       "sub_en": "Wall AC"
+      },
+      {
+       "key": "ap",
+       "label_zh": "AP-01",
+       "label_en": "AP-01",
+       "sub_zh": "无线接入点",
+       "sub_en": "Wireless AP"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack",
+     "kind": "rack",
+     "id": "R01",
+     "role_zh": "42U 标准机柜",
+     "role_en": "42U Standard Rack",
+     "model": "600×900×2000 · 42U",
+     "status": "ok",
+     "u_total": 42,
+     "metrics": {
+      "u_used": 14,
+      "power_kw": 1.8,
+      "temp": 23.9
+     }
+    },
+    {
+     "key": "srv1",
+     "kind": "server",
+     "id": "SZ-SRV-01",
+     "role_zh": "呼叫平台",
+     "role_en": "Contact Center",
+     "model": "R450 · 12C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 11,
+     "h": 2,
+     "metrics": {
+      "cpu": 46,
+      "mem": 58,
+      "up": "76 天 03 时",
+      "ip": "10.36.2.11"
+     }
+    },
+    {
+     "key": "srv2",
+     "kind": "server",
+     "id": "SZ-SRV-02",
+     "role_zh": "文件服务",
+     "role_en": "File Service",
+     "model": "R350 · 8C/16G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 13,
+     "h": 2,
+     "metrics": {
+      "cpu": 29,
+      "mem": 47,
+      "up": "164 天 09 时",
+      "ip": "10.36.2.12"
+     }
+    },
+    {
+     "key": "srv3",
+     "kind": "server",
+     "id": "SZ-SRV-03",
+     "role_zh": "备份归档",
+     "role_en": "Backup Archive",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 15,
+     "h": 2,
+     "metrics": {
+      "cpu": 54,
+      "mem": 61,
+      "up": "251 天 01 时",
+      "ip": "10.36.2.13"
+     }
+    },
+    {
+     "key": "srv4",
+     "kind": "server",
+     "id": "SZ-SRV-04",
+     "role_zh": "监控 NVR",
+     "role_en": "NVR Monitoring",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 17,
+     "h": 2,
+     "metrics": {
+      "cpu": 40,
+      "mem": 60,
+      "up": "164 天 07 时",
+      "ip": "10.36.2.14"
+     }
+    },
+    {
+     "key": "sw1",
+     "kind": "switch",
+     "id": "CORE-SW-01",
+     "role_zh": "堆叠主 · 上联",
+     "role_en": "Stack Master · Uplink",
+     "model": "S5735 · 24GE",
+     "status": "ok",
+     "rack": "rack",
+     "u": 31,
+     "h": 1,
+     "metrics": {
+      "util": 24,
+      "ports": "8 / 24"
+     }
+    },
+    {
+     "key": "sw2",
+     "kind": "switch",
+     "id": "CORE-SW-02",
+     "role_zh": "堆叠备 · 上联集团",
+     "role_en": "Stack Backup · Uplink HQ",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "ok",
+     "rack": "rack",
+     "u": 30,
+     "h": 1,
+     "metrics": {
+      "util": 15,
+      "ports": "12 / 24"
+     }
+    },
+    {
+     "key": "odf",
+     "kind": "odf",
+     "id": "ODF-01",
+     "role_zh": "光端盒",
+     "role_en": "ODF",
+     "model": "12 芯单模",
+     "status": "ok",
+     "metrics": {
+      "rx": "-9.2 dBm",
+      "tx": "-2.4 dBm"
+     }
+    },
+    {
+     "key": "ups",
+     "kind": "ups",
+     "id": "UPS-01",
+     "role_zh": "塔式 UPS",
+     "role_en": "Tower UPS",
+     "model": "3kVA · 在线式",
+     "status": "ok",
+     "metrics": {
+      "load": 36,
+      "run": 28,
+      "vin": 220
+     }
+    },
+    {
+     "key": "ac",
+     "kind": "ac",
+     "id": "AC-01",
+     "role_zh": "壁挂空调",
+     "role_en": "Wall AC",
+     "model": "2.5kW · 单冷",
+     "status": "ok",
+     "metrics": {
+      "set_t": 23,
+      "ret_t": 23.9,
+      "load": 48
+     }
+    },
+    {
+     "key": "ap",
+     "kind": "ap",
+     "id": "AP-01",
+     "role_zh": "无线接入点",
+     "role_en": "Wireless AP",
+     "model": "Wi-Fi 6 · 吸顶",
+     "status": "ok",
+     "metrics": {
+      "clients": 12,
+      "ch": "5G · CH 44",
+      "rssi": -56
+     }
+    },
+    {
+     "key": "wan",
+     "kind": "wan",
+     "id": "WAN-HQ",
+     "role_zh": "集团总部 · WAN",
+     "role_en": "Group HQ · WAN",
+     "model": "MPLS VPN · 500 Mbps",
+     "status": "ok",
+     "metrics": {
+      "up": 12.4,
+      "down": 32.6,
+      "lat": 6,
+      "loss": 0.0
+     },
+     "bw": "500 Mbps"
+    }
+   ],
+   "alarms": [
+    {
+     "level": "info",
+     "src": "SZ-SRV-01",
+     "zone_zh": "呼叫平台",
+     "zone_en": "Contact Center",
+     "msg_zh": "会话并发 128，CPU 46%，运行平稳",
+     "msg_en": "128 concurrent sessions — CPU 46%, steady",
+     "ago_s": 96
+    },
+    {
+     "level": "info",
+     "src": "ODF-01",
+     "zone_zh": "上联专线",
+     "zone_en": "Uplink",
+     "msg_zh": "到集团时延 6 ms，抖动 0.4 ms",
+     "msg_en": "HQ latency 6 ms — jitter 0.4 ms",
+     "ago_s": 244
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       8,
+       5.5,
+       8.5
+      ],
+      "target": [
+       0,
+       1.2,
+       0
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       1.1,
+       1.6,
+       2.0
+      ],
+      "target": [
+       -0.8,
+       1.0,
+       -1.2
+      ]
+     }
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联链路",
+     "label_en": "Uplink",
+     "cam": {
+      "pos": [
+       5.4,
+       4.2,
+       3.4
+      ],
+      "target": [
+       2.2,
+       2.4,
+       -1.4
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       4.4,
+       2.2,
+       4.6
+      ],
+      "target": [
+       0,
+       1.5,
+       0
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "sydney-office",
+   "sort": 5,
+   "layout": "branch_room",
+   "name_zh": "悉尼办公室",
+   "name_en": "Sydney Office",
+   "subtitle_zh": "12F · 弱电间",
+   "subtitle_en": "12F · IDF Room",
+   "location": {
+    "city_zh": "悉尼",
+    "city_en": "Sydney",
+    "country": "Australia",
+    "tz": "Australia/Sydney",
+    "floor": "12F",
+    "area_m2": 12.0
+   },
+   "dims": {
+    "w": 3.6,
+    "d": 3.0,
+    "h": 2.7,
+    "racks": 1,
+    "u_total": 24
+   },
+   "kpi": [
+    {
+     "key": "u",
+     "label_zh": "U 位占用",
+     "label_en": "U Usage",
+     "value": 9,
+     "unit": "/24",
+     "tone": "cy"
+    },
+    {
+     "key": "srv",
+     "label_zh": "服务器在线",
+     "label_en": "Servers Online",
+     "value": 2,
+     "unit": "/2",
+     "tone": "ok"
+    },
+    {
+     "key": "lat",
+     "label_zh": "到集团时延",
+     "label_en": "HQ Latency",
+     "value": 14,
+     "unit": "ms",
+     "tone": "ok"
+    },
+    {
+     "key": "term",
+     "label_zh": "AP 在线终端",
+     "label_en": "AP Clients",
+     "value": 9,
+     "unit": "",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "概览",
+     "group_en": "OVERVIEW",
+     "view": "overview",
+     "items": [
+      {
+       "key": "overview",
+       "label_zh": "机房全景",
+       "label_en": "Room Overview",
+       "sub": "ROOM · 3.6×3×2.7",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R01",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack",
+       "label_zh": "R01 · 24U 机柜",
+       "label_en": "R01 · 24U Rack",
+       "sub": "9U / 24U"
+      },
+      {
+       "key": "srv1",
+       "label_zh": "SY-SRV-01",
+       "label_en": "SY-SRV-01",
+       "sub_zh": "办公文件服务",
+       "sub_en": "Office File Server"
+      },
+      {
+       "key": "srv2",
+       "label_zh": "SY-SRV-02",
+       "label_en": "SY-SRV-02",
+       "sub_zh": "备份归档",
+       "sub_en": "Backup Archive"
+      },
+      {
+       "key": "sw1",
+       "label_zh": "SW-01",
+       "label_en": "SW-01",
+       "sub_zh": "接入交换机",
+       "sub_en": "Access Switch"
+      }
+     ]
+    },
+    {
+     "group_zh": "网络与上联",
+     "group_en": "NETWORK",
+     "view": "wan",
+     "items": [
+      {
+       "key": "wan",
+       "label_zh": "上联集团专线",
+       "label_en": "Uplink to HQ",
+       "sub_zh": "IPsec VPN · 100 Mbps",
+       "sub_en": "IPsec VPN · 100 Mbps"
+      },
+      {
+       "key": "odf",
+       "label_zh": "ODF-01",
+       "label_en": "ODF-01",
+       "sub_zh": "光端盒 · 上联出口",
+       "sub_en": "ODF · Uplink Egress"
+      }
+     ]
+    },
+    {
+     "group_zh": "环境设施",
+     "group_en": "FACILITY",
+     "view": "env",
+     "items": [
+      {
+       "key": "ups",
+       "label_zh": "UPS-01",
+       "label_en": "UPS-01",
+       "sub_zh": "塔式 UPS",
+       "sub_en": "Tower UPS"
+      },
+      {
+       "key": "ac",
+       "label_zh": "AC-01",
+       "label_en": "AC-01",
+       "sub_zh": "壁挂空调",
+       "sub_en": "Wall AC"
+      },
+      {
+       "key": "ap",
+       "label_zh": "AP-01",
+       "label_en": "AP-01",
+       "sub_zh": "无线接入点",
+       "sub_en": "Wireless AP"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack",
+     "kind": "rack",
+     "id": "R01",
+     "role_zh": "24U 标准机柜",
+     "role_en": "24U Standard Rack",
+     "model": "600×900×1200 · 24U",
+     "status": "ok",
+     "u_total": 24,
+     "metrics": {
+      "u_used": 9,
+      "power_kw": 0.9,
+      "temp": 23.4
+     }
+    },
+    {
+     "key": "srv1",
+     "kind": "server",
+     "id": "SY-SRV-01",
+     "role_zh": "办公文件服务",
+     "role_en": "Office File Server",
+     "model": "T350 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 5,
+     "h": 2,
+     "metrics": {
+      "cpu": 24,
+      "mem": 41,
+      "up": "204 天 05 时",
+      "ip": "10.48.1.11"
+     }
+    },
+    {
+     "key": "srv2",
+     "kind": "server",
+     "id": "SY-SRV-02",
+     "role_zh": "备份归档",
+     "role_en": "Backup Archive",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 7,
+     "h": 2,
+     "metrics": {
+      "cpu": 46,
+      "mem": 37,
+      "up": "112 天 15 时",
+      "ip": "10.48.1.12"
+     }
+    },
+    {
+     "key": "sw1",
+     "kind": "switch",
+     "id": "SW-01",
+     "role_zh": "接入交换机",
+     "role_en": "Access Switch",
+     "model": "S5731 · 24GE",
+     "status": "ok",
+     "rack": "rack",
+     "u": 19,
+     "h": 1,
+     "metrics": {
+      "util": 18,
+      "ports": "6 / 24"
+     }
+    },
+    {
+     "key": "ups",
+     "kind": "ups",
+     "id": "UPS-01",
+     "role_zh": "塔式 UPS",
+     "role_en": "Tower UPS",
+     "model": "2kVA · 在线式",
+     "status": "ok",
+     "metrics": {
+      "load": 28,
+      "run": 31,
+      "vin": 230
+     }
+    },
+    {
+     "key": "ac",
+     "kind": "ac",
+     "id": "AC-01",
+     "role_zh": "壁挂空调",
+     "role_en": "Wall AC",
+     "model": "2.5kW · 单冷",
+     "status": "ok",
+     "metrics": {
+      "set_t": 23,
+      "ret_t": 23.4,
+      "load": 42
+     }
+    },
+    {
+     "key": "ap",
+     "kind": "ap",
+     "id": "AP-01",
+     "role_zh": "无线接入点",
+     "role_en": "Wireless AP",
+     "model": "Wi-Fi 6 · 吸顶",
+     "status": "ok",
+     "metrics": {
+      "clients": 9,
+      "ch": "5G · CH 36",
+      "rssi": -61
+     }
+    },
+    {
+     "key": "wan",
+     "kind": "wan",
+     "id": "WAN-HQ",
+     "role_zh": "集团总部 · WAN",
+     "role_en": "Group HQ · WAN",
+     "model": "IPsec VPN · 100 Mbps",
+     "status": "ok",
+     "metrics": {
+      "up": 15.9,
+      "down": 26.2,
+      "lat": 14,
+      "loss": 0.0
+     },
+     "bw": "100 Mbps"
+    },
+    {
+     "key": "odf",
+     "kind": "odf",
+     "id": "ODF-01",
+     "role_zh": "光端盒 · 上联出口",
+     "role_en": "ODF · Uplink Egress",
+     "model": "12 芯单模 · SC/UPC",
+     "status": "ok",
+     "metrics": {
+      "rx": "-8.9 dBm",
+      "tx": "-2.2 dBm",
+      "used": "2 芯"
+     }
+    }
+   ],
+   "alarms": [
+    {
+     "level": "info",
+     "src": "SW-01",
+     "zone_zh": "接入交换机",
+     "zone_en": "Access Switch",
+     "msg_zh": "端口 6/24 在用，上行 12 Mbps",
+     "msg_en": "6 of 24 ports active — 12 Mbps uplink",
+     "ago_s": 128
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       6,
+       4.4,
+       6
+      ],
+      "target": [
+       0,
+       1.0,
+       0
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       0.9,
+       1.4,
+       1.8
+      ],
+      "target": [
+       -0.7,
+       1.0,
+       -1.0
+      ]
+     }
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联链路",
+     "label_en": "Uplink",
+     "cam": {
+      "pos": [
+       4.2,
+       3.4,
+       2.8
+      ],
+      "target": [
+       1.8,
+       2.0,
+       -1.2
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       3.4,
+       1.9,
+       3.6
+      ],
+      "target": [
+       0,
+       1.4,
+       0
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "houston-branch",
+   "sort": 6,
+   "layout": "branch_room",
+   "name_zh": "休斯敦分公司",
+   "name_en": "Houston Branch",
+   "subtitle_zh": "3F · 弱电间",
+   "subtitle_en": "3F · IDF Room",
+   "location": {
+    "city_zh": "休斯敦",
+    "city_en": "Houston",
+    "country": "United States",
+    "tz": "America/Chicago",
+    "floor": "3F",
+    "area_m2": 16.2
+   },
+   "dims": {
+    "w": 4.5,
+    "d": 3.6,
+    "h": 2.8,
+    "racks": 1,
+    "u_total": 42
+   },
+   "kpi": [
+    {
+     "key": "u",
+     "label_zh": "U 位占用",
+     "label_en": "U Usage",
+     "value": 14,
+     "unit": "/42",
+     "tone": "cy"
+    },
+    {
+     "key": "srv",
+     "label_zh": "服务器在线",
+     "label_en": "Servers Online",
+     "value": 4,
+     "unit": "/4",
+     "tone": "ok"
+    },
+    {
+     "key": "port",
+     "label_zh": "端口利用率",
+     "label_en": "Port Util",
+     "value": 23,
+     "unit": "%",
+     "tone": "cy"
+    },
+    {
+     "key": "term",
+     "label_zh": "AP 在线终端",
+     "label_en": "AP Clients",
+     "value": 6,
+     "unit": "",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "概览",
+     "group_en": "OVERVIEW",
+     "view": "overview",
+     "items": [
+      {
+       "key": "overview",
+       "label_zh": "机房全景",
+       "label_en": "Room Overview",
+       "sub": "ROOM · 4.5×3.6×2.8",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R01",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack",
+       "label_zh": "R01 · 42U 机柜",
+       "label_en": "R01 · 42U Rack",
+       "sub": "14U / 42U"
+      },
+      {
+       "key": "srv1",
+       "label_zh": "BR-SRV-01",
+       "label_en": "BR-SRV-01",
+       "sub_zh": "文件服务",
+       "sub_en": "File Service"
+      },
+      {
+       "key": "srv2",
+       "label_zh": "BR-SRV-02",
+       "label_en": "BR-SRV-02",
+       "sub_zh": "域控 / DNS",
+       "sub_en": "DC / DNS"
+      },
+      {
+       "key": "srv3",
+       "label_zh": "BR-SRV-03",
+       "label_en": "BR-SRV-03",
+       "sub_zh": "备份归档",
+       "sub_en": "Backup Archive"
+      },
+      {
+       "key": "srv4",
+       "label_zh": "BR-SRV-04",
+       "label_en": "BR-SRV-04",
+       "sub_zh": "监控 NVR",
+       "sub_en": "NVR Monitoring"
+      },
+      {
+       "key": "sw2",
+       "label_zh": "CORE-SW-02",
+       "label_en": "CORE-SW-02",
+       "sub_zh": "堆叠备 · 上联集团",
+       "sub_en": "Stack Backup · Uplink HQ"
+      },
+      {
+       "key": "sw1",
+       "label_zh": "CORE-SW-01",
+       "label_en": "CORE-SW-01",
+       "sub_zh": "堆叠主 · 接服务器",
+       "sub_en": "Stack Master · Servers"
+      }
+     ]
+    },
+    {
+     "group_zh": "网络与上联",
+     "group_en": "NETWORK",
+     "view": "wan",
+     "items": [
+      {
+       "key": "odf",
+       "label_zh": "ODF-01",
+       "label_en": "ODF-01",
+       "sub_zh": "光端盒 · 上联出口",
+       "sub_en": "ODF · Uplink Egress"
+      },
+      {
+       "key": "wan",
+       "label_zh": "上联集团专线",
+       "label_en": "Uplink to HQ",
+       "sub_zh": "MPLS VPN · 100 Mbps",
+       "sub_en": "MPLS VPN · 100 Mbps"
+      }
+     ]
+    },
+    {
+     "group_zh": "环境设施",
+     "group_en": "FACILITY",
+     "view": "env",
+     "items": [
+      {
+       "key": "ups",
+       "label_zh": "UPS-01",
+       "label_en": "UPS-01",
+       "sub_zh": "在线式 UPS",
+       "sub_en": "Online UPS"
+      },
+      {
+       "key": "ac",
+       "label_zh": "AC-01",
+       "label_en": "AC-01",
+       "sub_zh": "壁挂式空调",
+       "sub_en": "Wall-mount AC"
+      },
+      {
+       "key": "ap",
+       "label_zh": "AP-01",
+       "label_en": "AP-01",
+       "sub_zh": "无线接入点",
+       "sub_en": "Wireless AP"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack",
+     "kind": "rack",
+     "id": "R01",
+     "role_zh": "42U 标准机柜",
+     "role_en": "42U Standard Rack",
+     "model": "600×900×2000 · 42U",
+     "status": "ok",
+     "u_total": 42,
+     "metrics": {
+      "u_used": 14,
+      "power_kw": 1.24,
+      "temp": 24.6
+     }
+    },
+    {
+     "key": "srv1",
+     "kind": "server",
+     "id": "BR-SRV-01",
+     "role_zh": "文件服务",
+     "role_en": "File Service",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 11,
+     "h": 2,
+     "metrics": {
+      "cpu": 38,
+      "mem": 61,
+      "up": "126 天 04 时",
+      "ip": "10.32.8.11"
+     }
+    },
+    {
+     "key": "srv2",
+     "kind": "server",
+     "id": "BR-SRV-02",
+     "role_zh": "域控 / DNS",
+     "role_en": "DC / DNS",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 13,
+     "h": 2,
+     "metrics": {
+      "cpu": 22,
+      "mem": 44,
+      "up": "214 天 07 时",
+      "ip": "10.32.8.12"
+     }
+    },
+    {
+     "key": "srv3",
+     "kind": "server",
+     "id": "BR-SRV-03",
+     "role_zh": "备份归档",
+     "role_en": "Backup Archive",
+     "model": "R350 · 6C/16G",
+     "status": "warn",
+     "rack": "rack",
+     "u": 15,
+     "h": 2,
+     "metrics": {
+      "cpu": 71,
+      "mem": 58,
+      "up": "41 天 12 时",
+      "ip": "10.32.8.13"
+     }
+    },
+    {
+     "key": "srv4",
+     "kind": "server",
+     "id": "BR-SRV-04",
+     "role_zh": "监控 NVR",
+     "role_en": "NVR Monitoring",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 17,
+     "h": 2,
+     "metrics": {
+      "cpu": 33,
+      "mem": 52,
+      "up": "98 天 21 时",
+      "ip": "10.32.8.14"
+     }
+    },
+    {
+     "key": "sw1",
+     "kind": "switch",
+     "id": "CORE-SW-01",
+     "role_zh": "堆叠主 · 接服务器",
+     "role_en": "Stack Master · Servers",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "ok",
+     "rack": "rack",
+     "u": 31,
+     "h": 1,
+     "metrics": {
+      "util": 18,
+      "ports": "7 / 24"
+     }
+    },
+    {
+     "key": "sw2",
+     "kind": "switch",
+     "id": "CORE-SW-02",
+     "role_zh": "堆叠备 · 上联集团",
+     "role_en": "Stack Backup · Uplink HQ",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "warn",
+     "rack": "rack",
+     "u": 30,
+     "h": 1,
+     "metrics": {
+      "util": 26,
+      "ports": "9 / 24"
+     }
+    },
+    {
+     "key": "odf",
+     "kind": "odf",
+     "id": "ODF-01",
+     "role_zh": "光端盒 · 上联出口",
+     "role_en": "ODF · Uplink Egress",
+     "model": "12 芯单模 · SC/UPC",
+     "status": "ok",
+     "metrics": {
+      "rx": "-8.6 dBm",
+      "tx": "-2.1 dBm",
+      "used": "2 芯"
+     }
+    },
+    {
+     "key": "ups",
+     "kind": "ups",
+     "id": "UPS-01",
+     "role_zh": "在线式 UPS",
+     "role_en": "Online UPS",
+     "model": "3kVA / 2.7kW · 塔式",
+     "status": "ok",
+     "metrics": {
+      "load": 42,
+      "run": 26,
+      "vin": 220,
+      "batt": "3 年 2 个月"
+     }
+    },
+    {
+     "key": "ac",
+     "kind": "ac",
+     "id": "AC-01",
+     "role_zh": "壁挂式空调",
+     "role_en": "Wall-mount AC",
+     "model": "KFR-25GW · 2.5kW",
+     "status": "ok",
+     "metrics": {
+      "set_t": 22,
+      "ret_t": 24.6,
+      "load": 54
+     }
+    },
+    {
+     "key": "ap",
+     "kind": "ap",
+     "id": "AP-01",
+     "role_zh": "无线接入点",
+     "role_en": "Wireless AP",
+     "model": "AirEngine 5761 · 吸顶",
+     "status": "ok",
+     "metrics": {
+      "clients": 6,
+      "ch": "5G · CH 44 / 2.4G · CH 6",
+      "rssi": -58
+     }
+    },
+    {
+     "key": "wan",
+     "kind": "wan",
+     "id": "WAN-HQ",
+     "role_zh": "集团总部 · WAN",
+     "role_en": "Group HQ · WAN",
+     "model": "MPLS VPN · 100 Mbps",
+     "status": "ok",
+     "metrics": {
+      "up": 12.4,
+      "down": 38.6,
+      "lat": 186,
+      "loss": 0.0
+     },
+     "bw": "100 Mbps"
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "UPS-01",
+     "zone_zh": "UPS 电池组",
+     "zone_en": "UPS Battery",
+     "msg_zh": "电池组已使用 3 年 2 个月，建议做容量检测",
+     "msg_en": "Battery in service 3 yr 2 mo — capacity test advised",
+     "ago_s": 56
+    },
+    {
+     "level": "warn",
+     "src": "R01",
+     "zone_zh": "机柜进风",
+     "zone_en": "Rack Intake",
+     "msg_zh": "进风温度 24.6℃，高于设定值 1.8℃",
+     "msg_en": "Intake 24.6℃ — 1.8℃ above setpoint",
+     "ago_s": 112
+    },
+    {
+     "level": "warn",
+     "src": "CORE-SW-02",
+     "zone_zh": "上联口 GE25",
+     "zone_en": "Uplink GE25",
+     "msg_zh": "上联口流量突增，5 分钟均值 38 Mbps",
+     "msg_en": "Uplink surge — 5-min avg 38 Mbps",
+     "ago_s": 170
+    },
+    {
+     "level": "info",
+     "src": "BR-SRV-03",
+     "zone_zh": "备份任务",
+     "zone_en": "Backup Job",
+     "msg_zh": "备份窗口剩余 42 分钟，当前速率 86 MB/s",
+     "msg_en": "42 min left in backup window at 86 MB/s",
+     "ago_s": 226
+    },
+    {
+     "level": "info",
+     "src": "AC-01",
+     "zone_zh": "滤网",
+     "zone_en": "Air Filter",
+     "msg_zh": "累计运行 1 860 h，建议季度清洗",
+     "msg_en": "1,860 h runtime — quarterly cleaning advised",
+     "ago_s": 312
+    },
+    {
+     "level": "info",
+     "src": "ODF-01",
+     "zone_zh": "上联专线",
+     "zone_en": "Uplink",
+     "msg_zh": "到集团时延 186 ms，链路抖动正常",
+     "msg_en": "HQ latency 186 ms — jitter normal",
+     "ago_s": 402
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       7.7,
+       5.5,
+       9.0
+      ],
+      "target": [
+       0.55,
+       1.3,
+       -0.5
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       -0.1,
+       1.62,
+       1.75
+      ],
+      "target": [
+       -0.92,
+       1.05,
+       -1.0
+      ]
+     }
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联链路",
+     "label_en": "Uplink",
+     "cam": {
+      "pos": [
+       5.2,
+       4.3,
+       3.0
+      ],
+      "target": [
+       2.35,
+       2.75,
+       -1.35
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       4.3,
+       2.0,
+       4.5
+      ],
+      "target": [
+       0.0,
+       1.5,
+       0.1
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "munich-branch",
+   "sort": 7,
+   "layout": "branch_room",
+   "name_zh": "慕尼黑分公司",
+   "name_en": "Munich Branch",
+   "subtitle_zh": "2F · 弱电间",
+   "subtitle_en": "2F · IDF Room",
+   "location": {
+    "city_zh": "慕尼黑",
+    "city_en": "Munich",
+    "country": "Germany",
+    "tz": "Europe/Berlin",
+    "floor": "2F",
+    "area_m2": 16.2
+   },
+   "dims": {
+    "w": 4.5,
+    "d": 3.6,
+    "h": 2.8,
+    "racks": 1,
+    "u_total": 42
+   },
+   "kpi": [
+    {
+     "key": "u",
+     "label_zh": "U 位占用",
+     "label_en": "U Usage",
+     "value": 14,
+     "unit": "/42",
+     "tone": "cy"
+    },
+    {
+     "key": "srv",
+     "label_zh": "服务器在线",
+     "label_en": "Servers Online",
+     "value": 4,
+     "unit": "/4",
+     "tone": "ok"
+    },
+    {
+     "key": "port",
+     "label_zh": "端口利用率",
+     "label_en": "Port Util",
+     "value": 22,
+     "unit": "%",
+     "tone": "cy"
+    },
+    {
+     "key": "term",
+     "label_zh": "AP 在线终端",
+     "label_en": "AP Clients",
+     "value": 7,
+     "unit": "",
+     "tone": "cy"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "概览",
+     "group_en": "OVERVIEW",
+     "view": "overview",
+     "items": [
+      {
+       "key": "overview",
+       "label_zh": "机房全景",
+       "label_en": "Room Overview",
+       "sub": "ROOM · 4.5×3.6×2.8",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "机柜设备",
+     "group_en": "RACK R01",
+     "view": "rack",
+     "items": [
+      {
+       "key": "rack",
+       "label_zh": "R01 · 42U 机柜",
+       "label_en": "R01 · 42U Rack",
+       "sub": "14U / 42U"
+      },
+      {
+       "key": "srv1",
+       "label_zh": "BR-SRV-01",
+       "label_en": "BR-SRV-01",
+       "sub_zh": "文件服务",
+       "sub_en": "File Service"
+      },
+      {
+       "key": "srv2",
+       "label_zh": "BR-SRV-02",
+       "label_en": "BR-SRV-02",
+       "sub_zh": "域控 / DNS",
+       "sub_en": "DC / DNS"
+      },
+      {
+       "key": "srv3",
+       "label_zh": "BR-SRV-03",
+       "label_en": "BR-SRV-03",
+       "sub_zh": "备份归档",
+       "sub_en": "Backup Archive"
+      },
+      {
+       "key": "srv4",
+       "label_zh": "BR-SRV-04",
+       "label_en": "BR-SRV-04",
+       "sub_zh": "监控 NVR",
+       "sub_en": "NVR Monitoring"
+      },
+      {
+       "key": "sw2",
+       "label_zh": "CORE-SW-02",
+       "label_en": "CORE-SW-02",
+       "sub_zh": "堆叠备 · 上联集团",
+       "sub_en": "Stack Backup · Uplink HQ"
+      },
+      {
+       "key": "sw1",
+       "label_zh": "CORE-SW-01",
+       "label_en": "CORE-SW-01",
+       "sub_zh": "堆叠主 · 接服务器",
+       "sub_en": "Stack Master · Servers"
+      }
+     ]
+    },
+    {
+     "group_zh": "网络与上联",
+     "group_en": "NETWORK",
+     "view": "wan",
+     "items": [
+      {
+       "key": "odf",
+       "label_zh": "ODF-01",
+       "label_en": "ODF-01",
+       "sub_zh": "光端盒 · 上联出口",
+       "sub_en": "ODF · Uplink Egress"
+      },
+      {
+       "key": "wan",
+       "label_zh": "上联集团专线",
+       "label_en": "Uplink to HQ",
+       "sub_zh": "MPLS VPN · 100 Mbps",
+       "sub_en": "MPLS VPN · 100 Mbps"
+      }
+     ]
+    },
+    {
+     "group_zh": "环境设施",
+     "group_en": "FACILITY",
+     "view": "env",
+     "items": [
+      {
+       "key": "ups",
+       "label_zh": "UPS-01",
+       "label_en": "UPS-01",
+       "sub_zh": "在线式 UPS",
+       "sub_en": "Online UPS"
+      },
+      {
+       "key": "ac",
+       "label_zh": "AC-01",
+       "label_en": "AC-01",
+       "sub_zh": "壁挂式空调",
+       "sub_en": "Wall-mount AC"
+      },
+      {
+       "key": "ap",
+       "label_zh": "AP-01",
+       "label_en": "AP-01",
+       "sub_zh": "无线接入点",
+       "sub_en": "Wireless AP"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "rack",
+     "kind": "rack",
+     "id": "R01",
+     "role_zh": "42U 标准机柜",
+     "role_en": "42U Standard Rack",
+     "model": "600×900×2000 · 42U",
+     "status": "ok",
+     "u_total": 42,
+     "metrics": {
+      "u_used": 14,
+      "power_kw": 1.21,
+      "temp": 24.7
+     }
+    },
+    {
+     "key": "srv1",
+     "kind": "server",
+     "id": "BR-SRV-01",
+     "role_zh": "文件服务",
+     "role_en": "File Service",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 11,
+     "h": 2,
+     "metrics": {
+      "cpu": 34,
+      "mem": 58,
+      "up": "118 天 09 时",
+      "ip": "10.44.8.11"
+     }
+    },
+    {
+     "key": "srv2",
+     "kind": "server",
+     "id": "BR-SRV-02",
+     "role_zh": "域控 / DNS",
+     "role_en": "DC / DNS",
+     "model": "R450 · 8C/32G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 13,
+     "h": 2,
+     "metrics": {
+      "cpu": 21,
+      "mem": 42,
+      "up": "206 天 02 时",
+      "ip": "10.44.8.12"
+     }
+    },
+    {
+     "key": "srv3",
+     "kind": "server",
+     "id": "BR-SRV-03",
+     "role_zh": "备份归档",
+     "role_en": "Backup Archive",
+     "model": "R350 · 6C/16G",
+     "status": "warn",
+     "rack": "rack",
+     "u": 15,
+     "h": 2,
+     "metrics": {
+      "cpu": 66,
+      "mem": 61,
+      "up": "38 天 16 时",
+      "ip": "10.44.8.13"
+     }
+    },
+    {
+     "key": "srv4",
+     "kind": "server",
+     "id": "BR-SRV-04",
+     "role_zh": "监控 NVR",
+     "role_en": "NVR Monitoring",
+     "model": "R350 · 4C/16G",
+     "status": "ok",
+     "rack": "rack",
+     "u": 17,
+     "h": 2,
+     "metrics": {
+      "cpu": 31,
+      "mem": 49,
+      "up": "92 天 04 时",
+      "ip": "10.44.8.14"
+     }
+    },
+    {
+     "key": "sw1",
+     "kind": "switch",
+     "id": "CORE-SW-01",
+     "role_zh": "堆叠主 · 接服务器",
+     "role_en": "Stack Master · Servers",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "ok",
+     "rack": "rack",
+     "u": 31,
+     "h": 1,
+     "metrics": {
+      "util": 16,
+      "ports": "6 / 24"
+     }
+    },
+    {
+     "key": "sw2",
+     "kind": "switch",
+     "id": "CORE-SW-02",
+     "role_zh": "堆叠备 · 上联集团",
+     "role_en": "Stack Backup · Uplink HQ",
+     "model": "S5735 · 24GE + 4SFP",
+     "status": "warn",
+     "rack": "rack",
+     "u": 30,
+     "h": 1,
+     "metrics": {
+      "util": 24,
+      "ports": "8 / 24"
+     }
+    },
+    {
+     "key": "odf",
+     "kind": "odf",
+     "id": "ODF-01",
+     "role_zh": "光端盒 · 上联出口",
+     "role_en": "ODF · Uplink Egress",
+     "model": "12 芯单模 · SC/UPC",
+     "status": "ok",
+     "metrics": {
+      "rx": "-9.1 dBm",
+      "tx": "-2.3 dBm",
+      "used": "2 芯"
+     }
+    },
+    {
+     "key": "ups",
+     "kind": "ups",
+     "id": "UPS-01",
+     "role_zh": "在线式 UPS",
+     "role_en": "Online UPS",
+     "model": "3kVA / 2.7kW · 塔式",
+     "status": "ok",
+     "metrics": {
+      "load": 44,
+      "run": 25,
+      "vin": 230,
+      "batt": "2 年 8 个月"
+     }
+    },
+    {
+     "key": "ac",
+     "kind": "ac",
+     "id": "AC-01",
+     "role_zh": "壁挂式空调",
+     "role_en": "Wall-mount AC",
+     "model": "KFR-25GW · 2.5kW",
+     "status": "ok",
+     "metrics": {
+      "set_t": 22,
+      "ret_t": 24.7,
+      "load": 51
+     }
+    },
+    {
+     "key": "ap",
+     "kind": "ap",
+     "id": "AP-01",
+     "role_zh": "无线接入点",
+     "role_en": "Wireless AP",
+     "model": "AirEngine 5761 · 吸顶",
+     "status": "ok",
+     "metrics": {
+      "clients": 7,
+      "ch": "5G · CH 44 / 2.4G · CH 6",
+      "rssi": -60
+     }
+    },
+    {
+     "key": "wan",
+     "kind": "wan",
+     "id": "WAN-HQ",
+     "role_zh": "集团总部 · WAN",
+     "role_en": "Group HQ · WAN",
+     "model": "MPLS VPN · 100 Mbps",
+     "status": "ok",
+     "metrics": {
+      "up": 13.2,
+      "down": 34.9,
+      "lat": 232,
+      "loss": 0.0
+     },
+     "bw": "100 Mbps"
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "UPS-01",
+     "zone_zh": "UPS 电池组",
+     "zone_en": "UPS Battery",
+     "msg_zh": "电池组已使用 2 年 8 个月，建议做容量检测",
+     "msg_en": "Battery in service 2 yr 8 mo — capacity test advised",
+     "ago_s": 64
+    },
+    {
+     "level": "warn",
+     "src": "R01",
+     "zone_zh": "机柜进风",
+     "zone_en": "Rack Intake",
+     "msg_zh": "进风温度 24.7℃，高于设定值 1.9℃",
+     "msg_en": "Intake 24.7℃ — 1.9℃ above setpoint",
+     "ago_s": 126
+    },
+    {
+     "level": "warn",
+     "src": "CORE-SW-02",
+     "zone_zh": "上联口 GE25",
+     "zone_en": "Uplink GE25",
+     "msg_zh": "上联口流量突增，5 分钟均值 35 Mbps",
+     "msg_en": "Uplink surge — 5-min avg 35 Mbps",
+     "ago_s": 188
+    },
+    {
+     "level": "info",
+     "src": "BR-SRV-03",
+     "zone_zh": "备份任务",
+     "zone_en": "Backup Job",
+     "msg_zh": "备份窗口剩余 38 分钟，当前速率 82 MB/s",
+     "msg_en": "38 min left in backup window at 82 MB/s",
+     "ago_s": 241
+    },
+    {
+     "level": "info",
+     "src": "AC-01",
+     "zone_zh": "滤网",
+     "zone_en": "Air Filter",
+     "msg_zh": "累计运行 1 640 h，建议季度清洗",
+     "msg_en": "1,640 h runtime — quarterly cleaning advised",
+     "ago_s": 336
+    },
+    {
+     "level": "info",
+     "src": "ODF-01",
+     "zone_zh": "上联专线",
+     "zone_en": "Uplink",
+     "msg_zh": "到集团时延 232 ms，链路抖动正常",
+     "msg_en": "HQ latency 232 ms — jitter normal",
+     "ago_s": 421
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "cam": {
+      "pos": [
+       7.7,
+       5.5,
+       9.0
+      ],
+      "target": [
+       0.55,
+       1.3,
+       -0.5
+      ]
+     }
+    },
+    {
+     "key": "rack",
+     "label_zh": "机柜特写",
+     "label_en": "Rack Close-up",
+     "cam": {
+      "pos": [
+       -0.1,
+       1.62,
+       1.75
+      ],
+      "target": [
+       -0.92,
+       1.05,
+       -1.0
+      ]
+     }
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联链路",
+     "label_en": "Uplink",
+     "cam": {
+      "pos": [
+       5.2,
+       4.3,
+       3.0
+      ],
+      "target": [
+       2.35,
+       2.75,
+       -1.35
+      ]
+     }
+    },
+    {
+     "key": "env",
+     "label_zh": "环境视图",
+     "label_en": "Environment",
+     "cam": {
+      "pos": [
+       4.3,
+       2.0,
+       4.5
+      ],
+      "target": [
+       0.0,
+       1.5,
+       0.1
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  },
+  {
+   "id": "public-cloud",
+   "sort": 8,
+   "layout": "multicloud",
+   "name_zh": "公有云资源",
+   "name_en": "Public Cloud",
+   "subtitle_zh": "多云资源拓扑 · 13 台云主机 + SAP Cloud ERP（CE 版）",
+   "subtitle_en": "Multi-Cloud Topology · 13 hosts + SAP Cloud ERP (CE)",
+   "location": {
+    "city_zh": "多地",
+    "city_en": "Multi-region",
+    "country": "—",
+    "tz": "UTC",
+    "floor": "—",
+    "area_m2": 0
+   },
+   "dims": {
+    "clouds": 5,
+    "hosts": 13,
+    "sap": 1,
+    "regions": 8
+   },
+   "kpi": [
+    {
+     "key": "hosts",
+     "label_zh": "云主机总数",
+     "label_en": "Total Hosts",
+     "value": 13,
+     "unit": "",
+     "tone": "cy"
+    },
+    {
+     "key": "online",
+     "label_zh": "在线率",
+     "label_en": "Online Rate",
+     "value": 100.0,
+     "unit": "%",
+     "tone": "ok"
+    },
+    {
+     "key": "lat",
+     "label_zh": "平均时延",
+     "label_en": "Avg Latency",
+     "value": 41,
+     "unit": "ms",
+     "tone": "ok"
+    },
+    {
+     "key": "cost",
+     "label_zh": "本月云成本",
+     "label_en": "Monthly Cost",
+     "value": 1.86,
+     "unit": "万元",
+     "tone": "warn"
+    }
+   ],
+   "nav": [
+    {
+     "group_zh": "云平台导航",
+     "group_en": "CLOUDS",
+     "items": [
+      {
+       "key": "aliyun",
+       "label": "阿里云",
+       "sub": "华东 1 · 4 台",
+       "metric": "28%",
+       "view": "overview"
+      },
+      {
+       "key": "tencent",
+       "label": "腾讯云",
+       "sub": "广州 · 3 台",
+       "metric": "31%",
+       "view": "overview"
+      },
+      {
+       "key": "volcano",
+       "label": "火山云",
+       "sub": "华北 2 · 2 台",
+       "metric": "22%",
+       "view": "overview"
+      },
+      {
+       "key": "aws",
+       "label": "AWS",
+       "sub": "ap-southeast-2 · 2 台",
+       "metric": "26%",
+       "view": "overview"
+      },
+      {
+       "key": "azure",
+       "label": "Microsoft Azure",
+       "sub": "SAP · 2 台",
+       "metric": "34%",
+       "view": "overview"
+      }
+     ]
+    },
+    {
+     "group_zh": "业务链路",
+     "group_en": "CHAINS",
+     "items": [
+      {
+       "key": "sap",
+       "label": "SAP Cloud ERP",
+       "sub": "CE 版 · 应用层 + HANA",
+       "metric": "正常",
+       "view": "sap"
+      },
+      {
+       "key": "link",
+       "label": "跨云专线",
+       "sub": "5 条 · 全互联",
+       "metric": "0 丢包",
+       "view": "link"
+      }
+     ]
+    }
+   ],
+   "devices": [
+    {
+     "key": "aliyun",
+     "kind": "cloud",
+     "id": "阿里云",
+     "role_zh": "公有云平台 · 华东 1",
+     "role_en": "Public Cloud · East China 1",
+     "model": "4 台 ECS · 2 条 SLB",
+     "status": "ok",
+     "metrics": {
+      "hosts": 4,
+      "cpu": 28,
+      "mem": 54,
+      "egress": 42.6
+     }
+    },
+    {
+     "key": "tencent",
+     "kind": "cloud",
+     "id": "腾讯云",
+     "role_zh": "公有云平台 · 广州",
+     "role_en": "Public Cloud · Guangzhou",
+     "model": "3 台 CVM · 1 条 CLB",
+     "status": "ok",
+     "metrics": {
+      "hosts": 3,
+      "cpu": 31,
+      "mem": 58,
+      "egress": 36.2
+     }
+    },
+    {
+     "key": "volcano",
+     "kind": "cloud",
+     "id": "火山云",
+     "role_zh": "公有云平台 · 华北 2",
+     "role_en": "Public Cloud · North China 2",
+     "model": "2 台 ECS · 1 条 ALB",
+     "status": "ok",
+     "metrics": {
+      "hosts": 2,
+      "cpu": 22,
+      "mem": 47,
+      "egress": 18.4
+     }
+    },
+    {
+     "key": "aws",
+     "kind": "cloud",
+     "id": "AWS",
+     "role_zh": "公有云平台 · 悉尼",
+     "role_en": "Public Cloud · Sydney",
+     "model": "2 台 EC2 · 1 条 ALB",
+     "status": "ok",
+     "metrics": {
+      "hosts": 2,
+      "cpu": 26,
+      "mem": 51,
+      "egress": 24.8
+     }
+    },
+    {
+     "key": "azure",
+     "kind": "cloud",
+     "id": "Microsoft Azure",
+     "role_zh": "公有云平台 · SAP",
+     "role_en": "Public Cloud · SAP",
+     "model": "2 台 VM · SAP Certified",
+     "status": "ok",
+     "metrics": {
+      "hosts": 2,
+      "cpu": 34,
+      "mem": 68,
+      "egress": 12.1
+     }
+    },
+    {
+     "key": "sap",
+     "kind": "sap",
+     "id": "SAP-CE",
+     "role_zh": "SAP Cloud ERP（CE 版）",
+     "role_en": "SAP Cloud ERP (CE)",
+     "model": "应用层 + HANA 数据库",
+     "status": "ok",
+     "metrics": {
+      "users": 86,
+      "jobs": 1240,
+      "db": 41
+     }
+    },
+    {
+     "key": "link",
+     "kind": "link",
+     "id": "XL-01",
+     "role_zh": "跨云专线",
+     "role_en": "Cross-cloud Link",
+     "model": "5 条 · 全互联 · IPsec",
+     "status": "ok",
+     "metrics": {
+      "lat": 41,
+      "loss": 0.0,
+      "bw": 200
+     }
+    }
+   ],
+   "alarms": [
+    {
+     "level": "warn",
+     "src": "阿里云",
+     "zone_zh": "ECS-03",
+     "zone_en": "ECS-03",
+     "msg_zh": "CPU 5 分钟均值 78%，接近 80% 阈值",
+     "msg_en": "CPU 5-min avg 78% — near 80% threshold",
+     "ago_s": 88
+    },
+    {
+     "level": "info",
+     "src": "SAP-CE",
+     "zone_zh": "后台作业",
+     "zone_en": "Batch Jobs",
+     "msg_zh": "夜间批处理 1 240 个作业全部完成",
+     "msg_en": "Nightly batch: 1,240 jobs completed",
+     "ago_s": 214
+    },
+    {
+     "level": "info",
+     "src": "跨云专线",
+     "zone_zh": "XL-01",
+     "zone_en": "XL-01",
+     "msg_zh": "5 条专线全部在线，平均时延 41 ms",
+     "msg_en": "All 5 links up — 41 ms average latency",
+     "ago_s": 355
+    }
+   ],
+   "views": [
+    {
+     "key": "overview",
+     "label_zh": "全局拓扑",
+     "label_en": "Global Topology",
+     "cam": {
+      "pos": [
+       0,
+       18,
+       26
+      ],
+      "target": [
+       0,
+       2,
+       0
+      ]
+     }
+    },
+    {
+     "key": "sap",
+     "label_zh": "SAP 业务链路",
+     "label_en": "SAP Chain",
+     "cam": {
+      "pos": [
+       6,
+       8,
+       12
+      ],
+      "target": [
+       3,
+       2,
+       0
+      ]
+     }
+    },
+    {
+     "key": "link",
+     "label_zh": "跨云专线",
+     "label_en": "Cross-cloud Links",
+     "cam": {
+      "pos": [
+       -8,
+       10,
+       14
+      ],
+      "target": [
+       0,
+       2,
+       0
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.1"
+  }
+ ]
+}
