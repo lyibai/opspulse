@@ -1623,7 +1623,7 @@ def t_save_twin(ctx, a):
     for k in ("rooms", "racks", "items"):
         if k in a and not isinstance(a[k], list):
             raise ToolError("%s 必须是完整列表" % k)
-    return _apply(ctx, "save_twin", {k: a[k] for k in ("id", "name", "w", "h", "group", "rooms", "racks", "items") if k in a})
+    return _apply(ctx, "save_twin", {k: a[k] for k in ("id", "name", "w", "h", "group", "rooms", "racks", "items", "layout", "spec") if k in a})
 
 
 def t_generate_twins(ctx, a):
@@ -1689,10 +1689,13 @@ TOOLS = [
     ("get_twin", "read", t_twin, "一个数字孪生站点的完整布局（区域、机柜及 U 位、地面设备），修改后用 save_twin 整体保存。", {"id": _S}, ["id"]),
     ("save_twin", "manage", t_save_twin,
      "创建（不传 id）或整体替换（传已有 id）一个数字孪生站点（需管理员账号的令牌）。坐标单位为格（约 0.6 m）；rooms、racks、items 必须是完整列表；"
-     "机柜 items 为 {obj, u（最下面一格，1 = 底部）, h}，U 位不能重叠；地面设备为 {obj, kind, x, y, label}；obj 必须是 list_twins 里的监控对象 ID。",
+     "机柜 items 为 {obj, u（最下面一格，1 = 底部）, h}，U 位不能重叠；地面设备为 {obj, kind, x, y, label}；obj 必须是 list_twins 里的监控对象 ID。"
+     "展示布局：layout 为 datacenter / production / branch_room / multicloud 时用 spec（站点数据，见 get_twin 的 cfg.spec；不传则按模板创建）。",
      {"id": _S, "name": _S, "w": {"type": "integer"}, "h": {"type": "integer"}, "group": {"type": "integer"},
       "rooms": {"type": "array", "items": {"type": "object"}}, "racks": {"type": "array", "items": {"type": "object"}},
-      "items": {"type": "array", "items": {"type": "object"}}}, ["name", "w", "h"]),
+      "items": {"type": "array", "items": {"type": "object"}},
+      "layout": {"type": "string", "enum": ["custom", "datacenter", "production", "branch_room", "multicloud"]},
+      "spec": {"type": "object"}}, ["name", "w", "h"]),
     ("generate_twins", "manage", t_generate_twins, "按分组自动生成数字孪生站点（每个分组一个站点）；replace=true 时同时重画已有站点（需管理员账号的令牌）。",
      {"replace": {"type": "boolean"}}, []),
     ("list_tickets", "read", t_tickets, "工单列表（编号、标题、优先级 P1–P4、状态、处理人、关联对象、SLA）和当前值班人员。",

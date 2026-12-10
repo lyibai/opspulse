@@ -586,12 +586,18 @@ CONFIG_TOOLS += [
         "name": "save_twin",
         "description": "Propose creating (no id) or replacing (existing id) a digital twin site. Grid cells (~0.6 m); give the "
                        "COMPLETE rooms, racks and items lists. Racks: items {obj, u (lowest unit, 1 = bottom), h}, no overlaps. "
-                       "Items: {obj, kind, x, y, label}. Every obj must be a monitored object id from get_twins.",
+                       "Items: {obj, kind, x, y, label}. Every obj must be a monitored object id from get_twins. "
+                       "Display layouts (1.6.2): layout = datacenter | production | branch_room | multicloud with spec (the "
+                       "site spec from get_twin: name_zh/en, subtitle_zh/en, location.tz, dims, kpi, nav, devices[{key, kind, "
+                       "id, role_zh, role_en, model, status, metrics, rack, u, h, obj}], alarms, views); omit spec to start from "
+                       "the layout's template. rooms / racks / items are not used by display layouts.",
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string", "description": "existing site id to replace; omit to create"},
             "name": _S, "w": {"type": "integer"}, "h": {"type": "integer"}, "group": {"type": "integer"},
             "rooms": {"type": "array", "items": {"type": "object"}}, "racks": {"type": "array", "items": {"type": "object"}},
-            "items": {"type": "array", "items": {"type": "object"}}, "reason": _S}, "required": ["name", "w", "h", "reason"]}}},
+            "items": {"type": "array", "items": {"type": "object"}},
+            "layout": {"type": "string", "enum": ["custom", "datacenter", "production", "branch_room", "multicloud"]},
+            "spec": {"type": "object"}, "reason": _S}, "required": ["name", "w", "h", "reason"]}}},
     {"type": "function", "function": {
         "name": "generate_twins",
         "description": "Propose laying out digital twin sites automatically from the groups (one site per group). replace=true "
@@ -808,7 +814,8 @@ def tool_data(name, args, scope=None):
             groups = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
         finally:
             conn.close()
-        return {"sites": [{"id": x["id"], "name": x["name"], "group": x["cfg"].get("group"), "w": x["cfg"].get("w"), "h": x["cfg"].get("h"),
+        return {"layouts": twin.LAYOUTS, "sites": [{"id": x["id"], "name": x["name"], "group": x["cfg"].get("group"), "w": x["cfg"].get("w"), "h": x["cfg"].get("h"),
+                           "layout": x["cfg"].get("layout") or "custom",
                            "racks": len(x["cfg"].get("racks") or []), "items": len(x["cfg"].get("items") or [])} for x in sites],
                 "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "rack_units": twin.RACK_KINDS, "rules": twin.SCHEMA_HELP,
                 "objects": [dict(o, group=groups.get(o["group_id"], "")) for o in cat]}

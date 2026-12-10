@@ -1601,7 +1601,7 @@ let tPrev = performance.now();
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.06, (now - tPrev) / 1000 || 0.016);
+  const dt = Math.max(0, Math.min(0.06, (now - tPrev) / 1000 || 0.016));   /* first frame can be stamped before tPrev */
   tPrev = now;
   const t = now / 1000;
 
@@ -1653,7 +1653,7 @@ function animate(now) {
     L.mat.opacity = L.alpha;
     L.packets.forEach(p => {
       p.t = (p.t + p.speed * dt) % 1;
-      p.sp.position.copy(L.curve.getPointAt(p.t));
+      p.sp.position.copy(L.curve.getPointAt(((p.t % 1) + 1) % 1));
       p.sp.material.opacity = (0.2 + 0.8 * Math.sin(Math.PI * p.t)) * L.alpha;
     });
   });

@@ -336,3 +336,12 @@ html[data-theme="glacier"] .dlg .ft2 .btn.pri{color:#fff}
 
 /* 竖屏 / 小窗口：仍按网格铺满，只收起页头次要信息 */
 @media (max-aspect-ratio:4/3){ .sync,.themes{display:none} .hd-tabs{max-width:30%} }
+
+/* 1.6.2 数字孪生展示布局：整页嵌入；单个大屏时隐藏本页的顶栏和底栏 */
+.twx-on .grid-main{display:block;padding:0}
+.twx-frame{display:block;width:100%;height:100%;border:0;background:#050a11}
+.twx-on.twx-single .hd,.twx-on.twx-single .ft,.twx-on.twx-single .bg{display:none}
+.twx-on.twx-single .scr{padding:0;gap:0}
+.twx-on.twx-single .grid-main{position:fixed;inset:0}
+.twx-on.twx-single .tools{opacity:0;transition:opacity .2s}
+.twx-on.twx-single .tools:hover{opacity:1}

@@ -345,6 +345,13 @@ function aiSummary(it, a){
     if(us) parts.push(lab('U 位', 'Rack units', us));
     if(items.length) parts.push(lab('地面设备', 'Floor devices', items.length));
     if(a.replace) parts.push(lab('覆盖已有布局', 'Replace existing layouts'));
+    if(a.layout && a.layout !== 'custom'){
+      parts.push(lab('展示布局', 'Display layout', a.layout));
+      const sp = a.spec && typeof a.spec === 'object' ? a.spec : null;
+      if(sp && Array.isArray(sp.devices)) parts.push(lab('设备', 'Devices', sp.devices.length));
+      if(sp && Array.isArray(sp.devices)) { const n = sp.devices.filter(d => d && d.obj).length; if(n) parts.push(lab('关联监控对象', 'Linked objects', n)); }
+      if(!sp) parts.push(lab('按模板创建', 'From template'));
+    }
   }else if(n === 'save_template'){
     const items = Array.isArray(a.items) ? a.items : [];
     if(items.length) parts.push(lab('监控项', 'Items', items.length));

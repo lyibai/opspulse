@@ -57,6 +57,7 @@ const ZH2EN = {
 "交换机端口利用率": "Switch Port Util",
 "3 年 2 个月": "3 yr 2 mo",
 "42U 标准机柜": "42U Standard Rack",
+"标准机柜": "Standard Rack",
 "制冷 · 自动风": "Cooling · Auto Fan",
 "堆叠备 · 上联": "Stack Backup · Uplink",
 "域控 / DNS": "DC / DNS",
@@ -2193,7 +2194,7 @@ let envMode = 0;   // 0 = 设备细节，1 = 环境视图
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.06, (now - tPrev) / 1000 || 0.016);
+  const dt = Math.max(0, Math.min(0.06, (now - tPrev) / 1000 || 0.016));   /* first frame can be stamped before tPrev */
   tPrev = now;
   const t = now / 1000;
 
@@ -2260,7 +2261,7 @@ function animate(now) {
   /* 上联数据包 */
   wanPackets.forEach((p) => {
     p.t = (p.t + p.speed * dt) % 1;
-    p.sp.position.copy(wanCurve.getPointAt(p.t));
+    p.sp.position.copy(wanCurve.getPointAt(((p.t % 1) + 1) % 1));
     p.sp.material.opacity = (0.25 + 0.75 * Math.sin(Math.PI * p.t)) * 0.95;
   });
   wanTubeMat.opacity = 0.85 + Math.sin(t * 2.2) * 0.1;

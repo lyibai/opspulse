@@ -17,9 +17,19 @@ storage in racks, the rest on the floor in a machine room, office, production or
 things around in the editor (static/twin.js). data() returns the live state of every object a site shows, limited to
 what the viewer may see.
 
+1.6.2: display layouts. A site can instead be shown with one of the designed full-screen layouts (static/twinx/):
+        cfg.layout = "datacenter" | "production" | "branch_room" | "multicloud"   ("custom" = the editor model above)
+        cfg.spec   = site spec (schema 1.1 of the twin demo dataset): name_zh/en, subtitle_zh/en, location{tz, floor,
+                     area_m2}, dims, kpi[], nav[], devices[{key, kind, id, role_zh/en, model, status, metrics, rack, u,
+                     h, obj}], alarms[], views[]. devices[].obj (and hosts[].obj) link to monitored objects: their status
+                     and metrics are shown live. Templates: static/twinx/demo/<site>.json.
+    The display page is /twin-view/<site id> (console, framed by the twin tab) and /twin-view/s/<token>?screen=twin-<id>
+    (share links).
+
 Python 3.6+, standard library only.
 """
 import json
+import os
 import re
 import secrets
 import threading
@@ -45,6 +55,11 @@ SCHEMA_HELP = (
     "同一机柜内 U 位不能重叠，一个机柜占一格。items：地面设备 [{id, obj, kind, x, y, label}]，kind 见 kinds；一个对象只放一处。"
     "机柜放服务器、交换机、防火墙、存储；UPS、精密空调、PDU、温湿度、摄像、门禁放在机房区域；打印机、AP 放办公区；PLC 放生产车间；"
     "逆变器、电表放光伏与配电区。机柜成排摆放，排与排之间留一格通道。")
+LAYOUTS = {"custom": "自定义（编辑器）", "datacenter": "数据中心机房", "production": "产线与能源", "branch_room": "分支机房",
+           "multicloud": "多云资源拓扑"}
+TEMPLATES = {"datacenter": "brisbane-hq-dc", "production": "luoyang-mfg", "branch_room": "houston-branch", "multicloud": "public-cloud"}
+SPEC_MAX = 512 * 1024
+TWINX_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "twinx")
 CACHE_TTL = 10
 _CACHE, _lock = {}, threading.Lock()
 
@@ -125,6 +140,69 @@ def _sid():
     return "x" + secrets.token_hex(4)
 
 
+def _clean_value(v, depth=0):
+    """Spec values: plain JSON, strings without markup characters, bounded size."""
+    if depth > 8:
+        return None
+    if isinstance(v, dict):
+        return {str(k)[:40]: _clean_value(x, depth + 1) for k, x in list(v.items())[:200]}
+    if isinstance(v, list):
+        return [_clean_value(x, depth + 1) for x in v[:400]]
+    if isinstance(v, str):
+        return v.replace("<", "‹").replace(">", "›")[:600]
+    if isinstance(v, bool) or v is None:
+        return v
+    if isinstance(v, (int, float)):
+        return v if v == v and abs(v) < 1e12 else 0
+    return str(v)[:200]
+
+
+def clean_spec(spec, layout):
+    if isinstance(spec, str):
+        try:
+            spec = json.loads(spec)
+        except ValueError:
+            raise mdb.ValidationError("展示布局数据不是有效的 JSON")
+    if not isinstance(spec, dict):
+        raise mdb.ValidationError("展示布局数据必须是一个 JSON 对象")
+    if len(json.dumps(spec, ensure_ascii=False)) > SPEC_MAX:
+        raise mdb.ValidationError("展示布局数据过大（最多 512 KB）")
+    spec = _clean_value(spec)
+    spec["layout"] = layout
+    if not isinstance(spec.get("devices"), list):
+        spec["devices"] = []
+    tz = str((spec.get("location") or {}).get("tz") or "")
+    if tz and not re.match(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$|^UTC$", tz):
+        raise mdb.ValidationError("时区格式不对，例如 Asia/Shanghai、Australia/Brisbane、UTC")
+    return spec
+
+
+def template(layout):
+    """A designed starting spec for a layout (the demo site of that layout)."""
+    key = TEMPLATES.get(layout)
+    if not key:
+        return None
+    try:
+        with open(os.path.join(TWINX_DIR, "demo", key + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def objs_of(cfg):
+    """Monitored objects a site shows: rack items, floor items and (display layouts) devices / hosts with obj."""
+    out = {it["obj"] for k in cfg.get("racks") or [] for it in k.get("items") or [] if it.get("obj")} | \
+        {it["obj"] for it in cfg.get("items") or [] if it.get("obj")}
+    for d in (cfg.get("spec") or {}).get("devices") or []:
+        if isinstance(d, dict):
+            if d.get("obj"):
+                out.add(str(d["obj"]))
+            for h in d.get("hosts") or []:
+                if isinstance(h, dict) and h.get("obj"):
+                    out.add(str(h["obj"]))
+    return out
+
+
 def clean_site(data):
     name = str(data.get("name") or "").strip()[:40]
     if not name:
@@ -134,6 +212,15 @@ def clean_site(data):
     h = _int(cfg.get("h"), LIMITS["h"][0], LIMITS["h"][1], 20)
     out = {"w": w, "h": h, "group": _int(cfg.get("group"), 0, 10 ** 9, 0) or None, "rooms": [], "racks": [], "items": [],
            "note": str(cfg.get("note") or "")[:200]}
+    layout = cfg.get("layout") if cfg.get("layout") in LAYOUTS else "custom"
+    if layout != "custom":
+        spec = cfg.get("spec")
+        if spec in (None, "", {}):
+            spec = template(layout)
+            if spec:
+                spec = dict(spec, name_zh=name, name_en=spec.get("name_en") if name == spec.get("name_zh") else name)
+        out["layout"] = layout
+        out["spec"] = clean_spec(spec or {}, layout)
     seen = set()
 
     def ident(v):
@@ -398,8 +485,7 @@ def data(scope, site, cache_key="", public=False):
             return hit[1]
     latest = PROVIDERS["latest"](scope)
     cfg = site["cfg"]
-    objs = {it["obj"] for k in cfg.get("racks") or [] for it in k.get("items") or []} | \
-        {it["obj"] for it in cfg.get("items") or [] if it.get("obj")}
+    objs = objs_of(cfg)
     out = {"ts": int(now), "objects": {}}
     for oid in objs:
         it = latest.get(oid)
@@ -422,8 +508,7 @@ def overview(scope, sites):
     out = []
     for site in sites:
         cfg = site["cfg"]
-        objs = {it["obj"] for k in cfg.get("racks") or [] for it in k.get("items") or []} | \
-            {it["obj"] for it in cfg.get("items") or [] if it.get("obj")}
+        objs = objs_of(cfg)
         counts = {"ok": 0, "warn": 0, "crit": 0, "offline": 0, "maint": 0, "pending": 0}
         vis = 0
         for oid in objs:
@@ -434,6 +519,7 @@ def overview(scope, sites):
             st = _status(it)
             counts[st] = counts.get(st, 0) + 1
         out.append({"id": site["id"], "name": site["name"], "racks": len(cfg.get("racks") or []), "objects": vis,
+                    "layout": cfg.get("layout") or "custom",
                     "rooms": [r["name"] for r in cfg.get("rooms") or []][:6], "counts": counts, "updated_at": site.get("updated_at")})
     return out
 
@@ -446,8 +532,7 @@ def visible_sites(scope, sites):
     out = []
     for site in sites:
         cfg = site["cfg"]
-        objs = {it["obj"] for k in cfg.get("racks") or [] for it in k.get("items") or []} | \
-            {it["obj"] for it in cfg.get("items") or [] if it.get("obj")}
+        objs = objs_of(cfg)
         if any(o in latest for o in objs):
             out.append(site)
     return out

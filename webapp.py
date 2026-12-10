@@ -77,15 +77,21 @@ SHARE_TTL = 30 * 86400                 # 1.4.0: a wall display stays unlocked fo
 AGENT_MAX_BODY = 1900 * 1024          # v2.17: import_config carries a whole configuration (Nginx allows 2 MB)
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                 ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
-                ".png": "image/png", ".ico": "image/x-icon"}
-RE_STATIC = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}$")
+                ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8"}
+# 1.6.2: the digital twin display lives in static/twinx/ (fonts/, demo/ below it)
+RE_STATIC = re.compile(r"^(twinx/(fonts/|demo/)?)?[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}$")
+CSP_BASE = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; %s; base-uri 'none'; form-action 'self'")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
-    "Content-Security-Policy": ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-                                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
-                                "base-uri 'none'; form-action 'self'"),
+    "Content-Security-Policy": CSP_BASE % "frame-ancestors 'none'; frame-src 'self'",
+}
+TWIN_VIEW_HEADERS = {                    # the twin display may be framed by this site only (console tab, big screens)
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": CSP_BASE % "frame-ancestors 'self'",
 }
 
 
@@ -557,10 +563,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", enc)
         if ctype.split(";")[0] in GZIP_TYPES:
             self.send_header("Vary", "Accept-Encoding")
+        headers = headers or {}
         for k, v in SECURITY_HEADERS.items():
-            self.send_header(k, v)
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
+            if k not in headers:                                  # 1.6.2: a response may override a security header
+                self.send_header(k, v)
+        for k, v in headers.items():
+            if v is not None:
+                self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -671,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
 
-    def serve_static(self, name):
+    def serve_static(self, name, headers=None):
         if not RE_STATIC.match(name) or ".." in name:
             raise HttpError(404, "not found")
         ext = os.path.splitext(name)[1].lower()
@@ -694,11 +703,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
-            for k, v in SECURITY_HEADERS.items():
+            for k, v in dict(SECURITY_HEADERS, **(headers or {})).items():
                 self.send_header(k, v)
             self.end_headers()
             return
-        self.send(200, raw, STATIC_TYPES[ext], headers={"ETag": etag}, cache="no-cache", gz=gz)
+        self.send(200, raw, STATIC_TYPES[ext], headers=dict(headers or {}, ETag=etag), cache="no-cache", gz=gz)
+
+    def twin_view(self, path):
+        """1.6.2: the full-screen digital twin display for a site (layout page from static/twinx/)."""
+        m = re.match(r"^/twin-view/s/([A-Za-z0-9_-]{20,64})/?$", path)
+        conn = mdb.connect()
+        try:
+            if m:
+                r = screens.share_by_token(conn, m.group(1))
+                if not r:
+                    raise HttpError(404, "分享链接无效、已停用或已过期")
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                ids = json.loads(r["screens"] or "[]")
+                want = q.get("screen") or next((i for i in ids if str(i).startswith(twin.SCREEN_PREFIX)), "")
+                site = twin.site_for_screen(conn, want) if want in ids else None
+            else:
+                m = re.match(r"^/twin-view/([a-z0-9]{2,20})/?$", path)
+                if not m:
+                    raise HttpError(404, "not found")
+                if not self.current_user():
+                    return self.send(302, b"", "text/plain", headers={"Location": "/#/twin?site=" + m.group(1)})
+                site = twin.get_site(conn, m.group(1))
+        finally:
+            conn.close()
+        layout = ((site or {}).get("cfg") or {}).get("layout") or "custom"
+        if not site or layout not in twin.LAYOUTS or layout == "custom":
+            raise HttpError(404, "这个站点没有设置展示布局")
+        return self.serve_static("twinx/%s.html" % layout, headers=TWIN_VIEW_HEADERS)
 
     def route_get(self):
         if self.headers.get("Host"):
@@ -712,6 +748,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.serve_static("index.html")
         if path.startswith("/static/"):
             return self.serve_static(path[len("/static/"):])
+        if path.startswith("/twin-view/"):                               # 1.6.2: digital twin display layouts
+            return self.twin_view(path)
         if path == "/favicon.ico":
             return self.serve_static("favicon.svg")
 
@@ -1572,7 +1610,7 @@ class Handler(BaseHTTPRequestHandler):
             sites = twin.list_sites(conn)
             if path == "/api/twins":
                 vis = twin.visible_sites(scope, sites)
-                return self.send(200, {"sites": twin.overview(scope, vis), "can_edit": u["role"] == "admin",
+                return self.send(200, {"sites": twin.overview(scope, vis), "can_edit": u["role"] == "admin", "layouts": twin.LAYOUTS,
                                        "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS})
             m = re.match(r"^/api/twins/([a-z0-9]{2,20})(/data)?$", path)
             if not m:
@@ -4301,7 +4339,7 @@ def apply_config(username, tool, args, secrets):
                                                                len(a.get("widgets") or []), sid)
         if tool == "save_twin":                         # 1.6.0
             sid = str(a.get("id") or "")
-            body = {"name": a.get("name"), "cfg": {k: a[k] for k in ("w", "h", "group", "rooms", "racks", "items") if k in a}}
+            body = {"name": a.get("name"), "cfg": {k: a[k] for k in ("w", "h", "group", "rooms", "racks", "items", "layout", "spec") if k in a}}
             conn = mdb.connect()
             try:
                 exists = bool(sid and twin.get_site(conn, sid))

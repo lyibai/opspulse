@@ -417,6 +417,12 @@ function twLoad3d(){
   return tw3P;
 }
 const isTwin = () => S.cfg && S.cfg.kind === 'twin';
+/* 1.6.2：设置了展示布局的站点，整页用设计好的布局（/twin-view/...）显示；多个大屏轮播时保留顶部页签 */
+const twinLayoutSite = () => isTwin() && S.cfg.site && S.cfg.site.layout && S.cfg.site.layout !== 'custom';
+function twinFrameUrl(){
+  const id = S.screens[S.idx].id;
+  return MODE === 'share' ? `/twin-view/s/${TOKEN}?screen=${encodeURIComponent(id)}&embed=1` : `/twin-view/${encodeURIComponent(id.replace(/^twin-/, ''))}?embed=1`;
+}
 function twinLayout(){
   return `<div class="tw-scr"><div class="tw-stage" id="twStage"><div class="tw3" id="tw3"></div><svg id="twSvg"></svg>
       <div class="tw-legend">${['ok','warn','crit','offline','maint'].map(k => `<span><i class="tw-dot st-${k}"></i>${TwinCore.ST_LABEL[k]}</span>`).join('')}</div>
@@ -496,6 +502,14 @@ function twPaint(){
 }
 function grid(){
   const c = S.cfg, gm = $('#gm'); gm.style.setProperty('--rows', c.rows || 20);
+  document.body.classList.toggle('twx-on', !!twinLayoutSite());
+  document.body.classList.toggle('twx-single', !!twinLayoutSite() && S.screens.length < 2);
+  if(twinLayoutSite()){
+    if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
+    const url = twinFrameUrl(), cur = gm.querySelector('iframe.twx-frame');
+    if(!cur || cur.dataset.src !== url) gm.innerHTML = `<iframe class="twx-frame" data-src="${esc(url)}" src="${esc(url)}" title="${esc(S.cfg.name || '')}" allow="fullscreen"></iframe>`;
+    return;
+  }
   if(isTwin()){
     if(TWS.r3){ TWS.r3.dispose(); TWS.r3 = null; }
     gm.innerHTML = twinLayout(); TWS.sel = null;
