@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.2 — 10/12/2026 (Standard line, branch `release/1.6`)
+
+- AI assistant: every one of the 21 platform-change actions shows a confirmation card with approve and reject; a test now checks that the page and the server list the same actions. Cards show summaries (canvas, racks, widgets, monitoring items) instead of raw arrays, and the English interface shows no Chinese on any card.
+- "Confirm once": when approving a change, an administrator can choose "Confirm and remember similar changes" — for this sign-in, until midnight, or 1–30 days. A later request of the same kind on the same object (only the numbers differ) runs without asking; the transcript says "Applied under an earlier approval" and the audit log records which approval it relied on. Deletions, sign-in settings, high-risk changes, terminal commands and anything needing a password are never remembered; a failed or rejected change of the same kind ends the approval; another administrator never benefits from it. Remembered approvals are listed and can be revoked under AI assistant settings.
+- Sending a new message while changes wait for confirmation no longer rejects them silently. The page asks first; skipped changes are marked "Skipped" (not run) and the AI is told they did not happen. The stop button now only appears while the AI is working.
+
 ## 1.6.1 — 07/12/2026 (Standard line, branch `release/1.6`)
 
 - Commercial pack in `docs/commercial/`: editions and product lines, system requirements from load tests, ordering and activation, support policy, privacy and data handling, security overview, upgrade and rollback, deployment guide; licence agreement 1.1 (draft for legal review). Developer: Lyibai.com.

@@ -45,6 +45,7 @@ import history
 import snmp_probe
 import mfa
 import aifiles
+import aigrants
 import demo
 import sso
 import saml
@@ -878,6 +879,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"sessions": items})
         if path == "/api/terminal/ws":
             return self.terminal_ws(u, q)
+        if path == "/api/ai/grants":                                    # 1.6.2: "confirm once" grants
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            conn = mdb.connect()
+            try:
+                rows = aigrants.list_active(conn, u["username"])
+            finally:
+                conn.close()
+            for g in rows:
+                g["scope_text"] = aigrants.scope_text(g, "en" if q.get("lang") == "en" else "zh")
+            return self.send(200, {"grants": rows, "max_days": aigrants.MAX_DAYS})
         if path == "/api/ai/chats":
             conn = mdb.connect()
             try:
@@ -3906,10 +3918,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ai/ask":
             try:
                 cid = ai.start(u["username"], u["role"], u["sid"], lang, str(data.get("chat_id") or ""),
-                               data.get("message"), data.get("ctx"), audit, data.get("files") or None)
+                               data.get("message"), data.get("ctx"), audit, data.get("files") or None,
+                               skip_pending=data.get("skip_pending") is True)
             except mdb.ValidationError as e:
                 raise HttpError(400, str(e))
             return self.send(200, {"ok": True, "chat_id": cid})
+        if path == "/api/ai/grants/revoke":                             # 1.6.2: one grant or all of mine
+            self.require(admin=True)
+            conn = mdb.connect()
+            try:
+                gid = data.get("id")
+                n = aigrants.revoke(conn, u["username"], None if data.get("all") is True else int(gid or 0))
+                conn.commit()
+            except (TypeError, ValueError):
+                raise HttpError(400, "参数错误")
+            finally:
+                conn.close()
+            self.audit(u, "ai_grant_revoke", "all" if data.get("all") is True else str(gid), "撤销 %d 项" % n)
+            return self.send(200, {"ok": True, "revoked": n})
         m = re.match(r"^/api/ai/chats/([0-9a-f]{16})/(stop|delete)$", path)
         if m:
             conn = mdb.connect()
@@ -3928,8 +3954,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.verify_again(u, data)
             try:
                 secrets = data.get("secret") if isinstance(data.get("secret"), dict) else {}
+                rem = data.get("remember") if approve and isinstance(data.get("remember"), dict) else None
+                if rem:
+                    try:
+                        rem = {"scope": str(rem.get("scope") or ""), "days": int(rem.get("days") or 0)}
+                    except (TypeError, ValueError):
+                        rem = None
                 res = ai.decide(int(m.group(1)), u["username"], u["sid"], lang, approve, audit,
-                                {k: str(v)[:8000] for k, v in secrets.items() if k in AI_SECRET_KEYS and v})
+                                {k: str(v)[:8000] for k, v in secrets.items() if k in AI_SECRET_KEYS and v}, rem)
             except mdb.ValidationError as e:
                 raise HttpError(400, str(e))
             return self.send(200, res)

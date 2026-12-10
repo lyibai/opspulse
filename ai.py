@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import monitor_db as mdb
 import aifiles
+import aigrants
 import terminal
 
 # ------------------------------------------------------------------ settings
@@ -1254,8 +1255,8 @@ def view(conn, chat):
                 continue
             meta = m.get("_meta") or {}
             it.update(meta)
-            if m.get("_pending"):
-                a = acts.get(m["_pending"]) or {}
+            if m.get("_pending") or m.get("_action"):
+                a = acts.get(m.get("_pending") or m.get("_action")) or {}
                 it.update({"state": a.get("status", "pending"), "action": a.get("id"), "risk": a.get("risk", ""),
                            "output": a.get("output") or "", "rc": a.get("rc")})
                 if a.get("kind") == "config":
@@ -1264,7 +1265,12 @@ def view(conn, chat):
                     except ValueError:
                         pass
                     it.update({"config": True, "label": CONFIG_LABEL.get(a.get("command"), a.get("command")),
-                               "reason": a.get("reason") or "", "dropped": m.get("_dropped") or []})
+                               "reason": a.get("reason") or "", "dropped": m.get("_dropped") or [],
+                               "can_remember": aigrants.can_remember(a.get("command"), a.get("risk"), m.get("_dropped"))})
+                    if a.get("grant_id"):                       # 1.6.2: applied under an earlier approval
+                        g = conn.execute("SELECT * FROM ai_grants WHERE id=?", (a["grant_id"],)).fetchone()
+                        it["auto"] = {"grant": a["grant_id"], "dedup_of": a.get("dedup_of") or 0,
+                                      "scope": aigrants.scope_text(dict(g)) if g else ""}
             elif "state" not in meta:
                 it["state"] = "done"
     return {"id": chat["id"], "title": chat["title"], "status": chat["status"], "error": chat.get("error") or "",
@@ -1330,7 +1336,7 @@ def _with_images(conn, profile, raw, msgs, lang):
     return out
 
 
-def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None):
+def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, skip_pending=False):
     """Append a user message (new chat when chat_id is empty) and run the agent in a background thread.
     v2.17.2: `files` = ids of uploaded attachments (documents become text, pictures image parts)."""
     message = str(message or "").strip()
@@ -1349,7 +1355,16 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None):
             chat = get_chat(conn, chat_id, username)
             if not chat:
                 raise mdb.ValidationError("会话不存在")
-            if chat["status"] in ("running", "waiting"):
+            if chat["status"] == "waiting" and skip_pending:     # 1.6.2: skipped, shown on the cards
+                n = _skip_pending(conn, chat, username)
+                if n:
+                    audit("ai_actions_skipped", chat_id, "%d 项待确认的操作因发送新消息而跳过（未执行）" % n)
+                chat["status"] = "idle"
+            if chat["status"] == "waiting":
+                n = conn.execute("SELECT COUNT(*) FROM ai_actions WHERE chat_id=? AND status='pending'",
+                                 (chat_id,)).fetchone()[0]
+                raise mdb.ValidationError("还有 %d 项待确认的操作，请先确认或拒绝；也可以选择跳过它们（不会执行）再发送" % n)
+            if chat["status"] == "running":
                 raise mdb.ValidationError("上一个问题还在处理中，请等待完成或先停止")
         else:
             chat_id = secrets.token_hex(8)
@@ -1544,10 +1559,16 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
              and len(json.dumps(v)) < LONG_ARGS.get(k, 500)}
     reason = str(args.get("reason") or "")[:500]
     target = str(args.get("server_id") or args.get("id") or args.get("target") or args.get("site_id") or "")[:64]
+    risk = config_risk(name, clean)
+    fp = aigrants.fingerprint(name, clean)
+    if aigrants.can_remember(name, risk, dropped):           # 1.6.2: the same kind of work was approved before
+        g = aigrants.match(conn, username, name, fp, chat.get("_sid", ""))
+        if g:
+            return _auto_config(conn, chat, name, clean, reason, target, fp, g, msg, username, audit)
     cur = conn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, reason, risk, status, created_at, "
-                       "kind, args) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (chat["id"], username, target, name, reason, config_risk(name, clean), "pending", int(time.time()),
-                        "config", json.dumps(clean, ensure_ascii=False)))
+                       "kind, args, fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (chat["id"], username, target, name, reason, risk, "pending", int(time.time()),
+                        "config", json.dumps(clean, ensure_ascii=False), fp))
     conn.commit()
     audit("ai_config_request", target, "%s %s" % (CONFIG_LABEL.get(name, name), json.dumps(clean, ensure_ascii=False)[:300]))
     msg["content"] = ""
@@ -1555,6 +1576,50 @@ def _config_call(conn, cfg, chat, name, args, msg, username, role, audit):
     if dropped:
         msg["_dropped"] = dropped
     return msg
+
+
+def _auto_config(conn, chat, name, clean, reason, target, fp, g, msg, username, audit):
+    """1.6.2: apply a platform change covered by an earlier "remember" approval, without a new confirmation card.
+    Recorded like an approved action (dedup_of = the action the administrator approved) and audited."""
+    now = int(time.time())
+    cur = conn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, reason, risk, status, created_at, "
+                       "decided_by, decided_at, kind, args, fingerprint, dedup_of, grant_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (chat["id"], username, target, name, reason, "", "running", now, username, now, "config",
+                        json.dumps(clean, ensure_ascii=False), fp, int(g["source_action"] or 0), g["id"]))
+    aid = cur.lastrowid
+    conn.commit()
+    try:
+        ok, text = PROVIDERS["config"](username, name, dict(clean, reason=reason), {})
+    except Exception as e:                                   # noqa: BLE001
+        ok, text = False, "内部错误：%s" % type(e).__name__
+    conn.execute("UPDATE ai_actions SET status=?, rc=?, output=? WHERE id=?", ("done" if ok else "failed", 0 if ok else 1,
+                                                                                text, aid))
+    aigrants.used(conn, g["id"])
+    if not ok:
+        aigrants.block(conn, username, fp)                   # a failure ends the grant: next time asks again
+    conn.commit()
+    scope = aigrants.scope_text(g)
+    audit("ai_config_auto", target, "%s → %s（按此前授权 #%d 自动执行，范围：%s，首次确认的操作 #%d）" % (
+        CONFIG_LABEL.get(name, name), "成功" if ok else "失败：" + text[:200], g["id"], scope, int(g["source_action"] or 0)))
+    msg["content"] = _clip({"status": "applied_under_earlier_approval" if ok else "failed_under_earlier_approval",
+                            "ok": ok, "message": text,
+                            "note": "The administrator approved this kind of change earlier and asked not to be asked "
+                                    "again (%s); it was applied without a new confirmation." % aigrants.scope_text(g, "en")})
+    msg["_action"] = aid
+    msg["_meta"] = {"state": "done" if ok else "failed"}
+    return msg
+
+
+def _skip_pending(conn, chat, username):
+    """1.6.2: the user sent a new message while changes were still waiting: mark them "skipped" (not run) instead of
+    rejecting them silently, and tell the model they were not executed."""
+    n = conn.execute("UPDATE ai_actions SET status='skipped', decided_by=?, decided_at=? WHERE chat_id=? AND status='pending'",
+                     (username, int(time.time()), chat["id"])).rowcount
+    for m in chat["messages"]:
+        if m.get("_pending") and m.get("content") == "":
+            m["content"] = json.dumps({"status": "skipped", "note": "Not executed: the user sent a new message without "
+                                       "deciding on this. Do not assume it was done; ask again if it is still needed."})
+    return n
 
 
 def _loop(chat_id, username, role, sid, lang, audit):
@@ -1566,6 +1631,7 @@ def _loop(chat_id, username, role, sid, lang, audit):
         chat = get_chat(conn, chat_id, username)
         if not chat:
             return
+        chat["_sid"] = sid                                     # 1.6.2: "remember for this session" grants
         for _ in range(cfg.get("max_steps", 8)):
             with _lock:
                 if (_running.get(chat_id) or {}).get("stop"):
@@ -1615,7 +1681,7 @@ def _loop(chat_id, username, role, sid, lang, audit):
         conn.close()
 
 
-def decide(action_id, username, sid, lang, approve, audit, secrets=None):
+def decide(action_id, username, sid, lang, approve, audit, secrets=None, remember=None):
     """Approve (run) or reject one pending command; resumes the chat once nothing is pending."""
     conn = mdb.connect()
     try:
@@ -1646,9 +1712,24 @@ def decide(action_id, username, sid, lang, approve, audit, secrets=None):
                 ok, text = PROVIDERS["config"](username, a["command"], args, secrets or {})
             conn.execute("UPDATE ai_actions SET status=?, rc=?, output=? WHERE id=?",
                          ("done" if ok else "failed", 0 if ok else 1, text, action_id))
+            try:
+                stored = json.loads(a["args"] or "{}")
+            except ValueError:
+                stored = {}
+            fp = a["fingerprint"] or aigrants.fingerprint(a["command"], stored)
+            grant = None
+            dropped = next((m.get("_dropped") for m in chat["messages"] if m.get("_pending") == action_id), None)
+            if not ok:
+                aigrants.block(conn, username, fp)
+            elif remember and remember.get("scope") in aigrants.SCOPES and not secrets and \
+                    aigrants.can_remember(a["command"], a["risk"], dropped):
+                grant = aigrants.create(conn, username, a["command"], fp, remember["scope"], remember.get("days"), sid,
+                                        action_id, CONFIG_LABEL.get(a["command"], a["command"]) +
+                                        (" · " + a["server_id"] if a["server_id"] else ""))
             conn.commit()
-            audit("ai_config_approved", a["server_id"], "%s → %s" % (CONFIG_LABEL.get(a["command"], a["command"]),
-                                                                    "成功" if ok else "失败：" + text[:200]))
+            audit("ai_config_approved", a["server_id"], "%s → %s%s" % (
+                CONFIG_LABEL.get(a["command"], a["command"]), "成功" if ok else "失败：" + text[:200],
+                "；记住此类操作（%s）" % aigrants.scope_text(grant) if grant else ""))
             result = {"status": "approved_and_applied" if ok else "approved_but_failed", "ok": ok, "message": text}
         elif approve:
             server = mdb.get_server(conn, a["server_id"])
@@ -1662,6 +1743,8 @@ def decide(action_id, username, sid, lang, approve, audit, secrets=None):
             audit("ai_command_approved", a["server_id"], "%s → rc=%s" % (a["command"][:300], rc))
             result = {"status": "approved_and_run", "exit_code": rc, "output": text}
         else:
+            if a["kind"] == "config" and a["fingerprint"]:
+                aigrants.block(conn, username, a["fingerprint"])
             audit("ai_config_rejected" if a["kind"] == "config" else "ai_command_rejected", a["server_id"],
                   CONFIG_LABEL.get(a["command"], a["command"])[:300])
             result = {"status": "rejected", "note": "The administrator rejected this. Do not retry it."}

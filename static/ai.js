@@ -264,7 +264,7 @@ function renderMain(scroll){
   $('aiTitle').textContent = cur ? cur.title || '…' : tt('新对话', 'New chat');
   $('aiModelChip').textContent = A.model || '';
   const send = $('aiSend'), ta = $('aiText');
-  if(busy){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
+  if(d && d.status === 'running'){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
   else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
   ta.disabled = false;
   $('aiNote').textContent = '只读命令自动执行；修改服务器的命令需管理员逐条确认；所有命令写入操作日志。对话内容（含服务器数据和附件）会发送给所选模型服务商。' +
@@ -274,12 +274,12 @@ function renderMain(scroll){
 }
 
 const TOOL_LABEL = {discover_device:'探测设备', snmp_walk:'SNMP 遍历', http_fetch:'HTTP 读取', modbus_read:'Modbus 读取', get_config:'读取平台配置', list_servers:'读取服务器列表', server_status:'读取服务器详情', alert_history:'读取告警历史', list_sites:'读取网站与证书',
-                    security_baseline:'读取安全检查结果', get_auth_config:'读取登录方式配置', test_auth:'测试登录方式'};
+                    security_baseline:'读取安全检查结果', get_auth_config:'读取登录方式配置', test_auth:'测试登录方式', list_tickets:'查看工单列表', security_detail:'查看安全详情', security_rescan:'重新安全扫描'};
 const STATE = {
   auto:['ok','只读 · 已执行'], done:['ok','已执行'], pending:['warn','待确认'], running:['info','执行中…'], rejected:['muted','已拒绝'],
   denied:['err','不允许'], failed:['err','执行失败'], error:['err','出错'],
 };
-const CONFIG_TOOLS = {add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
+const CONFIG_TOOLS = {save_screen:'保存大屏布局', create_ticket:'新建工单', update_ticket:'修改工单', save_twin:'保存数字孪生站点', generate_twins:'按分组生成数字孪生', add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
   add_maintenance:'安排维护窗口', end_maintenance:'结束维护窗口', add_site:'添加网站检查', delete_site:'删除网站检查', set_thresholds:'修改告警阈值',
   save_template:'保存监控模板', delete_template:'删除监控模板', configure_login_provider:'配置第三方 / SAML 登录',
   configure_ldap:'配置 AD / LDAP 登录', configure_radius:'配置 RADIUS 登录', set_login_policy:'修改登录规则', set_user_login:'修改账号登录方式'};
@@ -297,7 +297,7 @@ function authSecretFields(it){
 const ARG_LABEL = {id:'ID', name:'名称', conn_type:'类型', host:'地址', port:'端口号', user:'账号', jump:'跳板机', probe:'探针', vendor:'厂商',
   note:'备注', server_id:'对象', enabled:'启用', notify:'通知', kind:'类别', on:'监控', target:'对象', minutes:'时长（分钟）', url:'网址',
   keyword:'页面关键字', cert_warn:'证书警告天数', cert_crit:'证书严重天数', site_id:'网站 ID', cpu:'CPU', mem:'内存', disk:'磁盘', load:'负载倍数',
-  swap:'Swap', purge_history:'清除历史数据', clear:'清除单独阈值',
+  swap:'Swap', purge_history:'清除历史数据', clear:'清除单独阈值', no:'工单号', category:'工单类别', description:'描述', w:'宽度（格）', h:'高度（格）', group:'分组', title:'标题', subtitle:'副标题', theme:'配色', accent:'强调色', refresh:'刷新（秒）', ticker:'滚动条', rows:'行数', priority:'优先级', status:'状态', assignee:'负责人', comment:'备注', resolution:'处理结论', body:'内容',
   snmp_on:'SNMP', template:'监控模板', ping:'Ping', tcp_ports:'TCP 端口', http_url:'HTTP 检查', http_status:'期望状态码', http_keyword:'页面关键字',
   http_verify:'校验证书', http_base:'HTTP 接口地址', dns_name:'DNS 查询域名', ntp:'NTP', modbus_port:'Modbus 端口', modbus_unit:'Modbus 从站',
   auth_user:'设备账号', descr:'说明', replace:'覆盖同名模板',
@@ -333,21 +333,47 @@ function argVal(k, v){
   if(k === 'target' && v === '*') return '全部服务器和网站';
   return String(v);
 }
+function aiSummary(it, a){
+  /* each label is its own text node so the page translator handles it in either language */
+  const parts = [], n = it.name, lab = (zh, en, v)=> `<span>${esc(tt(zh, en))}</span>${v === undefined ? '' : ' <span data-i18n-skip>' + esc(v) + '</span>'}`;
+  if(n === 'save_twin' || n === 'generate_twins'){
+    const rooms = Array.isArray(a.rooms) ? a.rooms : [], racks = Array.isArray(a.racks) ? a.racks : [], items = Array.isArray(a.items) ? a.items : [];
+    const us = racks.reduce((x, r)=> x + (parseInt(r && r.h, 10) || 0), 0);
+    if(a.w && a.h) parts.push(lab('画布', 'Canvas', a.w + ' × ' + a.h) + ' ' + lab('格', 'cells'));
+    if(rooms.length) parts.push(lab('区域', 'Rooms', rooms.length));
+    if(racks.length) parts.push(lab('机柜', 'Racks', racks.length));
+    if(us) parts.push(lab('U 位', 'Rack units', us));
+    if(items.length) parts.push(lab('地面设备', 'Floor devices', items.length));
+    if(a.replace) parts.push(lab('覆盖已有布局', 'Replace existing layouts'));
+  }else if(n === 'save_template'){
+    const items = Array.isArray(a.items) ? a.items : [];
+    if(items.length) parts.push(lab('监控项', 'Items', items.length));
+  }else if(n === 'save_screen'){
+    const widgets = Array.isArray(a.widgets) ? a.widgets : [];
+    if(widgets.length) parts.push(lab('组件', 'Widgets', widgets.length));
+    if(a.rows) parts.push(lab('布局行数', 'Layout rows', a.rows));
+  }
+  return parts.length ? `<div class="why">${parts.join(' · ')}</div>` : '';
+}
 function configCard(it){
-  const a = it.args || {}, st = it.state === 'done' ? ['ok','已应用'] : it.state === 'failed' ? ['err','未成功'] : it.state === 'pending' ? ['warn','待确认']
-    : it.state === 'rejected' ? ['muted','已拒绝'] : it.state === 'denied' ? ['err','不允许'] : ['info','处理中…'];
+  const a = it.args || {}, st = it.state === 'done' ? ['ok', it.auto ? '已自动执行' : '已应用'] : it.state === 'failed' ? ['err','未成功'] : it.state === 'pending' ? ['warn','待确认']
+    : it.state === 'rejected' ? ['muted','已拒绝'] : it.state === 'skipped' ? ['muted','已跳过'] : it.state === 'denied' ? ['err','不允许'] : ['info','处理中…'];
   const rows = Object.keys(a).filter(k=>k !== 'reason' && k !== 'items' && ARG_LABEL[k]).map(k=>{ const fixed = typeof a[k] === 'boolean' || k === 'conn_type' || (k === 'target' && a[k] === '*');
       return `<dt>${ARG_LABEL[k]}</dt><dd class="${fixed ? '' : 'mono'}" ${fixed ? '' : 'data-i18n-skip'}>${esc(argVal(k, a[k]))}</dd>`; }).join('');
   const canDecide = it.state === 'pending' && M.isAdmin();
   return `<div class="ai-tool cmd cfg ${it.state === 'pending' ? 'pending' : ''}">
     <div class="head"><span class="badge ${st[0]}">${st[1]}</span><b>平台配置 · ${esc(CONFIG_TOOLS[it.name] || it.name)}</b></div>
     ${rows ? `<dl class="kv">${rows}</dl>` : ''}
-    ${Array.isArray(a.items) ? itemsTable(a.items) : ''}
+    ${aiSummary(it, a)}
+    ${(Array.isArray(a.items) && it.name !== 'save_twin' && it.name !== 'generate_twins') ? itemsTable(a.items) : ''}
     ${a.reason || it.reason ? `<div class="why">理由：<span data-i18n-skip>${esc(a.reason || it.reason)}</span></div>` : ''}
     ${it.risk ? `<div class="callout danger">注意：${esc(it.risk)}</div>` : ''}
     ${(it.dropped || []).length ? '<div class="callout warn">AI 试图在参数里传入密码类信息，已丢弃；确认时在对话框中输入。</div>' : ''}
     ${it.output ? `<div class="why">结果：<span data-i18n-skip>${esc(it.output)}</span></div>` : ''}
-    ${canDecide ? `<div class="btn-group"><button type="button" class="btn ${it.risk ? 'danger' : 'primary'}" data-approve="${it.action}">确认执行</button>
+    ${it.auto ? `<div class="callout info">已按此前授权执行（同类操作，范围：${esc(it.auto.scope || '-')}）。可在 AI 助手设置的“已记住的同类操作”中撤销。</div>` : ''}
+    ${it.state === 'skipped' ? '<div class="callout warn">发送新消息时这项还没有确认，已跳过，未执行。</div>' : ''}
+    ${canDecide ? `<div class="btn-group"><button type="button" class="btn ${it.risk ? 'danger' : 'primary'}" data-approve="${it.action}">${it.can_remember ? '确认执行（仅本次）' : '确认执行'}</button>
+      ${it.can_remember ? `<button type="button" class="btn" data-approve-remember="${it.action}">确认并记住此类…</button>` : ''}
       <button type="button" class="btn" data-reject="${it.action}">拒绝</button></div>` : ''}
   </div>`;
 }
@@ -447,12 +473,23 @@ async function send(){
   if(!text && !A.files.some(f=>f.id)) return;
   await ask(text, '');
 }
-async function ask(text, ctx){
+async function ask(text, ctx, skip){
   const files = A.files.filter(f=>f.id).map(f=>f.id);
   if(!text && !files.length) return;
   const ta = $('aiText'); if(ta){ ta.disabled = true; }
   try{
-    const r = await M.api('/api/ai/ask', {chat_id: A.cur || '', message: text, ctx: ctx || '', lang: L(), files});
+    const waiting = A.cur && A.data && A.data.status === 'waiting' && !skip;
+    if(waiting){
+      const n = (A.data.items || []).filter(x=>x.state === 'pending').length;
+      if(ta) ta.disabled = false;
+      const ok = await M.confirmDlg(tt('还有待确认的操作', 'Changes are waiting for approval'),
+        tt(`上面还有 ${n} 项操作等待确认。直接发送新消息会把它们标为“已跳过”（不会执行）。先回去处理，还是跳过并发送？`,
+           `${n} change(s) above are waiting for approval. Sending a new message marks them "skipped" (not run). Go back and decide, or skip them and send?`),
+        tt('跳过并发送', 'Skip and send'));
+      if(!ok) return;
+      return ask(text, ctx, true);
+    }
+    const r = await M.api('/api/ai/ask', {chat_id: A.cur || '', message: text, ctx: ctx || '', lang: L(), files, skip_pending: !!skip});
     const isNew = !A.cur;
     A.cur = r.chat_id;
     A.files = []; renderFiles();
@@ -467,7 +504,7 @@ async function ask(text, ctx){
   }
 }
 
-async function decide(id, approve, btn){
+async function decide(id, approve, btn, remember){
   const it = A.data && A.data.items.find(x=>x.action === id);
   if(!approve){
     btn.disabled = true;
@@ -495,7 +532,12 @@ async function decide(id, approve, btn){
       ${f[2] ? `<textarea class="input mono" id="ai_s_${f[0]}" rows="4" data-sec="${f[0]}" spellcheck="false"></textarea>`
         : `<input class="input mono" id="ai_s_${f[0]}" data-sec="${f[0]}" type="password" autocomplete="new-password">`}
       <span class="hint">只保存在监控服务器上，不会发给 AI</span></div>`).join('');
-  const html = (cfg ? `<p>确认后将执行：<b>${esc(cfg)}</b>，与在页面上操作相同，确认和取消都会记入操作日志。</p>${secretHtml}${authHtml}`
+  const rememberOk = remember && cfg && it && it.can_remember && !secretHtml && !authHtml;
+  const rememberHtml = rememberOk ? `<div class="field"><label for="ai_rscope">记住此类操作</label>
+      <select class="input" id="ai_rscope"><option value="session">本次登录期间</option><option value="day">今天（到午夜）</option><option value="persistent">指定天数</option></select>
+      <span class="hint">之后同一工具、同一对象、只有数值不同的请求直接执行，不再弹确认卡；删除、登录与权限、带风险提示的操作和命令始终逐次确认。可随时在 AI 助手设置中撤销。</span></div>
+    <div class="field" id="ai_rdays_f" hidden><label for="ai_rdays">天数（1–30）</label><input class="input mono" id="ai_rdays" type="number" min="1" max="30" value="7"></div>` : '';
+  const html = (cfg ? `<p>确认后将执行：<b>${esc(cfg)}</b>，与在页面上操作相同，确认和取消都会记入操作日志。</p>${secretHtml}${authHtml}${rememberHtml}`
     : `<p>确认后命令会立即在 <b>${esc(server ? server.name : a.server_id)}</b> 上执行，确认和取消都会记入操作日志。</p>
     <pre class="ai-cmd">$ ${esc(a.command || '')}</pre>`) + `
     ${it && it.risk ? `<div class="callout danger">${cfg ? '注意' : '高危命令'}：${esc(it.risk)}</div>` : ''}
@@ -503,7 +545,9 @@ async function decide(id, approve, btn){
       <input class="input" id="ai_pw" type="password" autocomplete="current-password"></div>`) : ''}
     ${need ? '<p class="hint">验证后 10 分钟内确认其他命令不需要再次验证。</p>' : ''}
     <div class="form-err" id="ai_err"></div>`;
-  const d = M.dialog({title: cfg ? '确认平台配置变更' : '确认执行命令', html, buttons:[{label:'取消'}, {label:'确认执行', cls: it && it.risk ? 'danger' : 'primary', onClick:(dd, b)=>go(dd, b)}]});
+  const d = M.dialog({title: cfg ? '确认平台配置变更' : '确认执行命令', html, buttons:[{label:'取消'}, {label: rememberOk ? '确认并记住' : '确认执行', cls: it && it.risk ? 'danger' : 'primary', onClick:(dd, b)=>go(dd, b)}]});
+  const rs = d.body.querySelector('#ai_rscope');
+  if(rs) rs.addEventListener('change', ()=>{ d.body.querySelector('#ai_rdays_f').hidden = rs.value !== 'persistent'; });
   if(need && M.ME.mfa) M.wireStepUp(d.body, ()=>go(d, d.body.closest('.modal').querySelector('.modal-foot .primary,.modal-foot .danger')));
   d.body.addEventListener('keydown', e=>{ if(e.key === 'Enter' && !e.isComposing){ e.preventDefault(); go(d, d.body.closest('.modal').querySelector('.modal-foot .primary,.modal-foot .danger')); } });
   async function go(dd, b){
@@ -516,6 +560,12 @@ async function decide(id, approve, btn){
     if(need){
       if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; }
       else{ if(code && !code.value.trim() && !dd.body.__assertion){ code.focus(); return; } M.stepUpBody(dd.body, body); }
+    }
+    const rsc = dd.body.querySelector('#ai_rscope');
+    if(rsc){
+      const days = parseInt((dd.body.querySelector('#ai_rdays') || {}).value, 10) || 0;
+      if(rsc.value === 'persistent' && (days < 1 || days > 30)){ err.textContent = tt('天数需在 1–30 之间', 'Days must be 1–30'); return; }
+      body.remember = {scope: rsc.value, days};
     }
     if(b) b.disabled = true; err.textContent = '';
     try{
@@ -559,6 +609,7 @@ async function onClick(e){
   if((b = t.closest('[data-open]'))){ setListOpen(false); openChat(b.dataset.open); return; }
   if((b = t.closest('[data-quick]'))){ const q = QUICK[+b.dataset.quick]; ask(tt(q.zh, q.en), ''); return; }
   if(t.closest('[data-stop]')){ stopChat(); return; }
+  if((b = t.closest('[data-approve-remember]'))){ decide(+b.dataset.approveRemember, true, b, true); return; }
   if((b = t.closest('[data-approve]'))){ decide(+b.dataset.approve, true, b); return; }
   if((b = t.closest('[data-reject]'))){ decide(+b.dataset.reject, false, b); return; }
   if(t.closest('[data-settings]')){ setListOpen(false); showSettings(); return; }
@@ -567,6 +618,28 @@ async function onClick(e){
 
 /* ---------------- 模型设置（管理员） ---------------- */
 const KIND_LABEL = {deepseek:'DeepSeek', mimo:'小米 MiMo', glm:'智谱 GLM', openai:'OpenAI', local:'本地模型（Ollama / vLLM）', custom:'其他 OpenAI 兼容接口'};
+/* 1.6.2: "confirm once" grants of the signed-in administrator */
+async function loadGrants(){
+  const host = $('ai_grants'); if(!host) return;
+  let r;
+  try{ r = await M.api('/api/ai/grants?lang=' + L()); }catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } host.innerHTML = `<div class="callout danger">${esc(e.message)}</div>`; return; }
+  const all = $('ai_grev_all'); if(all) all.hidden = !r.grants.length;
+  host.innerHTML = r.grants.length ? `<table class="tbl stack"><thead><tr><th>操作</th><th>范围</th><th>记住于</th><th>已自动执行</th><th></th></tr></thead><tbody>
+    ${r.grants.map(g=>`<tr><td data-l="操作"><b>${esc(CONFIG_TOOLS[g.tool] || g.tool)}</b><span class="sub mono" data-i18n-skip>${esc(g.summary || '')}</span></td>
+      <td data-l="范围">${esc(g.scope_text)}</td><td data-l="记住于" class="mono">${esc(M.fmtFull(g.created_at))}</td>
+      <td data-l="已自动执行" class="mono">${g.uses}</td>
+      <td class="nowrap"><button type="button" class="btn sm" data-grev="${g.id}">撤销</button></td></tr>`).join('')}</tbody></table>`
+    : '<div class="empty">没有记住的同类操作，每项平台配置变更都会弹出确认卡。</div>';
+  host.querySelectorAll('[data-grev]').forEach(b=>b.addEventListener('click', async ()=>{
+    b.disabled = true;
+    try{ await M.api('/api/ai/grants/revoke', {id: +b.dataset.grev}); M.toast(tt('已撤销', 'Revoked')); loadGrants(); }
+    catch(e){ b.disabled = false; M.toast(e.message, 'err'); }
+  }));
+  if(all && !all.__w){ all.__w = true; all.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg(tt('全部撤销', 'Revoke all'), tt('撤销后所有平台配置变更都恢复逐次确认。继续？', 'Every platform change will need its own approval again. Continue?'), tt('全部撤销', 'Revoke all'), true)) return;
+    try{ await M.api('/api/ai/grants/revoke', {all: true}); loadGrants(); }catch(e){ M.toast(e.message, 'err'); }
+  }); }
+}
 async function showSettings(){
   stopPoll(); A.mode = 'settings'; renderList();
   const main = $('aiMain');
@@ -604,7 +677,11 @@ function renderSettings(){
       OpenAI <span class="mono">https://api.openai.com/v1</span>（中国大陆的服务器可能无法直连）；本地 Ollama <span class="mono">http://127.0.0.1:11434/v1</span>。
       模型名以服务商控制台为准。API Key 只保存在服务器上，页面只显示打码内容。对话内容（含服务器数据）会原样发送给所选服务商。</div>
     <div class="save-bar"><button class="btn primary" type="button" id="ai_save">保存设置</button><span class="form-err" id="ai_serr"></span></div>
+    <div class="section-head" style="margin-top:18px"><h2>已记住的同类操作</h2><div class="tools"><button type="button" class="btn sm danger" id="ai_grev_all" hidden>全部撤销</button></div></div>
+    <p class="dim">确认平台配置变更时选择“确认并记住此类”，之后同一工具、同一对象、只有数值不同的请求直接执行，不再弹确认卡。这里只列出你自己的记录；撤销后立即恢复逐次确认。</p>
+    <div class="panel table-wrap" id="ai_grants"><div class="empty">加载中…</div></div>
   </div>`;
+  loadGrants();
   const q = s => main.querySelector(s);
   q('#ai_add').addEventListener('click', ()=>editProfile(-1));
   q('#ai_save').addEventListener('click', e=>saveSettings(e.currentTarget));
