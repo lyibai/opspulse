@@ -346,6 +346,13 @@ write_env() {
   cloud_dir
 }
 
+ensure_cloud_env() {           # 1.6.2: existing installations get MONITOR_ETC and the cloud credential folder on upgrade
+  [ -f "$MON_ETC/monitor.env" ] || return 0
+  if [ "$DRY" = 1 ]; then info "[dry-run] monitor.env 补充 MONITOR_ETC=$MON_ETC（如缺少），创建 $MON_ETC/cloud（700）"; return 0; fi
+  grep -q '^MONITOR_ETC=' "$MON_ETC/monitor.env" || printf 'MONITOR_ETC=%s\n' "$MON_ETC" >> "$MON_ETC/monitor.env"
+  cloud_dir
+}
+
 cloud_dir() {                  # 1.6.2: credential files for cloud accounts (file:/…/cloud/NAME.json, mode 600)
   if [ "$DRY" = 1 ]; then info "[dry-run] mkdir -m 700 $MON_ETC/cloud"; return 0; fi
   mkdir -p "$MON_ETC/cloud" && chmod 700 "$MON_ETC/cloud"
@@ -715,6 +722,7 @@ do_upgrade() {
   backup_code
   copy_code
   if [ "$REWRITE_UNITS" = 1 ]; then write_env; write_units; fi
+  ensure_cloud_env
   restart_services
   if [ "$RECONF_WEB" = 1 ]; then
     [ -n "$DOMAIN" ] || die "--reconfigure-web 需要 --domain"
