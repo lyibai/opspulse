@@ -36,7 +36,7 @@ The server side uses only the Python 3.6+ standard library, the front end has no
 | Professional | as licensed | all |
 | Enterprise | as licensed (may be unlimited) | all |
 
-Website checks are unlimited in every edition. Licences are activated offline and bound to one installation; see [Licensing](licensing.md). Prices: [待补充：价格表].
+Website checks are unlimited in every edition. Licences are activated offline and bound to one installation; see [Licensing](licensing.md). Pricing: e-mail wwfu@outlook.com for a quote.
 
 ## 3. Product lines
 

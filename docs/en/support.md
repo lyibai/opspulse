@@ -16,7 +16,7 @@
 
 | Channel | Details |
 |---|---|
-| E-mail | [待补充：支持邮箱] |
+| E-mail | wwfu@outlook.com (support, pricing enquiries, licence orders) |
 | Website | https://lyibai.com |
 | Security issues | GitHub private vulnerability reporting (see [SECURITY.md](../../SECURITY.md)) |
 | Hours | [待补充：服务时间（Brisbane time）] |

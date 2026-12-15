@@ -15,6 +15,8 @@
 
 ## 2. What to send when ordering
 
+Pricing enquiries and orders: e-mail wwfu@outlook.com with the details below.
+
 | Item | Example |
 |---|---|
 | Licensee (legal entity name) | Example Pty Ltd |
@@ -28,7 +30,7 @@ The request code contains only a random installation ID, hashes of three machine
 
 ## 3. Activation
 
-1. Sign in as an administrator → System settings → Licence; copy the activation request code and send it to your supplier.
+1. Sign in as an administrator → System settings → Licence; copy the activation request code and send it to your supplier (wwfu@outlook.com).
 2. Paste the whole licence text (`-----BEGIN OPSPULSE LICENSE V2-----` … `-----END OPSPULSE LICENSE V2-----`) and click Import. It applies at once; no restart is needed.
 3. The page shows licensee, edition, licence type, expiry or update period, server binding and objects in use. "Licensed to <licensee>" appears in the header, on the sign-in page and at the foot of reports and notifications.
 
