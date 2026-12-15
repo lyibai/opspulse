@@ -49,6 +49,6 @@ Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; wit
 
 ## Licence
 
-OpsPulse is commercial software with source available for review. The Free edition monitors up to 5 objects per installation with every feature; more objects need a Professional or Enterprise licence. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+OpsPulse is commercial software with source available for review. The Free edition monitors up to 5 objects per installation with every feature; more objects need a Professional or Enterprise licence; for pricing, e-mail wwfu@outlook.com. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 © 2026 Kai Fu (Lyibai.com). OpsPulse is developed by Lyibai.com.
