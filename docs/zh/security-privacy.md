@@ -63,4 +63,4 @@ Lyibai.com 只在客户为某个支持事项授权时（例如临时账号或屏
 
 ## 7. 联系
 
-隐私问题：[待补充：联系邮箱] · https://lyibai.com
+隐私问题：wwfu@outlook.com · https://lyibai.com

@@ -49,6 +49,6 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 ## 授权
 
-OpsPulse 为商业软件，源代码公开可查阅。免费版每套最多 5 个监控对象、全部功能可用；更多对象需购买专业版或企业版许可证。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+OpsPulse 为商业软件，源代码公开可查阅。免费版每套最多 5 个监控对象、全部功能可用；更多对象需购买专业版或企业版许可证，价格咨询请发邮件到 wwfu@outlook.com。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 © 2026 Kai Fu (Lyibai.com)。OpsPulse 由 Lyibai.com 开发。
