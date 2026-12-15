@@ -220,48 +220,95 @@ def patch_collector(estate):
         return True, estate.payload(o, int(time.time())), None
 
     collector.collect_one = collect_one
+    os.environ["MONITOR_COLLECT_QUIET"] = "1"
+    collector.QUIET = True
     licensing.allowed = lambda servers, conn=None: servers
     return collector
+
+
+def storage_estimate(n):
+    """Projected database size at the default retention for n objects, from the measured row sizes."""
+    import monitor_db as mdb
+    import storage
+    conn = mdb.connect()
+    try:
+        r = conn.execute("SELECT AVG(LENGTH(data)), AVG(LENGTH(m)) FROM snapshots WHERE ok=1").fetchone()
+        rr = conn.execute("SELECT AVG(LENGTH(v)) FROM rollups").fetchone()
+    finally:
+        conn.close()
+    payload, m = float(r[0] or 0), float(r[1] or 0)
+    roll = float((rr[0] if rr else 0) or 200) + 60
+    d = getattr(storage, "DEFAULTS", {})
+    keep, detail = d.get("snapshot_days", 30), d.get("detail_days", 3)
+    hourly, years = d.get("hourly_days", 365), d.get("daily_years", 5)
+    per_day = 288
+    sampled = hasattr(storage, "sample_detail")
+    detail_rows = (24 * detail + 24) if sampled else per_day * detail
+    b = n * (per_day * keep * (m + 70) + detail_rows * payload + hourly * 24 * roll + years * 366 * roll)
+    return {"payload_bytes": int(payload), "trend_bytes": int(m), "snapshot_days": keep, "detail_days": detail,
+            "detail_hourly": sampled, "projected_gb": round(b * 1.3 / 1e9, 1)}       # +30% indexes and free pages
 
 
 def run_cycles(estate, log):
     import alerts
     import monitor_db as mdb
     collector = patch_collector(estate)
-    import concurrent.futures as cf
-    out = []
-    workers = getattr(collector, "MAX_WORKERS", 8)
+    out, scale = [], estate.args.time_scale
+    sched = getattr(collector, "SCHED", None)
     for i in range(estate.args.cycles):
         conn = mdb.connect()
         servers = mdb.list_servers(conn, enabled_only=True)
         conn.close()
-        # time the network phase and the write phase separately, using the collector's own pool size
         t0 = time.time()
-        orig_map = cf.ThreadPoolExecutor.map
-        marks = {}
+        if sched is not None:                       # 1.7.0+: scheduler writes as results arrive
+            n, _ = sched.start_round(forced=True)
+            workers = sched.size
+            done_at, written, t_write = [], 0, 0.0
+            while True:
+                pending = [f for f in sched.round_futs if not f.done()]
+                tw = time.time()
+                k = sched.flush()
+                t_write += time.time() - tw
+                if k:
+                    written += k
+                    done_at += [time.time() - t0] * k
+                if not pending:
+                    break
+                time.sleep(0.05)
+            tw = time.time()
+            k = sched.flush()
+            t_write += time.time() - tw
+            done_at += [time.time() - t0] * k
+            t_net = max(done_at) if done_at else time.time() - t0
+            t_95 = pct(done_at, 95)
+        else:                                       # 1.6 and earlier: one blocking round
+            import concurrent.futures as cf
+            workers = getattr(collector, "MAX_WORKERS", 8)
+            orig_map, marks = cf.ThreadPoolExecutor.map, {}
 
-        def timed_map(self, fn, *it, **kw):
-            res = list(orig_map(self, fn, *it, **kw))
-            marks["net"] = time.time()
-            return res
-        cf.ThreadPoolExecutor.map = timed_map
-        try:
-            collector.collect_all()
-        finally:
-            cf.ThreadPoolExecutor.map = orig_map
-        t_end = time.time()
-        t_net = marks.get("net", t_end) - t0
-        t_write = t_end - marks.get("net", t_end)
-        t0 = time.time()
+            def timed_map(self, fn, *it, **kw):
+                res = list(orig_map(self, fn, *it, **kw))
+                marks["net"] = time.time()
+                return res
+            cf.ThreadPoolExecutor.map = timed_map
+            try:
+                collector.collect_all()
+            finally:
+                cf.ThreadPoolExecutor.map = orig_map
+            t_end = time.time()
+            t_net = marks.get("net", t_end) - t0
+            t_write = t_end - marks.get("net", t_end)
+            t_95 = t_net                            # nothing is written before the whole round is back
+        t1 = time.time()
         try:
             alerts.run_notifications()
         except Exception as e:  # noqa: BLE001
             log("alert engine error: %s" % e)
-        t_alert = time.time() - t0
-        real_net = t_net / estate.args.time_scale
-        out.append({"cycle": i + 1, "objects": len(servers), "workers": workers, "net_secs": round(t_net, 2),
-                    "net_secs_real": round(real_net, 1), "write_secs": round(t_write, 2),
-                    "alert_secs": round(t_alert, 2), "total_secs_real": round(real_net + t_write + t_alert, 1)})
+        t_alert = time.time() - t1
+        out.append({"cycle": i + 1, "objects": len(servers), "workers": workers,
+                    "net_secs_real": round(t_net / scale, 1), "p95_written_real": round(t_95 / scale, 1),
+                    "write_secs": round(t_write, 2), "alert_secs": round(t_alert, 2),
+                    "total_secs_real": round(t_net / scale + t_alert, 1)})
         log("cycle %d: %s" % (i + 1, out[-1]))
     return out
 
@@ -362,7 +409,10 @@ def web_load(estate, port, log):
 
 # ---------------------------------------------------------------- report
 def verdict(res, interval=300):
-    worst = max([c["total_secs_real"] for c in res["cycles"]] or [0])
+    # a round must not overrun the interval; with the 1.7.0 scheduler the hung objects (timeouts) no longer delay
+    # anyone else, so the 95% mark is what decides; before 1.7.0 the whole round does
+    worst = max([c.get("p95_written_real", c["total_secs_real"]) if c.get("p95_written_real") is not None
+                 else c["total_secs_real"] for c in res["cycles"]] or [0])
     p95 = max([e["p95_ms"] for e in res["web"]["endpoints"].values()] or [0])
     ok_cycle = worst < interval * 0.8
     ok_web = p95 < 3000 and not res["web"]["errors"]
@@ -382,11 +432,12 @@ def markdown(res):
          "| %d | %d h | %.0f%% | %.0f%% | %ds | %s | %d | %ds |" % (a["servers"], a["hours"], a["slow"] * 100, a["timeouts"] * 100,
                                                           a["timeout_secs"], a["time_scale"], a["users"], a["duration"]), "",
          "## Collection cycles", "",
-         "| Cycle | Workers | Network (projected) | Write | Alerts | Total (projected) |", "|---|---|---|---|---|---|"]
+         "| Cycle | Workers | 95% of objects written (projected) | Whole round (projected) | Write | Alerts |",
+         "|---|---|---|---|---|---|"]
     for c in res["cycles"]:
-        L.append("| %d | %d | %.1f s | %.2f s | %.2f s | %.1f s |" % (c["cycle"], c["workers"], c["net_secs_real"],
-                                                                     c["write_secs"], c["alert_secs"], c["total_secs_real"]))
-    L += ["", "## Console APIs (%d users, %.0f req/s)" % (a["users"], res["web"]["rps"]), "",
+        L.append("| %d | %d | %.1f s | %.1f s | %.2f s | %.2f s |" % (c["cycle"], c["workers"], c.get("p95_written_real", c["net_secs_real"]),
+                                                                     c["net_secs_real"], c["write_secs"], c["alert_secs"]))
+    L += ["", "## Console APIs while collection is writing (%d users, %.0f req/s)" % (a["users"], res["web"]["rps"]), "",
           "| API | Requests | p50 | p95 | Max | Response |", "|---|---|---|---|---|---|"]
     for name, e in res["web"]["endpoints"].items():
         L.append("| %s | %d | %d ms | %d ms | %d ms | %.1f KB |" % (name, e["requests"], e["p50_ms"], e["p95_ms"], e["max_ms"], e["kb"]))
@@ -395,6 +446,11 @@ def markdown(res):
     L += ["", "## Database", "", "| Size | History rows | Seed time | Summaries |", "|---|---|---|---|",
           "| %.1f MB | %d | %.1f s | %.1f s |" % (res["db_mb"], res["seed"]["history_rows"], res["seed"]["history_secs"],
                                                  res["seed"]["rollup_secs"]), "",
+          "", "Projected size at the default retention (%d days of samples, %d days of detail%s): **%.1f GB** "
+          "(snapshot %d B, trend values %d B per sample)." % (res["storage"]["snapshot_days"], res["storage"]["detail_days"],
+                                                             ", detail hourly after 2 h" if res["storage"]["detail_hourly"] else "",
+                                                             res["storage"]["projected_gb"], res["storage"]["payload_bytes"],
+                                                             res["storage"]["trend_bytes"]), "",
           "Projected = simulated network time divided by the time scale; write, alert and web times are measured as is.", ""]
     return "\n".join(L)
 
@@ -412,8 +468,29 @@ def main(argv=None):
         import monitor_db as mdb
         res["version"] = getattr(mdb, "VERSION", "?")
         res["seed"] = seed(estate, log)
+        res["storage"] = storage_estimate(args.servers)
         res["cycles"] = run_cycles(estate, log)
-        res["web"] = web_load(estate, port, log)
+        # web load while collection keeps writing (as in production)
+        bg_stop = threading.Event()
+
+        def background():
+            import collector
+            while not bg_stop.is_set():
+                try:
+                    if getattr(collector, "SCHED", None) is not None:
+                        collector.SCHED.start_round(forced=True)
+                        collector.SCHED.wait_round(timeout=60)
+                    else:
+                        collector.collect_all()
+                except Exception as e:  # noqa: BLE001
+                    log("background collection error: %s" % e)
+        bg = threading.Thread(target=background, daemon=True)
+        bg.start()
+        try:
+            res["web"] = web_load(estate, port, log)
+        finally:
+            bg_stop.set()
+            bg.join(120)                 # let the last round finish before the temporary folder goes
         res["db_mb"] = round(sum(os.path.getsize(os.path.join(work, f)) for f in os.listdir(work)
                                  if f.startswith("monitor.db")) / 1048576.0, 1)
         res["verdict"] = verdict(res)
