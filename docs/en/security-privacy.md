@@ -63,4 +63,4 @@ Lyibai.com accesses an installation only when the customer grants it for a suppo
 
 ## 7. Contact
 
-Privacy questions: [待补充：联系邮箱] · https://lyibai.com
+Privacy questions: wwfu@outlook.com · https://lyibai.com
