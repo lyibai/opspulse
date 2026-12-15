@@ -21,8 +21,6 @@ For customer security reviews and privacy assessments. Applies to Standard 1.6, 
 | Licensing | Verified offline with an RSA-2048 public key; no phone-home |
 | Vulnerabilities | Private reporting through GitHub ([SECURITY.md](../../SECURITY.md)); fixes for supported versions ([Support](support.md)) |
 
-Independent penetration test: [待补充：测试机构与日期].
-
 ## 2. Who holds the data
 
 OpsPulse is self-hosted. It runs on servers chosen and controlled by the customer, and all monitoring data, accounts and settings are stored in the customer's own database. Lyibai.com does not operate the installation, has no access to it and receives no data from it. The customer is responsible for that data under the privacy laws that apply to it (for example the Australian Privacy Act 1988).

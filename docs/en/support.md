@@ -19,17 +19,17 @@
 | E-mail | wwfu@outlook.com (support, pricing enquiries, licence orders) |
 | Website | https://lyibai.com |
 | Security issues | GitHub private vulnerability reporting (see [SECURITY.md](../../SECURITY.md)) |
-| Hours | [待补充：服务时间（Brisbane time）] |
+| Hours | as set in the order or support agreement (Brisbane time) |
 
-## 4. Response targets
+## 4. Severity and handling order
 
-Targets, not guarantees, unless a separate support agreement says otherwise.
+Issues are handled in order of severity; first-response times follow the support level in the order or support agreement.
 
-| Severity | Example | First response |
+| Severity | Example | Handling |
 |---|---|---|
-| 1 — Critical | monitoring stopped for every object, console unreachable | [待补充] |
-| 2 — High | a main function fails without a workaround | [待补充] |
-| 3 — Normal | a problem with a workaround, questions | [待补充] |
+| 1 — Critical | monitoring stopped for every object, console unreachable | handled first |
+| 2 — High | a main function fails without a workaround | handled next |
+| 3 — Normal | a problem with a workaround, questions | handled in turn |
 
 When reporting a problem include the version (`curl -s https://<domain>/api/version`), the product line, when it started, and the relevant output of `journalctl -u opspulse-webapp -u opspulse-collector --since "-1 hour"` (remove passwords and other secrets first).
 
