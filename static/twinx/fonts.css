@@ -1,0 +1,6 @@
+/* Rajdhani (SIL OFL 1.1, see fonts/OFL-Rajdhani.txt), latin subset, bundled locally. Chinese text uses the system font. */
+@font-face{font-family:"Rajdhani";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/rajdhani-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Rajdhani";font-style:normal;font-weight:500;font-display:swap;src:url(fonts/rajdhani-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Rajdhani";font-style:normal;font-weight:600;font-display:swap;src:url(fonts/rajdhani-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Rajdhani";font-style:normal;font-weight:700;font-display:swap;src:url(fonts/rajdhani-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Noto Sans SC";src:local("Noto Sans SC"),local("Noto Sans CJK SC"),local("PingFang SC"),local("Microsoft YaHei"),local("Source Han Sans SC")}

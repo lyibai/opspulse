@@ -1,0 +1,385 @@
+{
+ "id": "luoyang-mfg",
+ "sort": 2,
+ "layout": "production",
+ "name_zh": "洛阳制造基地 · 产线与能源",
+ "name_en": "Luoyang Manufacturing Base · Line & Energy",
+ "subtitle_zh": "一厂 SMT 与总装车间",
+ "subtitle_en": "Plant 1 · SMT & Assembly Hall",
+ "location": {
+  "city_zh": "洛阳",
+  "city_en": "Luoyang",
+  "country": "China",
+  "tz": "Asia/Shanghai",
+  "floor": "1F",
+  "area_m2": 8600.0
+ },
+ "dims": {
+  "w": 120.0,
+  "d": 76.0,
+  "h": 6.5,
+  "devices": 39,
+  "lines": 4
+ },
+ "kpi": [
+  {
+   "key": "oee",
+   "label_zh": "综合效率 OEE",
+   "label_en": "Overall OEE",
+   "value": 86.4,
+   "unit": "%",
+   "tone": "cy"
+  },
+  {
+   "key": "yield",
+   "label_zh": "良率",
+   "label_en": "Yield",
+   "value": 99.2,
+   "unit": "%",
+   "tone": "ok"
+  },
+  {
+   "key": "fpy",
+   "label_zh": "直通率 FPY",
+   "label_en": "FPY",
+   "value": 97.8,
+   "unit": "%",
+   "tone": "ok"
+  },
+  {
+   "key": "util",
+   "label_zh": "设备稼动率",
+   "label_en": "Utilization",
+   "value": 91.0,
+   "unit": "%",
+   "tone": "ok"
+  },
+  {
+   "key": "output",
+   "label_zh": "今日产量",
+   "label_en": "Output Today",
+   "value": 12480,
+   "unit": "pcs",
+   "tone": "cy"
+  }
+ ],
+ "nav": [
+  {
+   "group_zh": "产线导航",
+   "group_en": "LINES",
+   "items": [
+    {
+     "key": "z_smt",
+     "label": "SMT 主产线",
+     "sub": "9 台",
+     "metric": "运行",
+     "view": "overview"
+    },
+    {
+     "key": "z_dip",
+     "label": "DIP / 组装线",
+     "sub": "6 台",
+     "metric": "运行",
+     "view": "overview"
+    },
+    {
+     "key": "z_long",
+     "label": "长线体区",
+     "sub": "14 台",
+     "metric": "换线",
+     "view": "overview"
+    },
+    {
+     "key": "z_east",
+     "label": "东侧设备群",
+     "sub": "12 台",
+     "metric": "运行",
+     "view": "overview"
+    }
+   ]
+  },
+  {
+   "group_zh": "物流与仓储",
+   "group_en": "LOGISTICS",
+   "items": [
+    {
+     "key": "z_epc",
+     "label": "EPC 物料区",
+     "sub": "3 组",
+     "metric": "齐套",
+     "view": "warehouse"
+    },
+    {
+     "key": "z_high",
+     "label": "成品立体库",
+     "sub": "4 区",
+     "metric": "86%",
+     "view": "warehouse"
+    },
+    {
+     "key": "z_raw",
+     "label": "原料库",
+     "sub": "1 区",
+     "metric": "正常",
+     "view": "warehouse"
+    },
+    {
+     "key": "z_dock",
+     "label": "装卸月台",
+     "sub": "4 位",
+     "metric": "2 辆在卸",
+     "view": "warehouse"
+    }
+   ]
+  }
+ ],
+ "devices": [
+  {
+   "key": "smt1",
+   "kind": "line",
+   "id": "SMT-01",
+   "role_zh": "SMT 主产线",
+   "role_en": "SMT Main Line",
+   "model": "贴片 + 回流焊 + AOI",
+   "status": "ok",
+   "metrics": {
+    "oee": 88.2,
+    "output": 4260,
+    "util": 93
+   }
+  },
+  {
+   "key": "smt2",
+   "kind": "line",
+   "id": "SMT-02",
+   "role_zh": "SMT 副产线",
+   "role_en": "SMT Line 2",
+   "model": "贴片 + 回流焊 + AOI",
+   "status": "ok",
+   "metrics": {
+    "oee": 85.6,
+    "output": 3980,
+    "util": 90
+   }
+  },
+  {
+   "key": "dip1",
+   "kind": "line",
+   "id": "DIP-01",
+   "role_zh": "DIP 插件线",
+   "role_en": "DIP Assembly",
+   "model": "插件 + 波峰焊",
+   "status": "ok",
+   "metrics": {
+    "oee": 82.4,
+    "output": 2140,
+    "util": 88
+   }
+  },
+  {
+   "key": "long1",
+   "kind": "line",
+   "id": "LNB-01",
+   "role_zh": "长线体 1",
+   "role_en": "Long Line 1",
+   "model": "总装 + 测试",
+   "status": "warn",
+   "metrics": {
+    "oee": 74.8,
+    "output": 1980,
+    "util": 76,
+    "note": "换线中"
+   }
+  },
+  {
+   "key": "agv1",
+   "kind": "agv",
+   "id": "AGV-01",
+   "role_zh": "潜伏式 AGV",
+   "role_en": "Underride AGV",
+   "model": "载重 500kg · 激光 SLAM",
+   "status": "ok",
+   "metrics": {
+    "battery": 78,
+    "trips": 146,
+    "speed": 0.9
+   }
+  },
+  {
+   "key": "agv2",
+   "kind": "agv",
+   "id": "AGV-02",
+   "role_zh": "潜伏式 AGV",
+   "role_en": "Underride AGV",
+   "model": "载重 500kg · 激光 SLAM",
+   "status": "ok",
+   "metrics": {
+    "battery": 64,
+    "trips": 138,
+    "speed": 0.85
+   }
+  },
+  {
+   "key": "hb",
+   "kind": "warehouse",
+   "id": "HB-01",
+   "role_zh": "成品立体库",
+   "role_en": "High-bay Store",
+   "model": "4 巷 × 12 层 · 3 840 货位",
+   "status": "ok",
+   "metrics": {
+    "occupancy": 86,
+    "picks": 1024
+   }
+  },
+  {
+   "key": "epc",
+   "kind": "warehouse",
+   "id": "EPC-101",
+   "role_zh": "EPC 物料区",
+   "role_en": "EPC Storage",
+   "model": "3 组 · 齐套配送",
+   "status": "ok",
+   "metrics": {
+    "kits": 42,
+    "shortage": 0
+   }
+  },
+  {
+   "key": "dock",
+   "kind": "dock",
+   "id": "DOCK-01",
+   "role_zh": "装卸月台",
+   "role_en": "Loading Dock",
+   "model": "4 月台位",
+   "status": "ok",
+   "metrics": {
+    "trucks": 2,
+    "boxes_today": 1284
+   }
+  },
+  {
+   "key": "energy",
+   "kind": "energy",
+   "id": "EN-MAIN",
+   "role_zh": "能源总表",
+   "role_en": "Main Energy Meter",
+   "model": "10kV 进线 · 分项计量",
+   "status": "ok",
+   "metrics": {
+    "kw": 1860,
+    "kwh_today": 12480,
+    "pue_like": 1.0
+   }
+  }
+ ],
+ "alarms": [
+  {
+   "level": "warn",
+   "src": "LNB-01",
+   "zone_zh": "长线体区",
+   "zone_en": "Long Lines",
+   "msg_zh": "换线中，OEE 74.8% 低于目标 82%",
+   "msg_en": "Changeover in progress — OEE 74.8% vs 82% target",
+   "ago_s": 42
+  },
+  {
+   "level": "warn",
+   "src": "SMT-02",
+   "zone_zh": "贴片机",
+   "zone_en": "Mounter",
+   "msg_zh": "1 号贴片头吸嘴真空偏低，建议保养",
+   "msg_en": "Nozzle vacuum low on head #1 — maintenance advised",
+   "ago_s": 168
+  },
+  {
+   "level": "info",
+   "src": "HB-01",
+   "zone_zh": "立体库",
+   "zone_en": "High-bay",
+   "msg_zh": "库位占用 86%，接近 90% 预警线",
+   "msg_en": "Occupancy 86% — near the 90% warning line",
+   "ago_s": 302
+  },
+  {
+   "level": "info",
+   "src": "AGV-02",
+   "zone_zh": "AGV",
+   "zone_en": "AGV",
+   "msg_zh": "电量 64%，将于低峰期自动回充",
+   "msg_en": "Battery 64% — auto-recharge scheduled off-peak",
+   "ago_s": 455
+  }
+ ],
+ "views": [
+  {
+   "key": "overview",
+   "label_zh": "车间全景",
+   "label_en": "Hall Overview",
+   "cam": {
+    "pos": [
+     60,
+     52,
+     96
+    ],
+    "target": [
+     60,
+     0,
+     38
+    ]
+   }
+  },
+  {
+   "key": "line",
+   "label_zh": "产线特写",
+   "label_en": "Line Close-up",
+   "cam": {
+    "pos": [
+     30,
+     14,
+     26
+    ],
+    "target": [
+     21,
+     2,
+     12
+    ]
+   }
+  },
+  {
+   "key": "warehouse",
+   "label_zh": "仓储区",
+   "label_en": "Warehouse",
+   "cam": {
+    "pos": [
+     70,
+     34,
+     84
+    ],
+    "target": [
+     58,
+     0,
+     50
+    ]
+   }
+  },
+  {
+   "key": "dock",
+   "label_zh": "装卸月台",
+   "label_en": "Loading Dock",
+   "cam": {
+    "pos": [
+     50,
+     16,
+     92
+    ],
+    "target": [
+     50,
+     0,
+     71
+    ]
+   }
+  }
+ ],
+ "schema_version": "1.1"
+}

@@ -1,0 +1,5283 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Monitor web console: login, monitoring APIs, server management, account management, audit log.
+
+Roles
+  admin   everything, incl. the full interactive web terminal (when enabled)
+  viewer  read-only monitoring (latest / history / service detail), read-only terminal commands (when enabled),
+          and changing their own password
+
+Bootstrap
+  When the users table is empty, the account MONITOR_USER / MONITOR_PASS (environment) is created as admin.
+  After that the environment password is no longer used; manage accounts in the console.
+  Session signing key: MONITOR_SECRET, or a random key generated once into secret.key (mode 600).
+
+Compatibility: Python 3.6+ standard library only.
+"""
+import base64
+import gzip
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import agentapi
+import licensing
+import ai
+import alerts
+import baseline
+import branding
+import secscan
+import secsched
+import storage
+import screens
+import tickets
+import groups as grp
+import history
+import appdiscover
+import dbtemplates
+import snmp_probe
+import mfa
+import aifiles
+import aigrants
+import clouds
+import clouds.base
+import cloudmon
+import demo
+import sso
+import saml
+import ldapauth
+import radius
+import reports
+import rollup
+import twin
+import vault
+import sites as sitesmod
+import webauthn
+import monitor_db as mdb
+import netcli
+import services
+import terminal
+import uploads
+
+STATIC_DIR = os.path.join(mdb.BASE_DIR, "static")
+STATIC_CACHE = {}                       # path -> ((mtime, size), bytes, gzip bytes, etag)
+GZIP_MIN = 1024
+GZIP_TYPES = ("application/json", "text/html", "text/css", "application/javascript", "text/javascript", "image/svg+xml",
+              "text/plain")
+SECRET_FILE = os.path.join(mdb.BASE_DIR, "secret.key")
+PORT = int(os.environ.get("MONITOR_PORT", "8899"))
+SESSION_COOKIE = "monitor_session"
+SESSION_TTL = 12 * 3600
+MAX_BODY = 64 * 1024
+BRANDING_MAX_BODY = 320 * 1024          # logo (200 KB) as base64 in JSON
+AI_FILE_MAX_BODY = 900 * 1024          # 1.3.2: one 600 KB piece of an AI attachment as base64 in JSON
+SHARE_TTL = 30 * 86400                 # 1.4.0: a wall display stays unlocked for 30 days after entering the share password
+AGENT_MAX_BODY = 1900 * 1024          # v2.17: import_config carries a whole configuration (Nginx allows 2 MB)
+STATIC_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml",
+                ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".json": "application/json; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8"}
+# 1.6.2: the digital twin display lives in static/twinx/ (fonts/, demo/ below it)
+RE_STATIC = re.compile(r"^(twinx/(fonts/|demo/)?)?[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}$")
+CSP_BASE = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; %s; base-uri 'none'; form-action 'self'")
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": CSP_BASE % "frame-ancestors 'none'; frame-src 'self'",
+}
+TWIN_VIEW_HEADERS = {                    # the twin display may be framed by this site only (console tab, big screens)
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": CSP_BASE % "frame-ancestors 'self'",
+}
+
+
+def load_secret():
+    s = os.environ.get("MONITOR_SECRET", "")
+    if s:
+        return s
+    if os.path.isfile(SECRET_FILE):
+        with open(SECRET_FILE) as f:
+            s = f.read().strip()
+        if s:
+            return s
+    s = secrets.token_hex(32)
+    fd = os.open(SECRET_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(s)
+    return s
+
+
+SECRET = ""
+
+
+def bootstrap_admin():
+    conn = mdb.connect()
+    try:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            return
+        user = os.environ.get("MONITOR_USER", "admin")
+        pw = os.environ.get("MONITOR_PASS", "")
+        if not pw:
+            raise SystemExit("账号表为空：请设置环境变量 MONITOR_PASS 作为初始管理员密码后再启动")
+        conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at) "
+                     "VALUES(?,?,?,1,1,?,?)",
+                     (user, mdb.hash_password(pw), "admin", "初始管理员（由环境变量创建）", int(time.time())))
+        conn.commit()
+        print("bootstrap admin created: %s" % user, flush=True)
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ sessions
+def make_token(username, ver, sid):
+    """v2.5: the token names a server-side session (table sessions), so a session can be revoked on its own."""
+    expiry = str(int(time.time()) + SESSION_TTL)
+    payload = "%s|%s|%s|%s" % (username, expiry, ver, sid)
+    sig = hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode((payload + "|" + sig).encode()).decode()
+
+
+def device_label(ua):
+    """Short browser · OS label from a User-Agent (for the session list and new-device notices)."""
+    ua = ua or ""
+    os_ = ("iPhone / iPad" if re.search(r"iPhone|iPad|iOS", ua) else "Android" if "Android" in ua else
+           "Windows" if "Windows" in ua else "macOS" if "Mac OS X" in ua or "Macintosh" in ua else
+           "Linux" if "Linux" in ua else "未知系统")
+    br = ("Edge" if "Edg/" in ua else "微信" if "MicroMessenger" in ua else "Firefox" if "Firefox/" in ua else
+          "Chrome" if "Chrome/" in ua or "CriOS" in ua else "Safari" if "Safari/" in ua else
+          "命令行 / 脚本" if re.search(r"curl|python|wget", ua, re.I) else "未知浏览器")
+    return "%s · %s" % (br, os_)
+
+
+def read_token(token):
+    """Return the user row (dict) for a valid token, else None."""
+    try:
+        raw = base64.urlsafe_b64decode(token.encode()).decode()
+        username, expiry, ver, sid, sig = raw.rsplit("|", 4)       # pre-v2.5 tokens (no session id) are rejected
+        payload = "%s|%s|%s|%s" % (username, expiry, ver, sid)
+        expected = hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected) or int(expiry) < time.time():
+            return None
+    except Exception:
+        return None
+    now = int(time.time())
+    conn = mdb.connect()
+    try:
+        ses = conn.execute("SELECT revoked, expires, last_seen FROM sessions WHERE id=? AND username=?",
+                           (sid, username)).fetchone()
+        if not ses or ses["revoked"] or ses["expires"] < now:
+            return None
+        if now - ses["last_seen"] >= 60:
+            conn.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now, sid))
+            conn.commit()
+        row = conn.execute("SELECT username, role, enabled, session_ver, totp_enabled, lang, ui_theme, "
+                           "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
+                           "FROM users WHERE username=?", (username,)).fetchone()
+        policy = mfa.load_policy(conn)["mfa"] if row else ""
+    finally:
+        conn.close()
+    if not row or not row["enabled"] or str(row["session_ver"]) != ver:
+        return None
+    if mfa.required_for(policy, row["role"]) and not (row["totp_enabled"] or row["passkeys"]):
+        return None                       # policy now requires two-step verification: sign in again to enrol
+    u = dict(row)
+    u["mfa_policy"] = policy
+    u["sid"] = sid
+    return u
+
+
+MFA_TTL = 300
+
+
+def make_mfa_token(username, ver, via=""):
+    """Short-lived token between the first step (password, directory, external account) and the code step
+    (never accepted as a session). v2.17: `via` records the first step for the session list."""
+    via = re.sub(r"[|]", "", str(via or ""))[:40]
+    payload = "%s|%d|%s" % (username, int(time.time()) + MFA_TTL, ver) + ("|" + via if via else "")
+    sig = hmac.new((SECRET + "|mfa").encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode((payload + "|" + sig).encode()).decode()
+
+
+def read_mfa_token(token):
+    try:
+        raw = base64.urlsafe_b64decode(str(token).encode()).decode()
+        parts = raw.split("|")
+        if len(parts) not in (4, 5):
+            return None
+        username, expiry, ver, sig = parts[0], parts[1], parts[2], parts[-1]
+        payload = "|".join(parts[:-1])
+        expected = hmac.new((SECRET + "|mfa").encode(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected) or int(expiry) < time.time():
+            return None
+    except Exception:
+        return None
+    return username, ver
+
+
+LAST_SITE = [""]
+AUTH_LABEL = {"local": "本地密码", "ldap": "域账号（AD / LDAP）", "radius": "RADIUS"}
+RE_EMAIL = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$")
+
+
+def user_auth_fields(data, row=None):
+    """v2.17: e-mail, sign-in source and directory name of an account (admin forms)."""
+    out = {}
+    if "email" in data or row is None:
+        e = str(data.get("email", "") or "").strip()
+        if e and not RE_EMAIL.match(e):
+            raise HttpError(400, "邮箱格式不正确")
+        out["email"] = e
+    if "auth_source" in data or row is None:
+        a = str(data.get("auth_source") or "local")
+        if a not in AUTH_LABEL:
+            raise HttpError(400, "登录方式无效")
+        out["auth_source"] = a
+    if "ext_name" in data or row is None:
+        x = str(data.get("ext_name", "") or "").strip()
+        if len(x) > 200 or re.search(r"[\x00-\x1f]", x):
+            raise HttpError(400, "目录登录名无效")
+        out["ext_name"] = x
+    return out
+
+
+def mfa_token_via(token):
+    try:
+        parts = base64.urlsafe_b64decode(str(token).encode()).decode().split("|")
+        return parts[3] if len(parts) == 5 else ""
+    except Exception:
+        return ""
+
+
+def password_ok(row, password):
+    """Re-check the user's own password for sensitive actions, against the account's sign-in source (v2.17)."""
+    src = row["auth_source"] if "auth_source" in row.keys() else "local"
+    if src == "local":
+        return mdb.check_password(password, row["pw_hash"])
+    conn = mdb.connect()
+    try:
+        lcfg, rcfg = ldapauth.load(conn), radius.load(conn)
+    finally:
+        conn.close()
+    try:
+        if src == "ldap":
+            return lcfg["enabled"] and bool(ldapauth.authenticate(lcfg, row["ext_name"] or row["username"], password))
+        if src == "radius":
+            return rcfg["enabled"] and radius.authenticate(rcfg, row["ext_name"] or row["username"], password)[0] == "accept"
+    except (ldapauth.LDAPError, radius.RadiusError):
+        return False
+    return False
+
+
+def cookie_header(token, max_age):
+    return "%s=%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (SESSION_COOKIE, token, max_age)
+
+
+# ------------------------------------------------------------------ login throttling
+class Throttle:
+    """5 failed logins per IP or per username within 15 minutes → locked for 15 minutes."""
+    LIMIT, WINDOW = 5, 15 * 60
+
+    def __init__(self):
+        self.fails = {}
+        self.lock = threading.Lock()
+
+    def _recent(self, key, now):
+        lst = [t for t in self.fails.get(key, []) if now - t < self.WINDOW]
+        self.fails[key] = lst
+        return lst
+
+    def blocked(self, *keys):
+        now = time.time()
+        with self.lock:
+            waits = [self.WINDOW - (now - lst[0]) for lst in (self._recent(k, now) for k in keys)
+                     if len(lst) >= self.LIMIT]
+        return int(max(waits)) + 1 if waits else 0
+
+    def fail(self, *keys):
+        now = time.time()
+        with self.lock:
+            for k in keys:
+                self._recent(k, now).append(now)
+
+    def reset(self, *keys):
+        with self.lock:
+            for k in keys:
+                self.fails.pop(k, None)
+
+
+THROTTLE = Throttle()
+
+
+# ------------------------------------------------------------------ monitoring data
+def latest_rows(conn, ids, cols="server_id, ts, ok, data, error"):
+    """Latest snapshot per server: one indexed lookup each (v2.13; the old GROUP BY scanned the whole table)."""
+    out = {}
+    for sid in ids:
+        r = conn.execute("SELECT %s FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1" % cols, (sid,)).fetchone()
+        if r:
+            out[sid] = r
+    return out
+
+
+def get_latest(scope=None):
+    """Latest snapshot of every enabled server the user may see (servers without data yet are included with ts=0)."""
+    conn = mdb.connect()
+    try:
+        maint = history.active_map(conn)
+        servers = [s for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)]
+        snap = latest_rows(conn, [s["id"] for s in servers])
+        cfg, _ = alerts.load_settings(conn)
+    finally:
+        conn.close()
+    now = time.time()
+    out = {}
+    for s in servers:
+        r = snap.get(s["id"])
+        item = {
+            "id": s["id"], "name": s["name"], "sort": s["sort"], "conn_type": s["conn_type"], "group_id": s.get("group_id"),
+            "ts": r["ts"] if r else 0, "ok": r["ok"] if r else None,
+            "data": json.loads(r["data"]) if r and r["data"] else {},
+            "error": (r["error"] or "") if r else "",
+        }
+        thr = alerts.thresholds_for(cfg, s["id"])
+        item["thr"] = {k: thr[k] for k in alerts.METRIC_KEYS}
+        item["alerts"] = alerts.evaluate(s, item if r else None, thr, now)
+        item["watch"] = mdb.watch_of(s)
+        item["maint"] = maint.get(s["id"]) or maint.get("*")
+        out[s["id"]] = item
+    return out
+
+
+def get_sites(scope=None):
+    """Websites with their latest check, 24 h / 7 d availability, a 24 h response-time series and alerts."""
+    now = int(time.time())
+    conn = mdb.connect()
+    try:
+        cfg, _ = alerts.load_settings(conn)
+        off_after = alerts.thresholds_for(cfg, "")["offline_after"]
+        last = sitesmod.latest(conn)
+        maint = history.active_map(conn)
+        out = []
+        for st in sitesmod.list_sites(conn):
+            if scope is not None and not scope.sees(st):
+                continue
+            l = last.get(st["id"])
+            fails = sitesmod.consecutive_failures(conn, st["id"], off_after)
+            series = [[r["ts"], r["ok"], r["ms"]] for r in conn.execute(
+                "SELECT ts, ok, ms FROM site_checks WHERE site_id=? AND ts>=? ORDER BY ts", (st["id"], now - 86400))]
+            out.append({"id": st["id"], "name": st["name"], "url": st["url"], "enabled": st["enabled"],
+                        "notify": st["notify"], "cert_warn": st["cert_warn"], "cert_crit": st["cert_crit"],
+                        "keyword": st["keyword"], "last": l, "series": series, "group_id": st.get("group_id"),
+                        "maint": maint.get("site:%d" % st["id"]) or maint.get("*"),
+                        "up24": sitesmod.uptime(conn, st["id"], now - 86400),
+                        "up7d": sitesmod.uptime(conn, st["id"], now - 7 * 86400),
+                        "alerts": sitesmod.evaluate(st, l, fails, off_after, now) if st["enabled"] else []})
+    finally:
+        conn.close()
+    return {"sites": out, "ts": now}
+
+
+def get_history(hours=72, server_id=None, scope=None):
+    hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
+    since = int(time.time()) - hours * 3600
+    conn = mdb.connect()
+    try:
+        enabled = {s["id"] for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)}
+        cols = "server_id, ts, ok, m, CASE WHEN m IS NULL THEN data END AS data"   # old rows: full JSON
+        if server_id:
+            rows = conn.execute("SELECT %s FROM snapshots WHERE server_id=? AND ts>=? ORDER BY ts" % cols,
+                                (server_id, since)).fetchall()
+        else:
+            rows = conn.execute("SELECT %s FROM snapshots WHERE ts>=? ORDER BY ts" % cols, (since,)).fetchall()
+    finally:
+        conn.close()
+    out = {}
+    loads = json.loads
+    for r in rows:
+        sid = r["server_id"]
+        if sid not in enabled:
+            continue
+        raw = r["m"] or r["data"]
+        d = loads(raw) if raw else {}
+        out.setdefault(sid, []).append({
+            "ts": r["ts"], "ok": r["ok"], "mem_pct": d.get("mem_pct", 0),
+            "load1": d.get("load1", 0), "disk_pct": d.get("disk_pct", "?"),
+            # v2.1 additions (absent in older snapshots)
+            "cpu_pct": d.get("cpu_pct"), "net_rx_rate": d.get("net_rx_rate"),
+            "net_tx_rate": d.get("net_tx_rate"), "tcp_est": d.get("tcp_est")})
+    return out
+
+
+def _span(q, now):
+    """from / to (epoch seconds) of a trend request; defaults to the last 72 hours."""
+    try:
+        end = int(q.get("to") or now)
+        start = int(q.get("from") or end - 72 * 3600)
+    except ValueError:
+        raise HttpError(400, "时间范围无效")
+    end = min(end, now + 60)
+    start = max(start, end - 11 * 366 * 86400)
+    if start >= end:
+        raise HttpError(400, "开始时间必须早于结束时间")
+    return start, end
+
+
+def _alert_counts(conn, start, end):
+    out = {}
+    for r in conn.execute("SELECT server_id, level, COUNT(*) AS n FROM alert_events WHERE kind='fire' AND silenced=0 "
+                          "AND ts>=? AND ts<? GROUP BY server_id, level", (start, end)):
+        c = out.setdefault(r["server_id"], {"crit": 0, "warn": 0})
+        if r["level"] in c:
+            c[r["level"]] += r["n"]
+    return out
+
+
+def get_trend(q, scope=None):
+    """1.5.0: one server's or website's trend over any span, at a resolution picked for the span, with its summary."""
+    now = int(time.time())
+    start, end = _span(q, now)
+    kind = "w" if q.get("kind") == "site" else "s"
+    oid = (q.get("id") or q.get("server") or "").strip()
+    conn = mdb.connect()
+    try:
+        if kind == "s":
+            if not oid or (scope is not None and oid not in grp.visible_server_ids(conn, scope)):
+                raise HttpError(404, "监控对象不存在或无权查看")
+            target = oid
+        else:
+            try:
+                sid = int(oid)
+            except ValueError:
+                raise HttpError(404, "网站不存在或无权查看")
+            if not conn.execute("SELECT 1 FROM sites WHERE id=?", (sid,)).fetchone() or \
+                    (scope is not None and sid not in grp.visible_site_ids(conn, scope)):
+                raise HttpError(404, "网站不存在或无权查看")
+            oid, target = str(sid), "site:%d" % sid
+        cfg = storage.current(conn)
+        out = rollup.series(conn, kind, oid, start, end, now, cfg) if q.get("points") != "0" else {"res": None, "points": []}
+        summ = rollup.summary(conn, kind, [oid], start, end, now, cfg).get(oid) or {"n": 0, "av": None, "v": {}}
+        summ["alerts"] = _alert_counts(conn, start, end).get(target, {"crit": 0, "warn": 0})
+        out.update({"from": start, "to": end, "summary": summ, "oldest": rollup.oldest(conn), "fy_start": cfg["fy_start"],
+                    "kept": {"raw_days": cfg["snapshot_days"], "hourly_days": cfg["hourly_days"],
+                             "daily_years": cfg["daily_years"]}})
+    finally:
+        conn.close()
+    return out
+
+
+def get_trend_summary(q, scope=None):
+    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page)."""
+    now = int(time.time())
+    start, end = _span(q, now)
+    conn = mdb.connect()
+    try:
+        cfg = storage.current(conn)
+        servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+        sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled FROM sites ORDER BY id")]
+        if scope is not None:
+            sites = [x for x in sites if scope.sees(x)]
+        gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
+        ss = rollup.summary(conn, "s", [s["id"] for s in servers], start, end, now, cfg)
+        ws = rollup.summary(conn, "w", [str(x["id"]) for x in sites], start, end, now, cfg)
+        alerts = _alert_counts(conn, start, end)
+        oldest = rollup.oldest(conn)
+    finally:
+        conn.close()
+    none = {"n": 0, "av": None, "v": {}}
+    return {"from": start, "to": end, "oldest": oldest, "fy_start": cfg["fy_start"],
+            "servers": [dict(ss.get(s["id"]) or none, id=s["id"], name=s["name"], enabled=bool(s.get("enabled", 1)),
+                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}))
+                        for s in servers],
+            "sites": [dict(ws.get(str(x["id"])) or none, id=x["id"], name=x["name"], url=x["url"], enabled=bool(x["enabled"]),
+                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}))
+                      for x in sites]}
+
+
+ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+twin.register(latest=lambda scope=None: get_latest(scope))
+
+
+def server_status_map(conn):
+    rows = latest_rows(conn, [s["id"] for s in mdb.list_servers(conn)], "server_id, ts, ok, error")
+    return {k: {"ts": r["ts"], "ok": r["ok"], "error": r["error"] or ""} for k, r in rows.items()}
+
+
+# ------------------------------------------------------------------ HTTP
+class HttpError(Exception):
+    def __init__(self, code, msg):
+        Exception.__init__(self, msg)
+        self.code, self.msg = code, msg
+
+
+class AgentReplied(Exception):
+    """The agent endpoint already sent its response (401 with WWW-Authenticate)."""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Monitor/2.3"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---- helpers
+    def client_ip(self):
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1"):     # behind Nginx on the same host
+            ip = (self.headers.get("X-Real-IP") or
+                  (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or ip)
+        return ip[:64]
+
+    def throttle_keys(self, username):
+        """Per-username always; per-IP only when the real client IP is known
+        (if Nginx does not pass X-Real-IP every visitor looks like 127.0.0.1, and an IP lock would lock out everyone)."""
+        keys = [] if demo.is_demo_user(username) else ["user:" + username.lower()]   # 1.4.1: nobody can lock the shared demo account
+        ip = self.client_ip()
+        if ip not in ("127.0.0.1", "::1") or os.environ.get("MONITOR_TRUST_LOCAL_IP") == "1":
+            keys.append("ip:" + ip)
+        return keys
+
+    def wants_gzip(self):
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+    def send(self, code, body, ctype="application/json; charset=utf-8", headers=None, cache="no-store", gz=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        elif isinstance(body, str):
+            body = body.encode("utf-8")
+        enc = None
+        if gz is not None and self.wants_gzip():                 # pre-compressed static file
+            body, enc = gz, "gzip"
+        elif len(body) > GZIP_MIN and self.wants_gzip() and ctype.split(";")[0] in GZIP_TYPES:
+            body, enc = gzip.compress(body, 5), "gzip"           # v2.13: JSON is highly repetitive (~5-40x smaller)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        if enc:
+            self.send_header("Content-Encoding", enc)
+        if ctype.split(";")[0] in GZIP_TYPES:
+            self.send_header("Vary", "Accept-Encoding")
+        headers = headers or {}
+        for k, v in SECURITY_HEADERS.items():
+            if k not in headers:                                  # 1.6.2: a response may override a security header
+                self.send_header(k, v)
+        for k, v in headers.items():
+            if v is not None:
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def current_user(self):
+        cookies = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                cookies[k] = v
+        return read_token(cookies.get(SESSION_COOKIE, ""))
+
+    def require(self, admin=False):
+        u = self.current_user()
+        if not u:
+            raise HttpError(401, "unauthorized")
+        if admin and u["role"] != "admin":
+            raise HttpError(403, "需要管理员权限")
+        return u
+
+    def scope(self, u):
+        """Access scope of the signed-in user (cached for this request)."""
+        sc = getattr(self, "_scope", None)
+        if sc is None or sc.username != u["username"]:
+            conn = mdb.connect()
+            try:
+                sc = grp.scope_for(conn, u)
+            finally:
+                conn.close()
+            self._scope = sc
+        return sc
+
+    def visible_server(self, u, sid):
+        """Server row if it exists and the user may see it; 404 otherwise (does not reveal hidden servers)."""
+        conn = mdb.connect()
+        try:
+            s = mdb.get_server(conn, sid)
+        finally:
+            conn.close()
+        if not s or not self.scope(u).sees(s):
+            raise HttpError(404, "服务器不存在或已停用")
+        return s
+
+    def group_arg(self, u, data, current=None):
+        """(given, group_id) from a form. Managers must keep objects inside the groups they manage."""
+        if "group_id" not in data:
+            if current is None and u["role"] != "admin":
+                raise HttpError(400, "请选择分组")
+            return False, current
+        v = data.get("group_id")
+        try:
+            gid = int(v) if v not in (None, "", 0, "0") else None
+        except (TypeError, ValueError):
+            raise HttpError(400, "分组无效")
+        sc = self.scope(u)
+        if gid is not None:
+            conn = mdb.connect()
+            try:
+                if not conn.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone():
+                    raise HttpError(400, "分组不存在")
+            finally:
+                conn.close()
+        if not sc.is_admin and (gid is None or not sc.manages_group(gid)):
+            raise HttpError(403, "只能放在你管理的分组中")
+        return True, gid
+
+    def body(self, limit=MAX_BODY):
+        # CSRF defence: JSON body + custom header (cannot be sent cross-site without CORS) + SameSite=Strict cookie
+        if self.headers.get("X-Requested-With") != "monitor":
+            raise HttpError(403, "请求来源无效")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(length).decode("utf-8") if length else "{}"
+        try:
+            data = json.loads(raw or "{}")
+        except ValueError:
+            raise HttpError(400, "请求格式错误")
+        if not isinstance(data, dict):
+            raise HttpError(400, "请求格式错误")
+        return data
+
+    def audit(self, user, action, target="", detail=""):
+        mdb.audit(user["username"] if user else "", self.client_ip(), action, target, detail)
+
+    # ---- routing
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        self.upgraded = False
+        try:
+            self.route_get()
+        except HttpError as e:
+            if not self.upgraded:
+                self.send(e.code, {"error": e.msg})
+        except vault.VaultError as e:              # 1.6.3: missing / wrong vault.key -> say so instead of a bare 500
+            if not self.upgraded:
+                self.send(503, {"error": "加密密钥不可用：%s" % e})
+        except Exception as e:
+            if self.upgraded:                      # already a WebSocket: never write an HTTP response into it
+                print("terminal error:", type(e).__name__, e, flush=True)
+            else:
+                self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
+
+    def do_POST(self):
+        try:
+            self.route_post()
+        except HttpError as e:
+            self.send(e.code, {"error": e.msg})
+        except vault.VaultError as e:
+            self.send(503, {"error": "加密密钥不可用：%s" % e})
+        except Exception as e:
+            self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
+
+    def serve_static(self, name, headers=None):
+        if not RE_STATIC.match(name) or ".." in name:
+            raise HttpError(404, "not found")
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in STATIC_TYPES:
+            raise HttpError(404, "not found")
+        path = os.path.realpath(os.path.join(STATIC_DIR, name))
+        if not path.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(path):
+            raise HttpError(404, "not found")
+        st = os.stat(path)
+        ent = STATIC_CACHE.get(path)
+        if not ent or ent[0] != (st.st_mtime, st.st_size):        # v2.13: read and compress each file once
+            with open(path, "rb") as f:
+                raw = f.read()
+            etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
+            gz = gzip.compress(raw, 9) if ext in (".js", ".css", ".html", ".svg") and len(raw) > GZIP_MIN else None
+            ent = STATIC_CACHE[path] = ((st.st_mtime, st.st_size), raw, gz, etag)
+        _, raw, gz, etag = ent
+        # revalidate every time (no-cache) so a deployment is picked up at once; unchanged files answer 304
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            for k, v in dict(SECURITY_HEADERS, **(headers or {})).items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        self.send(200, raw, STATIC_TYPES[ext], headers=dict(headers or {}, ETag=etag), cache="no-cache", gz=gz)
+
+    def twin_view(self, path):
+        """1.6.2: the full-screen digital twin display for a site (layout page from static/twinx/)."""
+        m = re.match(r"^/twin-view/s/([A-Za-z0-9_-]{20,64})/?$", path)
+        conn = mdb.connect()
+        try:
+            if m:
+                r = screens.share_by_token(conn, m.group(1))
+                if not r:
+                    raise HttpError(404, "分享链接无效、已停用或已过期")
+                q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                ids = json.loads(r["screens"] or "[]")
+                want = q.get("screen") or next((i for i in ids if str(i).startswith(twin.SCREEN_PREFIX)), "")
+                site = twin.site_for_screen(conn, want) if want in ids else None
+            else:
+                m = re.match(r"^/twin-view/([a-z0-9]{2,20})/?$", path)
+                if not m:
+                    raise HttpError(404, "not found")
+                if not self.current_user():
+                    return self.send(302, b"", "text/plain", headers={"Location": "/#/twin?site=" + m.group(1)})
+                site = twin.get_site(conn, m.group(1))
+        finally:
+            conn.close()
+        layout = ((site or {}).get("cfg") or {}).get("layout") or "custom"
+        if not site or layout not in twin.LAYOUTS or layout == "custom":
+            raise HttpError(404, "这个站点没有设置展示布局")
+        return self.serve_static("twinx/%s.html" % layout, headers=TWIN_VIEW_HEADERS)
+
+    def route_get(self):
+        if self.headers.get("Host"):
+            LAST_SITE[0] = self.site_name() or LAST_SITE[0]   # v2.17: callback URLs shown to the AI assistant
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+
+        # public: page shell and static assets (no data in them)
+        if path in ("/", "/index.html"):
+            return self.serve_static("index.html")
+        if path.startswith("/static/"):
+            return self.serve_static(path[len("/static/"):])
+        if path.startswith("/twin-view/"):                               # 1.6.2: digital twin display layouts
+            return self.twin_view(path)
+        if path == "/favicon.ico":
+            return self.serve_static("favicon.svg")
+
+        if path == "/api/version":
+            return self.send(200, {"version": mdb.VERSION})
+        if path == "/api/branding":                          # public: the sign-in page needs it
+            conn = mdb.connect()
+            try:
+                b = branding.public(conn)
+                b["licensee"] = licensing.licensee_line(conn)   # 1.6.2: shown on the sign-in page
+                b["sso"] = sso.public(sso.load(conn))         # v2.17: external sign-in buttons
+            finally:
+                conn.close()
+            return self.send(200, b)
+        m = re.match(r"^/api/sso/callback/([a-z0-9]+)$", path)
+        if m:                                                # v2.17: provider redirects back here (GET)
+            return self.sso_callback(m.group(1), q)
+        if path == "/api/saml/metadata":
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+            finally:
+                conn.close()
+            return self.send(200, saml.metadata(cfg["providers"]["saml"], self.sso_base(cfg)),
+                             "application/samlmetadata+xml; charset=utf-8")
+        if path == "/mcp":                                   # v2.16: Streamable HTTP without a server-sent stream
+            return self.send(405, {"error": "use POST"}, headers={"Allow": "POST"})
+        if path == "/api/agent/v1/tools":
+            try:
+                ctx = self.agent_ctx()
+            except AgentReplied:
+                return
+            return self.send(200, {"tools": agentapi.tools_for(ctx), "account": ctx["account"], "scopes": ctx["scopes"]})
+        if path in ("/screen", "/screen/") or re.match(r"^/screen/[a-z0-9-]{2,32}$", path) or \
+                re.match(r"^/s/[A-Za-z0-9_-]{20,64}$", path):                    # 1.4.0: big screens (page shell only)
+            return self.serve_static("screen.html")
+        m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})(/data)?$", path)
+        if m:
+            return self.share_get(m.group(1), bool(m.group(2)), q)
+        if path.startswith("/api/ext/v1/"):                                       # 1.4.0: external ticket system
+            return self.ext_api("GET", path, q)
+        if path in ("/api/session", "/api/login"):
+            u = self.current_user()
+            term, ai_on, sc, lic, brand, trend_view = "", False, None, None, None, None
+            if u:
+                conn = mdb.connect()
+                try:
+                    brand = branding.private(conn)
+                    term = terminal.mode_for(terminal.load_settings(conn), u["role"])
+                    ai_cfg = ai.load_settings(conn)
+                    ai_on = ai.available_for(ai_cfg, u["role"])
+                    me = conn.execute("SELECT auth_source, ai_name FROM users WHERE username=?", (u["username"],)).fetchone()
+                    st = licensing.status(conn)
+                    lic = {"edition": st["edition"], "label": st["edition_label"], "licensee": licensing.licensee_line(conn)}
+                    sto = storage.load_settings(conn)
+                    trend_view = {"view": sto["view_default"], "fy_start": sto["fy_start"]}
+                    if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or st.get("grace_days_left") or 0 <= st.get("days_left", 99) <= 30):
+                        lic["warn"] = st["error"] or st.get("warn") or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
+                                                      if st["over"] else "许可证将在 %d 天后到期" % st["days_left"])
+                finally:
+                    conn.close()
+                sc = self.scope(u).summary()
+            return self.send(200, {"auth": bool(u), "version": mdb.VERSION, "terminal": term, "ai": ai_on, "branding": brand, "license": lic,
+                                   "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
+                                            "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
+                                            "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "theme": u.get("ui_theme") or "",
+                                            "scope": sc, "auth_source": me["auth_source"] if me else "local",
+                                            "ai_name": (me["ai_name"] if me else "") or ai_cfg.get("name", ""),
+                                            "ai_name_own": me["ai_name"] if me else "",
+                                            "ai_name_default": ai_cfg.get("name", ""), "trend": trend_view} if u else None})
+        if path == "/api/logout":
+            return self.logout()
+
+        u = self.require()
+        msg = demo.get_denied(u["username"], path)
+        if msg:
+            raise HttpError(403, msg)
+        sc = self.scope(u)
+        if path == "/api/me/identities":                    # v2.17
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+                src = conn.execute("SELECT auth_source FROM users WHERE username=?", (u["username"],)).fetchone()[0]
+                bound = sso.identities(conn, u["username"])
+            finally:
+                conn.close()
+            return self.send(200, {"available": sso.public(cfg), "bound": [{k: b[k] for k in ("provider", "email", "name",
+                                   "created_at", "last_used")} for b in bound], "auth_source": src})
+        if path == "/api/latest":
+            return self.send(200, get_latest(None if sc.everything else sc))
+        if path == "/api/screens" or path.startswith("/api/screens/"):
+            return self.screens_get(u, sc, path, q)
+        if path in ("/api/tickets", "/api/oncall") or path.startswith("/api/tickets/"):
+            return self.tickets_get(u, path, q)
+        if path.startswith("/api/admin/screens") or path.startswith("/api/admin/tickets"):
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.screens_admin_get(u, path) if path.startswith("/api/admin/screens") else self.tickets_admin_get(u, path)
+        if path == "/api/groups":
+            conn = mdb.connect()
+            try:
+                return self.send(200, {"groups": grp.tree_view(conn, sc), "scope": sc.summary()})
+            finally:
+                conn.close()
+        if path == "/api/twins" or path.startswith("/api/twins/"):   # 1.6.0: digital twin
+            return self.twins_get(u, sc, path)
+        if path == "/api/trend":                                     # 1.5.0: long-term trends
+            return self.send(200, get_trend(q, None if sc.everything else sc))
+        if path == "/api/trend/summary":
+            return self.send(200, get_trend_summary(q, None if sc.everything else sc))
+        if path == "/api/history":
+            try:
+                hours = int(q.get("hours", "72"))
+            except ValueError:
+                raise HttpError(400, "hours 参数无效")
+            return self.send(200, get_history(hours, q.get("server") or None, None if sc.everything else sc))
+        if path == "/api/service":
+            return self.service_detail(u, q)
+        if path == "/api/me/mfa":
+            return self.my_mfa_status(u)
+        if path == "/api/sites":
+            return self.send(200, get_sites(None if sc.everything else sc))
+        if path == "/api/cloud" or path.startswith("/api/cloud/"):    # 1.6.2
+            return self.cloud_get(u, path, q, sc)
+        if path == "/api/alerts/history":
+            try:
+                days = max(1, min(int(q.get("days") or 7), 3650))
+            except ValueError:
+                days = 7
+            conn = mdb.connect()
+            try:
+                items = history.incidents(conn, int(time.time()) - days * 86400, server=q.get("server", ""),
+                                          level=q.get("level", ""), status=q.get("status", ""))
+                names = history.target_names(conn)
+                first = conn.execute("SELECT MIN(ts) FROM alert_events").fetchone()[0]
+                if not sc.everything:
+                    sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
+                    items = [i for i in items if i["server_id"] != "_collector" and grp.target_visible(i["server_id"], sids, tids)]
+                    names = {k: v for k, v in names.items() if grp.target_visible(k, sids, tids)}
+            finally:
+                conn.close()
+            return self.send(200, {"incidents": items, "summary": history.summary(items), "days": days,
+                                   "targets": [{"id": k, "name": v} for k, v in names.items() if k != "*"],
+                                   "since_first_event": first})
+        if path == "/api/maintenance":
+            conn = mdb.connect()
+            try:
+                wins, names = history.windows(conn), history.target_names(conn)
+                if not sc.everything:
+                    sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
+                    wins = [w for w in wins if grp.target_visible(w["target"], sids, tids)]
+                    names = {k: v for k, v in names.items() if grp.target_visible(k, sids, tids)}
+                if not sc.is_admin:                    # targets offered in the form: what this user may change
+                    conn2 = mdb.connect()
+                    try:
+                        msids = {s["id"] for s in mdb.list_servers(conn2) if sc.manages(s)}
+                        mtids = {r["id"] for r in conn2.execute("SELECT id, group_id FROM sites") if sc.manages(dict(r))}
+                    finally:
+                        conn2.close()
+                    names = {k: v for k, v in names.items() if k != "*" and grp.target_visible(k, msids, mtids)} if sc.is_manager else {}
+                return self.send(200, {"windows": wins, "targets": [{"id": k, "name": v} for k, v in names.items()]})
+            finally:
+                conn.close()
+        if path == "/api/me/sessions":
+            items = self.list_sessions(u["username"], u["sid"])
+            if demo.is_demo_user(u["username"]):                   # other visitors' devices and addresses stay private
+                items = [x for x in items if x.get("current")]
+            return self.send(200, {"sessions": items})
+        if path == "/api/terminal/ws":
+            return self.terminal_ws(u, q)
+        if path == "/api/ai/pending":                                   # 1.6.7: everything the AI is waiting on
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            conn = mdb.connect()
+            try:
+                items = ai.pending_list(conn, u["username"])
+                fixes = [{"id": r["id"], "kind": r["kind"], "title": (r["plan"] or {}).get("title") or r.get("reason") or "",
+                          "summary": (r["plan"] or {}).get("summary") or "", "created_by": r.get("created_by") or r.get("token_name") or "",
+                          "reason": r.get("reason") or "", "created_at": r.get("created_at") or 0,
+                          "servers": len((r["plan"] or {}).get("servers") or [])}
+                         for r in agentapi.list_requests(conn, 100, "pending")]
+            finally:
+                conn.close()
+            for it in items:
+                it["fresh_verify"] = ai_needs_fresh(it["id"])
+            return self.send(200, {"items": items, "fixes": fixes, "stepup_ok": ai_stepup_ok(u)})
+        if path == "/api/ai/grants":                                    # 1.6.2: "confirm once" grants
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            conn = mdb.connect()
+            try:
+                rows = aigrants.list_active(conn, u["username"])
+            finally:
+                conn.close()
+            for g in rows:
+                g["scope_text"] = aigrants.scope_text(g, "en" if q.get("lang") == "en" else "zh")
+            return self.send(200, {"grants": rows, "max_days": aigrants.MAX_DAYS})
+        if path == "/api/ai/chats":
+            conn = mdb.connect()
+            try:
+                cfg = ai.load_settings(conn)
+                p = ai.active_profile(cfg)
+                return self.send(200, {"enabled": ai.available_for(cfg, u["role"]), "chats": ai.list_chats(conn, u["username"]),
+                                       "model": "%s · %s" % (p["name"], p["model"]) if p else "",
+                                       "vision": bool(p and p.get("vision")), "accept": aifiles.ACCEPT,
+                                       "write": u["role"] == "admin" and cfg.get("write", True)})
+            finally:
+                conn.close()
+        m = re.match(r"^/api/ai/files/([0-9a-f]{24})/raw$", path)
+        if m:                                                # v2.17.2: attached picture (owner only)
+            conn = mdb.connect()
+            try:
+                img = aifiles.get_image(conn, m.group(1), u["username"])
+            finally:
+                conn.close()
+            if not img:
+                raise HttpError(404, "图片不存在")
+            self.send_response(200)
+            self.send_header("Content-Type", img[0])
+            self.send_header("Content-Length", str(len(img[1])))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Content-Disposition", "inline")
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(img[1])
+            return None
+        m = re.match(r"^/api/ai/chats/([0-9a-f]{16})(/export)?$", path)
+        if m:
+            conn = mdb.connect()
+            try:
+                chat = ai.get_chat(conn, m.group(1), u["username"])
+                if not chat:
+                    raise HttpError(404, "会话不存在")
+                ai.heal(conn, chat)                                     # 1.6.8: no worker left -> error + retry
+                if m.group(2):                                          # 1.6.8: download the conversation
+                    body = ai.export_md(conn, chat, "en" if q.get("lang") == "en" else "zh").encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Content-Disposition", "attachment; filename=\"ai-chat-%s.md\"" % chat["id"])
+                    for k, v in SECURITY_HEADERS.items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return None
+                out = ai.view(conn, chat)
+            finally:
+                conn.close()
+            out["stepup_ok"] = ai_stepup_ok(u)
+            return self.send(200, out)
+
+        if u["role"] != "admin":
+            return self.manager_get(u, sc, path, q)
+        if path.startswith("/api/admin/agent"):
+            return self.agent_admin_get(u, path)
+        if path == "/api/admin/license":
+            conn = mdb.connect()
+            try:
+                rev = mdb.get_meta(conn, "license_revocations")
+                try:
+                    rev = licensing.parse_revocations(rev) if rev else None
+                except mdb.ValidationError:
+                    rev = None
+                return self.send(200, dict(licensing.status(conn), free_nodes=licensing.FREE_NODES, showroom=demo.status(),
+                                            version=mdb.VERSION, developer=licensing.DEVELOPER, release_date=licensing.RELEASE_DATE,
+                                            request_code=licensing.request_code(conn), install_id=licensing.install_identity(conn)[0],
+                                            last_release_code=mdb.get_meta(conn, "license_release_code") or "",
+                                            revocations={"count": rev["count"], "issued": rev["issued"]} if rev else None,
+                                            grace_days=licensing.GRACE_DAYS))
+            finally:
+                conn.close()
+        if path == "/api/admin/templates":
+            conn = mdb.connect()
+            try:
+                tpls = mdb.list_templates(conn)
+                for t in tpls:
+                    t["users"] = mdb.template_users(conn, t["id"])
+            finally:
+                conn.close()
+            return self.send(200, {"templates": tpls})
+        if path == "/api/admin/db-engines":                            # 1.6.7 database monitoring catalogue
+            return self.send(200, dbtemplates.catalogue())
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/discover$", path)
+        if m:
+            return self.server_discover(sc, m.group(1))
+        if path == "/api/admin/servers":
+            return self.admin_servers(sc)
+        if path == "/api/admin/users":
+            conn = mdb.connect()
+            try:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT username, role, enabled, note, created_at, last_login, totp_enabled AS totp, email, auth_source, ext_name, "
+                    "(SELECT group_concat(provider) FROM user_identities i WHERE i.username=users.username) AS identities, "
+                    "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
+                    "FROM users ORDER BY username")]
+            finally:
+                conn.close()
+            conn = mdb.connect()
+            try:
+                reqs = {r2["k"][len(mfa.RESET_KEY):]: r2["v"] for r2 in conn.execute(
+                    "SELECT k, v FROM meta WHERE k LIKE ?", (mfa.RESET_KEY + "%",))}
+            finally:
+                conn.close()
+            for r in rows:
+                r["mfa"] = 1 if (r["totp"] or r["passkeys"]) else 0
+                if r["username"] in reqs:                 # 1.6.8: asked for a reset of two-step verification
+                    try:
+                        r["mfa_reset_req"] = json.loads(reqs[r["username"]])
+                    except ValueError:
+                        pass
+            conn = mdb.connect()
+            try:
+                p = grp.paths(grp.list_groups(conn))
+                mem = {}
+                for m in conn.execute("SELECT username, group_id, level FROM group_members"):
+                    mem.setdefault(m["username"], []).append({"group_id": m["group_id"], "level": m["level"],
+                                                             "path": p.get(m["group_id"], "?")})
+                allg = {r2["username"]: r2["all_groups"] for r2 in conn.execute("SELECT username, all_groups FROM users")}
+            finally:
+                conn.close()
+            for r in rows:
+                r["groups"] = sorted(mem.get(r["username"], []), key=lambda x: x["path"])
+                r["all_groups"] = 1 if r["role"] == "admin" else allg.get(r["username"], 1)
+            return self.send(200, {"users": rows, "me": u["username"]})
+        if path == "/api/admin/settings":
+            conn = mdb.connect()
+            try:
+                cfg, ncfg = alerts.load_settings(conn)
+                servers = [{"id": s["id"], "name": s["name"], "notify": s["notify"]} for s in mdb.list_servers(conn)]
+                term = terminal.load_settings(conn)
+                security = mfa.load_policy(conn)
+                report = reports.load_settings(conn)
+            finally:
+                conn.close()
+            conn = mdb.connect()
+            try:
+                ai_cfg = ai.public_settings(ai.load_settings(conn))
+                ai_admins = [r2[0] for r2 in conn.execute("SELECT username FROM users WHERE role='admin' AND enabled=1 ORDER BY username")]
+            finally:
+                conn.close()
+            return self.send(200, {"alerts": cfg, "notify": alerts.public_notify(ncfg), "servers": servers,
+                                   "ai": ai_cfg, "ai_presets": ai.PRESETS, "ai_admins": ai_admins,
+                                   "ai_always_confirm": ai.ALWAYS_CONFIRM_TEXT,
+                                   "defaults": alerts.DEFAULT_ALERTS, "terminal": term,
+                                   "terminal_sessions": terminal.active_sessions(), "security": security, "report": report,
+                                   "client_ip": self.client_ip(), "client_ip_known": self.ip_known()})
+        if path == "/api/admin/sessions":
+            return self.send(200, {"sessions": self.list_sessions(None, u["sid"])})
+        if path == "/api/admin/term-hosts":
+            conn = mdb.connect()
+            try:
+                return self.send(200, {"hosts": terminal.load_ext_hosts(conn), "public_key": mdb.public_key(),
+                                       "jumps": ["%s@%s:%d" % (s["user"], s["host"], s["port"])
+                                                 for s in mdb.list_servers(conn) if s["conn_type"] == "ssh"]})
+            finally:
+                conn.close()
+        if path == "/api/admin/uploads":
+            conn = mdb.connect()
+            try:
+                return self.send(200, {"uploads": uploads.recent(conn), "max_size": uploads.MAX_SIZE,
+                                       "chunk": uploads.CHUNK, "default_dir": uploads.DEFAULT_DIR,
+                                       "stepup_ok": ai.stepup_valid(u["sid"]),
+                                       "servers": [{"id": s["id"], "name": s["name"], "user": s["user"],
+                                                    "local": s["conn_type"] == "local"}
+                                                   for s in mdb.list_servers(conn, enabled_only=True)]})
+            finally:
+                conn.close()
+        if path == "/api/admin/baseline":
+            conn = mdb.connect()
+            try:
+                out = [{"id": s["id"], "name": s["name"], "result": baseline.last(conn, s["id"])}
+                       for s in mdb.list_servers(conn, enabled_only=True)]
+            finally:
+                conn.close()
+            return self.send(200, {"servers": out})
+        if path == "/api/admin/security":
+            conn = mdb.connect()
+            try:
+                assets = secscan.assets(conn)
+                vulns, vtotal = secscan.vuln_summary(conn)
+                cfg = secscan.load_settings(conn)
+                exp = secscan._meta_json(conn, "exposure") or {}
+                fixed = secscan.fixed_log(conn, None, 30)
+                decided = secscan.decisions(conn)
+            finally:
+                conn.close()
+            conn = mdb.connect()
+            try:
+                linux = [{"id": s["id"], "name": s["name"]} for s in mdb.list_servers(conn, enabled_only=True)
+                         if s["conn_type"] == "ssh"]
+            finally:
+                conn.close()
+            conn = mdb.connect()
+            try:
+                policy = secsched.load_policy(conn)
+                gl = grp.list_groups(conn)
+                gpaths = grp.paths(gl)
+            finally:
+                conn.close()
+            return self.send(200, {"assets": assets, "vulns": vulns, "vuln_total": vtotal, "settings": cfg, "linux": linux,
+                                   "next": secscan.schedule_preview(cfg), "policy": policy,
+                                   "groups": [{"id": g["id"], "path": gpaths.get(g["id"], g["name"])} for g in gl],
+                                   "tools": secscan.tool_status(), "running": sorted(j for j in SEC_JOBS if j != "storage"),
+                                   "exposure": {"ts": exp.get("ts"), "hosts": exp.get("hosts") or [], "sites": exp.get("sites") or []},
+                                   "fixed": fixed, "decisions": decided})
+        if path == "/api/admin/security/asset":
+            aid = str(q.get("id") or "")
+            conn = mdb.connect()
+            try:
+                if not (aid.startswith("site:") or mdb.get_server(conn, aid)):
+                    raise HttpError(404, "对象不存在")
+                d = secscan.detail(conn, aid)
+            finally:
+                conn.close()
+            d["running"] = sorted(k for k in SEC_JOBS if k.endswith(":" + aid) or k == "exposure")
+            if not aid.startswith("site:"):
+                conn = mdb.connect()
+                try:
+                    pol = secsched.load_policy(conn)
+                    srv = mdb.get_server(conn, aid)
+                    gby = {g["id"]: g for g in grp.list_groups(conn)}
+                finally:
+                    conn.close()
+                d["policy"] = {k: dict(zip(("value", "source"), secsched.effective(pol, srv, gby, k))) for k in secsched.POLICY_KINDS}
+            return self.send(200, d)
+        if path == "/api/admin/auth":                        # v2.17: sign-in methods
+            return self.send(200, self.auth_overview())
+        if path == "/api/admin/branding":
+            conn = mdb.connect()
+            try:
+                b = branding.load(conn)
+            finally:
+                conn.close()
+            return self.send(200, {"branding": b, "defaults": branding.DEFAULTS, "limits": branding.TEXT_LIMITS,
+                                   "logo_max": branding.LOGO_MAX})
+        if path == "/api/admin/storage":
+            conn = mdb.connect()
+            try:
+                cfg = storage.load_settings(conn)
+                use = storage.usage(conn)
+                last = storage._meta_json(conn, "storage_last")
+                low = mdb.get_meta(conn, "storage_low") == "1"
+            finally:
+                conn.close()
+            return self.send(200, {"settings": cfg, "defaults": storage.DEFAULTS, "limits": storage.LIMITS, "usage": use,
+                                   "views": list(storage.VIEWS),
+                                   "last": last, "low_disk": low, "running": "storage" in SEC_JOBS})
+        if path == "/api/admin/report/preview":
+            title, lines, data = reports.build()
+            return self.send(200, {"title": title, "lines": lines, "data": data})
+        if path == "/api/admin/audit":
+            limit = max(1, min(int(q.get("limit", "300") or 300), 1000))
+            conn = mdb.connect()
+            try:
+                rows = [dict(r) for r in conn.execute(
+                    "SELECT ts, username, ip, action, target, detail FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))]
+            finally:
+                conn.close()
+            if demo.is_demo_user(u["username"]):
+                for r in rows:
+                    r["ip"] = demo.mask_ip(r["ip"])
+            return self.send(200, {"items": rows})
+        raise HttpError(404, "not found")
+
+    def route_post(self):
+        path = unquote(urlsplit(self.path).path)
+        if path == "/mcp":
+            return self.mcp_post()
+        if path == "/api/agent/v1/call":
+            return self.agent_call()
+        m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})/unlock$", path)
+        if m:
+            return self.share_unlock(m.group(1))
+        if path.startswith("/api/ext/v1/"):
+            return self.ext_api("POST", path, {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
+        if path == "/api/login":
+            return self.login()
+        m = re.match(r"^/api/sso/callback/([a-z0-9]+)$", path)
+        if m:                                                # v2.17: Apple posts the result (form_post)
+            return self.sso_callback(m.group(1), self.form_body())
+        if path == "/api/saml/acs":
+            return self.sso_callback("saml", self.form_body())
+        if path == "/api/sso/start":
+            return self.sso_start()
+        if path == "/api/login/sso":
+            return self.login_sso()
+        if path == "/api/login/radius":
+            return self.login_radius()
+        if path == "/api/login/mfa":
+            return self.login_mfa("code")
+        m = re.match(r"^/api/login/mfa/(setup|enable|passkey-begin|passkey-finish|passkey-register-begin|"
+                     r"passkey-register-finish|reset-request)$", path)
+        if m:
+            return self.login_mfa(m.group(1))
+        m = re.match(r"^/api/login/passkey/(begin|finish)$", path)
+        if m:
+            return self.login_passkey(m.group(1))
+        if demo.DEMO:                                                  # 1.4.1: visitors' allow-list (data checks follow later)
+            cu = self.current_user()
+            msg = cu and demo.post_denied(cu["username"], path, None)
+            if msg:
+                raise HttpError(403, msg)
+        if path == "/api/me/stepup/begin":
+            return self.stepup_begin()
+        if path == "/api/me/sessions/revoke-others":
+            u = self.require()
+            self.body()
+            n = self.revoke_sessions(u, u["username"], keep=u["sid"])
+            self.audit(u, "session_revoke_others", u["username"], "%d 个" % n)
+            return self.send(200, {"ok": True, "revoked": n})
+        m = re.match(r"^/api/me/sessions/([0-9a-f]{24})/revoke$", path)
+        if m:
+            u = self.require()
+            self.body()
+            if not self.revoke_sessions(u, u["username"], only=m.group(1)):
+                raise HttpError(404, "会话不存在或已结束")
+            self.audit(u, "session_revoke", u["username"], m.group(1)[:8])
+            return self.send(200, {"ok": True})
+        m = re.match(r"^/api/me/mfa/(setup|enable|disable|recovery|rebind|passkey-begin|passkey-finish|reset-request)$", path)
+        if m:
+            return self.my_mfa(m.group(1))
+        m = re.match(r"^/api/me/passkeys/([A-Za-z0-9_-]{1,400})/(rename|delete)$", path)
+        if m:
+            return self.my_mfa("passkey-" + m.group(2), m.group(1))
+        if path == "/api/logout":
+            return self.logout()
+        if path == "/api/me/password":
+            return self.change_own_password()
+        if path == "/api/me/sso/unbind":
+            u = self.require()
+            prov = str(self.body().get("provider", ""))
+            conn = mdb.connect()
+            try:
+                n = sso.unbind(conn, u["username"], prov)
+            finally:
+                conn.close()
+            if not n:
+                raise HttpError(404, "没有绑定这个账号")
+            self.audit(u, "sso_unbind", u["username"], prov)
+            return self.send(200, {"ok": True})
+        if path == "/api/me/ai-name":                       # v2.17: each user may give the assistant a nickname
+            u = self.require()
+            name = str(self.body().get("name", "")).strip()
+            if len(name) > 20 or re.search(r"[<>\n\r]", name):
+                raise HttpError(400, "昵称最多 20 个字")
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE users SET ai_name=? WHERE username=?", (name, u["username"]))
+                conn.commit()
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True, "name": name})
+        if path == "/api/terminal/ticket":
+            return self.terminal_ticket()
+        if path == "/api/me/theme":                         # per-user interface style ("" = platform default)
+            u = self.require()
+            theme = str(self.body().get("theme", ""))
+            if theme not in branding.THEMES and theme != "":
+                raise HttpError(400, "界面风格无效")
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE users SET ui_theme=? WHERE username=?", (theme, u["username"]))
+                conn.commit()
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True, "theme": theme})
+        if path == "/api/me/lang":
+            u = self.require()
+            lang = str(self.body().get("lang", ""))
+            if lang not in ("zh", "en"):
+                raise HttpError(400, "语言无效")
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE users SET lang=? WHERE username=?", (lang, u["username"]))
+                conn.commit()
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True})
+        if path.startswith("/api/ai/"):
+            return self.ai_post(path)
+
+        m = re.match(r"^/api/admin/uploads/([0-9a-f]{16})/chunk$", path)
+        if m:
+            return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
+        u = self.require()
+        data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
+                                               path.startswith("/api/admin/screens") or path.startswith("/api/admin/twins")) and u["role"] == "admin" else MAX_BODY)
+        msg = demo.post_denied(u["username"], path, data)               # 1.4.1: demo visitors
+        if msg:
+            raise HttpError(403, msg)
+        if path.startswith("/api/tickets"):
+            return self.tickets_post(u, path, data)
+        if path.startswith("/api/cloud/"):                               # 1.6.2
+            return self.cloud_post(u, path, data)
+        if path.startswith("/api/admin/agent/"):
+            return self.agent_admin_post(u, path, data)
+        if path == "/api/admin/license":
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            conn = mdb.connect()
+            try:
+                if data.get("remove"):
+                    licensing.remove(conn)
+                    self.audit(u, "license_remove", "")
+                elif data.get("release"):                       # 1.6.2: give the licence up, return a release code
+                    self.verify_again(u, data)
+                    try:
+                        code, lid = licensing.release(conn)
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "license_release", lid, "已释放，生成释放码")
+                    return self.send(200, dict(licensing.status(conn), ok=True, release_code=code, free_nodes=licensing.FREE_NODES,
+                                               request_code=licensing.request_code(conn)))
+                elif data.get("revocations"):                   # 1.6.2: vendor-signed revocation list
+                    try:
+                        r = licensing.import_revocations(conn, data.get("revocations"))
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "license_revocations", "", "%d 个编号，签发于 %s" % (r["count"], r["issued"]))
+                else:
+                    try:
+                        p = licensing.install(conn, data.get("text"))
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "license_install", p.get("id", ""), "%s，%s，%s 台，到期 %s" % (
+                        p.get("licensee", ""), licensing.EDITIONS.get(p["edition"]), p.get("max_nodes") or "不限",
+                        p.get("expires") or "永久"))
+                return self.send(200, dict(licensing.status(conn), ok=True, free_nodes=licensing.FREE_NODES))
+            finally:
+                conn.close()
+        if path.startswith("/api/admin/groups"):
+            return self.groups_post(u, path, data)
+        if u["role"] != "admin":
+            return self.manager_post(u, path, data)
+        return self.admin_post(u, path, data)
+
+    def admin_post(self, u, path, data):
+        msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
+        if msg:
+            raise HttpError(403, msg)
+        if path.startswith("/api/admin/screens"):
+            return self.screens_admin_post(u, path, data)
+        if path.startswith("/api/admin/twins"):                          # 1.6.0: digital twin
+            return self.twins_admin_post(u, path, data)
+        if path.startswith("/api/admin/tickets") or path.startswith("/api/admin/oncall"):
+            return self.tickets_admin_post(u, path, data)
+        if path == "/api/admin/auth":
+            return self.auth_save(u, data)
+        if path == "/api/admin/auth/test":
+            return self.auth_test(u, data)
+        """Administrator POST routes. Also used by InternalCall for AI-proposed changes approved by an admin."""
+        if path.startswith("/api/admin/uploads"):
+            return self.upload_post(u, path, data)
+        if path.startswith("/api/admin/term-hosts"):
+            return self.term_hosts_post(u, path, data)
+        if path == "/api/admin/collect-now":
+            conn = mdb.connect()
+            try:
+                mdb.request_collect(conn)
+            finally:
+                conn.close()
+            self.audit(u, "collect_now")
+            return self.send(200, {"ok": True, "message": "已通知采集器，约 10 秒内开始采集"})
+        if path == "/api/admin/settings":
+            return self.save_settings(u, data)
+        if path.startswith("/api/admin/templates"):
+            return self.templates_post(u, path, data)
+        m = re.match(r"^/api/admin/sessions/([0-9a-f]{24})/revoke$", path)
+        if m:
+            conn = mdb.connect()
+            try:
+                row = conn.execute("SELECT username FROM sessions WHERE id=?", (m.group(1),)).fetchone()
+            finally:
+                conn.close()
+            if not row or not self.revoke_sessions(u, row["username"], only=m.group(1)):
+                raise HttpError(404, "会话不存在或已结束")
+            self.audit(u, "session_revoke", row["username"], m.group(1)[:8])
+            return self.send(200, {"ok": True})
+        if path == "/api/admin/maintenance":
+            conn = mdb.connect()
+            try:
+                w = history.clean_window(conn, data)
+                cur = conn.execute("INSERT INTO maintenance(target, start, end, reason, created_by, created_at) "
+                                   "VALUES(?,?,?,?,?,?)", (w["target"], w["start"], w["end"], w["reason"], u["username"],
+                                                          int(time.time())))
+                conn.commit()
+                names = history.target_names(conn)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "maint_create", w["target"], "%s：%s – %s，%s" % (
+                names.get(w["target"]), time.strftime("%d/%m %H:%M", time.localtime(w["start"])),
+                time.strftime("%d/%m %H:%M", time.localtime(w["end"])), w["reason"]))
+            return self.send(200, {"ok": True, "id": cur.lastrowid})
+        m = re.match(r"^/api/admin/maintenance/(\d+)/end$", path)
+        if m:
+            now = int(time.time())
+            conn = mdb.connect()
+            try:
+                row = conn.execute("SELECT * FROM maintenance WHERE id=?", (int(m.group(1)),)).fetchone()
+                if not row or row["end"] <= now:
+                    raise HttpError(404, "维护窗口不存在或已结束")
+                conn.execute("UPDATE maintenance SET end=?, start=MIN(start, ?), ended_by=? WHERE id=?",
+                             (now, now, u["username"], row["id"]))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "maint_end", row["target"], row["reason"])
+            return self.send(200, {"ok": True})
+        if path == "/api/admin/service-action":
+            return self.service_action(u, data)
+        if path == "/api/admin/sites":
+            return self.site_save(u, None, data)
+        m = re.match(r"^/api/admin/sites/(\d+)/(update|delete|check)$", path)
+        if m:
+            return self.site_action(u, int(m.group(1)), m.group(2), data)
+        m = re.match(r"^/api/admin/baseline/([a-z0-9-]+)/run$", path)
+        if m:
+            return self.baseline_run(u, m.group(1))
+        if path == "/api/admin/branding":
+            conn = mdb.connect()
+            try:
+                changed = branding.save(conn, data, int(time.time()))
+                b = branding.load(conn)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "branding_update", "", {"reset": True} if data.get("reset") else {"changed": changed})
+            return self.send(200, {"ok": True, "branding": b})
+        if path == "/api/admin/storage":
+            try:
+                cfg = storage.clean_settings(data)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            conn = mdb.connect()
+            try:
+                mdb.set_meta(conn, "storage", json.dumps(cfg))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "storage_settings", "", json.dumps(cfg))
+            return self.send(200, {"ok": True, "settings": cfg})
+        if path == "/api/admin/storage/run":
+            with SEC_LOCK:
+                if "storage" in SEC_JOBS:
+                    raise HttpError(429, "清理正在进行")
+                SEC_JOBS.add("storage")
+
+            def work():
+                try:
+                    res = storage.run(force=True)
+                    self.audit(u, "storage_run", "", "释放 %d 字节" % res.get("freed", 0))
+                except Exception as e:
+                    print("storage maintenance error:", e, flush=True)
+                finally:
+                    with SEC_LOCK:
+                        SEC_JOBS.discard("storage")
+            threading.Thread(target=work, daemon=True).start()
+            return self.send(200, {"started": True})
+        if path == "/api/admin/security/run":
+            return self.security_run(u, data)
+        if path == "/api/admin/security/state":
+            aid, key = str(data.get("asset") or ""), str(data.get("key") or "")[:200]
+            if not aid or not key:
+                raise HttpError(400, "参数不完整")
+            try:
+                secscan.set_state(aid, key, str(data.get("state") or ""), data.get("note"), u["username"],
+                                  data.get("title") or "", int(data.get("days") or 0))
+            except (mdb.ValidationError, ValueError) as e:
+                raise HttpError(400, str(e))
+            self.audit(u, "security_state", aid, "%s → %s %s" % (key, data.get("state") or "重新打开",
+                                                                   str(data.get("note") or "")[:200]))
+            return self.send(200, {"ok": True})
+        if path == "/api/admin/security/policy":
+            target = str(data.get("target") or "")
+            conn = mdb.connect()
+            try:
+                kind, _, key = target.partition(":")
+                ok = (kind == "server" and mdb.get_server(conn, key)) or (kind == "group" and key.isdigit() and
+                      conn.execute("SELECT 1 FROM groups WHERE id=?", (int(key),)).fetchone())
+                if not ok:
+                    raise HttpError(404, "对象不存在")
+                try:
+                    vals = secsched.clean_policy(data)
+                    secsched.set_policy(conn, target, vals)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "security_policy", target, json.dumps(vals, ensure_ascii=False))
+            return self.send(200, {"ok": True, "policy": vals})
+        if path == "/api/admin/security/settings":
+            try:
+                cfg = secscan.clean_settings(data)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            conn = mdb.connect()
+            try:
+                mdb.set_meta(conn, "secscan", json.dumps(cfg))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "security_settings", "", json.dumps(cfg, ensure_ascii=False))
+            return self.send(200, {"ok": True, "settings": cfg})
+        if path == "/api/admin/report/send-now":
+            res = reports.send_now()
+            self.audit(u, "report_send", "", [r["channel"] + ("：成功" if r["ok"] else "：失败") for r in res])
+            if not res:
+                raise HttpError(400, "没有启用的通知通道。请先在本页配置并启用 Webhook 或邮件")
+            return self.send(200, {"results": res})
+        if path == "/api/admin/settings/test-notify":
+            return self.test_notify(u, data)
+        if path == "/api/admin/servers":
+            return self.create_server(u, data)
+        if path == "/api/admin/servers/reorder":
+            return self.reorder_servers(u, data)
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/watch$", path)
+        if m:
+            return self.server_watch(u, m.group(1), data)
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/(update|delete|test|deploy|trust-hostkey)$", path)
+        if m:
+            return self.server_action(u, m.group(1), m.group(2), data)
+        if path == "/api/admin/snmp-autoconf":                         # 1.6.7 configure SNMP over SSH
+            return self.snmp_autoconf(u, data)
+        if path == "/api/admin/users":
+            return self.create_user(u, data)
+        m = re.match(r"^/api/admin/users/([A-Za-z0-9_.-]+)/(update|reset-password|reset-mfa|revoke-sessions|delete|sso-unbind)$", path)
+        if m:
+            return self.user_action(u, m.group(1), m.group(2), data)
+        raise HttpError(404, "not found")
+
+    # ---- service detail (read-only, any signed-in user)
+    # ------------------------------------------------------------------ 1.4.0 big screens
+    def screen_branding(self, conn):
+        b = branding.load(conn)
+        return {"name": b["name"] or branding.DEFAULTS["name"], "name_en": b["name_en"], "tagline": b["tagline"] or branding.DEFAULTS["tagline"],
+                "logo": b["logo"], "theme_default": b["theme_default"]}
+
+    def screens_get(self, u, sc, path, q):
+        conn = mdb.connect()
+        try:
+            if path == "/api/screens":
+                items = screens.list_screens(conn)
+                return self.send(200, {"screens": items, "catalog": screens.catalog(), "themes": screens.THEME_LABEL,
+                                       "twins": [{"id": twin.screen_id(x), "name": x["name"]} for x in twin.list_sites(conn)],
+                                       "branding": self.screen_branding(conn), "can_edit": u["role"] == "admin",
+                                       "cols": screens.COLS, "help": screens.SCHEMA_HELP})
+            if path == "/api/screens/catalog":
+                return self.send(200, {"catalog": screens.catalog(), "help": screens.SCHEMA_HELP, "themes": screens.THEME_LABEL})
+            m = re.match(r"^/api/screens/([a-z0-9-]{2,32})(/data)?$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            site = twin.site_for_screen(conn, m.group(1))                  # 1.6.0: a digital twin site as a screen
+            if site is not None:
+                scope = None if sc.everything else sc
+                if scope is not None and not twin.visible_sites(scope, [site]):
+                    raise HttpError(404, "站点不存在或无权查看")
+                if m.group(2):
+                    return self.send(200, twin.screen_data(scope, site, cache_key="u:" + u["username"]))
+                return self.send(200, {"screen": twin.as_screen(dict(site, cfg=twin.live_cfg(site["cfg"], scope is None))),
+                                       "branding": self.screen_branding(conn), "catalog": screens.catalog(),
+                                       "themes": screens.THEME_LABEL, "can_edit": False, "cols": screens.COLS,
+                                       "tabs": [{"id": twin.screen_id(x), "name": x["name"]} for x in twin.visible_sites(scope, twin.list_sites(conn))],
+                                       "help": "", "user": u["username"], "groups": []})
+            s = screens.get_screen(conn, m.group(1))
+            if not s:
+                raise HttpError(404, "大屏不存在")
+            if m.group(2):
+                cfgs = [s["cfg"]]
+            else:
+                return self.send(200, {"screen": s, "branding": self.screen_branding(conn), "catalog": screens.catalog(),
+                                       "themes": screens.THEME_LABEL, "can_edit": u["role"] == "admin", "cols": screens.COLS,
+                                       "tabs": [{"id": x["id"], "name": x["name"]} for x in screens.list_screens(conn)],
+                                       "help": screens.SCHEMA_HELP, "user": u["username"], "groups": screens.groups_list(conn)})
+        finally:
+            conn.close()
+        gid = cfgs[0].get("group") or 0
+        if gid:
+            conn = mdb.connect()
+            try:
+                sc2 = screens.group_scope(conn, None if sc.everything else sc, gid)
+            finally:
+                conn.close()
+        else:
+            sc2 = None if sc.everything else sc
+        data = screens.collect(sc2, screens.sources_of(cfgs), cache_key="u:%s:g%s" % (u["username"], gid))
+        return self.send(200, data)
+
+    def screens_admin_get(self, u, path):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/screens/shares":
+                return self.send(200, {"shares": screens.list_shares(conn, self.public_base())})
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def public_base(self):
+        host = self.site_name()
+        return ("https://" + host) if host else ""
+
+    # ---- 1.6.0: digital twin
+    def twins_get(self, u, sc, path):
+        scope = None if sc.everything else sc
+        conn = mdb.connect()
+        try:
+            sites = twin.list_sites(conn)
+            if path == "/api/twins":
+                vis = twin.visible_sites(scope, sites)
+                return self.send(200, {"sites": twin.overview(scope, vis), "can_edit": u["role"] == "admin", "layouts": twin.LAYOUTS,
+                                       "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS})
+            m = re.match(r"^/api/twins/([a-z0-9]{2,20})(/data)?$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            site = next((x for x in sites if x["id"] == m.group(1)), None)
+            if not site or (scope is not None and site not in twin.visible_sites(scope, [site])):
+                raise HttpError(404, "站点不存在或无权查看")
+            if m.group(2):
+                return self.send(200, twin.data(scope, site, cache_key="u:" + u["username"]))
+            cfg = site["cfg"]
+            if scope is not None:                                  # leave out objects the viewer may not see
+                seen = {s["id"] for s in mdb.list_servers(conn) if scope.sees(s)}
+                cfg = dict(cfg, racks=[dict(k, items=[i for i in k.get("items") or [] if i["obj"] in seen]) for k in cfg.get("racks") or []],
+                           items=[i for i in cfg.get("items") or [] if not i.get("obj") or i["obj"] in seen])
+            cfg = twin.live_cfg(cfg, scope is None)                # 1.6.2: polled cloud inventory (multi-cloud layout)
+            out = {"site": dict(site, cfg=cfg), "kinds": twin.KINDS, "room_kinds": twin.ROOM_KINDS, "can_edit": u["role"] == "admin",
+                   "tabs": [{"id": x["id"], "name": x["name"]} for x in twin.visible_sites(scope, sites)]}
+            if u["role"] == "admin":
+                out["catalog"] = twin.catalog(conn)
+                out["groups"] = twin.groups_list(conn)
+            return self.send(200, out)
+        finally:
+            conn.close()
+
+    def twins_admin_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/twins":
+                    sid = twin.save_site(conn, data, u["username"])
+                    self.audit(u, "twin_create", sid, str(data.get("name") or "")[:40])
+                    return self.send(200, {"ok": True, "id": sid})
+                if path == "/api/admin/twins/generate":
+                    ids = twin.generate(conn, u["username"], replace=bool(data.get("replace")))
+                    self.audit(u, "twin_generate", "", "%d 个站点%s" % (len(ids), "（覆盖）" if data.get("replace") else ""))
+                    return self.send(200, {"ok": True, "ids": ids})
+                if path == "/api/admin/twins/order":
+                    twin.reorder(conn, data.get("ids") or [])
+                    return self.send(200, {"ok": True})
+                m = re.match(r"^/api/admin/twins/([a-z0-9]{2,20})(/delete)?$", path)
+                if not m:
+                    raise HttpError(404, "not found")
+                if m.group(2):
+                    if not twin.delete_site(conn, m.group(1)):
+                        raise HttpError(404, "站点不存在")
+                    self.audit(u, "twin_delete", m.group(1), "")
+                    return self.send(200, {"ok": True})
+                twin.save_site(conn, data, u["username"], m.group(1))
+                self.audit(u, "twin_update", m.group(1), str(data.get("name") or "")[:40])
+                return self.send(200, {"ok": True, "id": m.group(1)})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+
+    def screens_admin_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/screens":
+                    src = None
+                    if data.get("copy_from"):
+                        src = screens.get_screen(conn, str(data["copy_from"]))
+                        if not src:
+                            raise HttpError(404, "要复制的大屏不存在")
+                    cfg = dict(src["cfg"]) if src else {"widgets": [], "theme": "auto"}
+                    cfg.update({k: v for k, v in data.items() if k in ("name", "title", "subtitle", "logo", "theme", "accent",
+                                                                       "refresh", "ticker", "rows", "widgets")})
+                    cfg = screens.clean_screen(cfg, branding.check_logo)
+                    sid = screens.save_screen(conn, str(data.get("id") or ""), cfg, u["username"])
+                    self.audit(u, "screen_create", sid, "%s（%d 个组件）%s" % (cfg["name"], len(cfg["widgets"]),
+                                                                          "，复制自 " + src["id"] if src else ""))
+                    return self.send(200, {"ok": True, "id": sid})
+                if path == "/api/admin/screens/reorder":
+                    screens.reorder(conn, [str(x) for x in data.get("ids") or []])
+                    return self.send(200, {"ok": True})
+                if path == "/api/admin/screens/shares":
+                    shid = screens.create_share(conn, data, data.get("password"), u["username"])
+                    r = conn.execute("SELECT * FROM screen_shares WHERE id=?", (shid,)).fetchone()
+                    item = screens.public_share(r, self.public_base())
+                    self.audit(u, "screen_share_create", shid, "%s：%s，%s%s" % (item["name"] or "分享", "、".join(item["screens"]),
+                                                                              "有访问密码" if item["password"] else "无密码",
+                                                                              "，有效期至 " + time.strftime("%d/%m/%Y %H:%M", time.localtime(item["expires"])) if item["expires"] else ""))
+                    return self.send(200, {"ok": True, "share": item})
+                m = re.match(r"^/api/admin/screens/shares/([0-9a-f]{12})/(update|delete)$", path)
+                if m:
+                    if m.group(2) == "delete":
+                        if not screens.delete_share(conn, m.group(1)):
+                            raise HttpError(404, "分享链接不存在")
+                        self.audit(u, "screen_share_delete", m.group(1))
+                        return self.send(200, {"ok": True})
+                    screens.update_share(conn, m.group(1), data, data.get("password"), bool(data.get("clear_password")),
+                                         bool(data.get("new_token")))
+                    r = conn.execute("SELECT * FROM screen_shares WHERE id=?", (m.group(1),)).fetchone()
+                    self.audit(u, "screen_share_update", m.group(1), "、".join(k for k in ("screens", "name", "password", "clear_password",
+                                                                                           "new_token", "expires", "enabled", "theme",
+                                                                                           "rotate", "show_contact") if k in data))
+                    return self.send(200, {"ok": True, "share": screens.public_share(r, self.public_base())})
+                m = re.match(r"^/api/admin/screens/([a-z0-9-]{2,32})/(update|delete)$", path)
+                if m:
+                    sid = m.group(1)
+                    old = screens.get_screen(conn, sid)
+                    if not old:
+                        raise HttpError(404, "大屏不存在")
+                    if m.group(2) == "delete":
+                        screens.delete_screen(conn, sid)
+                        self.audit(u, "screen_delete", sid, old["name"])
+                        return self.send(200, {"ok": True})
+                    cfg = dict(old["cfg"])
+                    cfg.update({k: v for k, v in data.items() if k in ("name", "title", "subtitle", "logo", "theme", "accent",
+                                                                       "refresh", "ticker", "rows", "widgets")})
+                    cfg = screens.clean_screen(cfg, branding.check_logo)
+                    screens.save_screen(conn, sid, cfg, u["username"])
+                    self.audit(u, "screen_update", sid, "%s（%d 个组件）" % (cfg["name"], len(cfg["widgets"])))
+                    return self.send(200, {"ok": True, "id": sid, "cfg": cfg})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def share_cookie_name(self, shid):
+        return "msh_" + shid
+
+    def share_sig(self, r, exp):
+        return hmac.new(SECRET.encode(), ("share|%s|%s|%s|%d" % (r["id"], r["token"], r["pw_hash"], exp)).encode(),
+                        hashlib.sha256).hexdigest()
+
+    def share_unlocked(self, r):
+        if not r["pw_hash"]:
+            return True
+        cookies = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if "=" in part:
+                k, v = part.strip().split("=", 1)
+                cookies[k] = v
+        v = cookies.get(self.share_cookie_name(r["id"]), "")
+        exp, _, sig = v.partition(".")
+        try:
+            exp = int(exp)
+        except ValueError:
+            return False
+        return exp > time.time() and hmac.compare_digest(sig, self.share_sig(r, exp))
+
+    def share_get(self, token, data_part, q):
+        conn = mdb.connect()
+        try:
+            r = screens.share_by_token(conn, token)
+            if not r:
+                raise HttpError(404, "分享链接无效、已停用或已过期")
+            owner = conn.execute("SELECT username, role FROM users WHERE username=? AND enabled=1", (r["created_by"],)).fetchone()
+            if not owner or owner["role"] != "admin":
+                raise HttpError(410, "创建这个分享链接的管理员账号已停用，链接已失效")
+            br = self.screen_branding(conn)
+            if not self.share_unlocked(r):
+                return self.send(401 if data_part else 200, {"need_password": True, "name": r["name"],
+                                                             "branding": {"logo": br["logo"], "theme_default": br["theme_default"]}})
+            ids = json.loads(r["screens"] or "[]")
+            items = []
+            for i in ids:                                                  # 1.6.0: screens and digital twin sites
+                t = twin.site_for_screen(conn, i)
+                x = (twin.as_screen(dict(t, cfg=twin.live_cfg(t["cfg"], owner["role"] == "admin"))) if t else None) \
+                    if str(i).startswith(twin.SCREEN_PREFIX) else screens.get_screen(conn, i)
+                if x:
+                    if t:
+                        x["_site"] = t
+                    items.append(x)
+            if not items:
+                raise HttpError(404, "分享的大屏已被删除")
+            if not data_part:
+                conn.execute("UPDATE screen_shares SET views=views+1, last_used=? WHERE id=?", (int(time.time()), r["id"]))
+                conn.commit()
+                return self.send(200, {"share": {"name": r["name"], "rotate": r["rotate"], "theme": r["theme"]},
+                                       "screens": [{"id": s["id"], "name": s["name"], "cfg": s["cfg"]} for s in items],
+                                       "branding": br, "catalog": screens.catalog(), "themes": screens.THEME_LABEL})
+            want = q.get("screen") or items[0]["id"]
+            s = next((x for x in items if x["id"] == want), None)
+            if not s:
+                raise HttpError(404, "这个分享链接不包含该大屏")
+            sc = grp.scope_for(conn, {"username": owner["username"], "role": owner["role"]})
+            if s.get("_site"):
+                site = s["_site"]
+                return self.send(200, twin.screen_data(None if sc.everything else sc, site, cache_key="s:%s" % r["id"], public=True))
+            sc = screens.group_scope(conn, None if sc.everything else sc, s["cfg"].get("group") or 0)
+        finally:
+            conn.close()
+        data = screens.collect(sc, screens.sources_of([s["cfg"]]), public=True,
+                               show_contact=bool(r["show_contact"]), cache_key="s:%s:%s" % (r["id"], s["id"]))
+        return self.send(200, data)
+
+    def share_unlock(self, token):
+        data = self.body()
+        keys = ["share:" + token[:12]]
+        ip = self.client_ip()
+        if ip not in ("127.0.0.1", "::1"):
+            keys.append("ip:" + ip)
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        conn = mdb.connect()
+        try:
+            r = screens.share_by_token(conn, token)
+            if not r:
+                raise HttpError(404, "分享链接无效、已停用或已过期")
+            if r["pw_hash"] and not mdb.check_password(str(data.get("password") or ""), r["pw_hash"]):
+                THROTTLE.fail(*keys)
+                mdb.audit("", ip, "screen_share_fail", r["id"], "访问密码错误")
+                raise HttpError(403, "访问密码不正确")
+        finally:
+            conn.close()
+        THROTTLE.reset(*keys)
+        exp = int(time.time()) + SHARE_TTL
+        if r["expires"]:
+            exp = min(exp, int(r["expires"]))
+        cookie = "%s=%d.%s; Path=/; Max-Age=%d; HttpOnly; Secure; SameSite=Strict" % (
+            self.share_cookie_name(r["id"]), exp, self.share_sig(r, exp), max(60, exp - int(time.time())))
+        return self.send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+
+    # ------------------------------------------------------------------ 1.4.0 tickets and on-call
+    def ticket_scope_servers(self, u):
+        sc = self.scope(u)
+        if sc.everything:
+            return None
+        conn = mdb.connect()
+        try:
+            return set(grp.visible_server_ids(conn, sc)) | {"site:%d" % i for i in grp.visible_site_ids(conn, sc)}
+        finally:
+            conn.close()
+
+    def tickets_get(self, u, path, q):
+        servers = self.ticket_scope_servers(u)
+        conn = mdb.connect()
+        try:
+            tickets.ensure_schema(conn)
+            if path == "/api/oncall":
+                return self.send(200, {"items": tickets.list_oncall(conn, include_past=q.get("past") == "1"),
+                                       "now": int(time.time())})
+            if path == "/api/tickets":
+                try:
+                    limit = int(q.get("limit") or 200)
+                except ValueError:
+                    limit = 200
+                assignee = u["username"] if q.get("mine") == "1" else None
+                items = tickets.list_tickets(conn, q.get("status", "open"), q.get("q", "")[:60], q.get("priority", ""),
+                                             assignee, limit, scope=self.scope(u), servers=servers)
+                cfg = tickets.load_settings(conn)
+                return self.send(200, {"items": items, "counts": tickets.counts(conn),
+                                       "options": tickets.public_settings(cfg)["options"], "sla": cfg["sla"],
+                                       "can_manage": u["role"] == "admin" or bool(self.scope(u).manage),
+                                       "users": [r[0] for r in conn.execute("SELECT username FROM users WHERE enabled=1 ORDER BY username")],
+                                       "targets": self.ticket_targets(conn, servers)})
+            m = re.match(r"^/api/tickets/([A-Z]{3}-\d{8}-\d{3,5})$", path)
+            if m:
+                r = tickets.get(conn, m.group(1))
+                if not r or not tickets.visible(self.scope(u), r, servers):
+                    raise HttpError(404, "工单不存在")
+                return self.send(200, {"ticket": tickets._row(r), "events": tickets.events_of(conn, r["id"]),
+                                       "can_edit": self.ticket_can_edit(u, r)})
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def ticket_targets(self, conn, servers):
+        out = [{"id": s["id"], "name": s["name"]} for s in mdb.list_servers(conn) if servers is None or s["id"] in servers]
+        out += [{"id": "site:%d" % r["id"], "name": "网站 " + r["name"]} for r in conn.execute("SELECT id, name FROM sites")
+                if servers is None or "site:%d" % r["id"] in servers]
+        return out
+
+    def ticket_can_edit(self, u, r):
+        return u["role"] == "admin" or bool(self.scope(u).manage) or u["username"] in (r["assignee"], r["reporter"])
+
+    def tickets_post(self, u, path, data):
+        servers = self.ticket_scope_servers(u)
+        tickets.SITE[0] = self.site_name() or tickets.SITE[0]
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/tickets":
+                    tgt = str(data.get("target") or "")
+                    if tgt and servers is not None and tgt not in servers:
+                        raise HttpError(403, "不能为你看不到的对象创建工单")
+                    src = "ai" if self.client_ip() == "AI" else "manual"
+                    r = tickets.create(conn, data, u["username"], source=src)
+                    self.audit(u, "ticket_create", r["no"], "%s %s" % (r["priority"], r["title"][:100]))
+                    return self.send(200, {"ok": True, "ticket": tickets._row(r)})
+                m = re.match(r"^/api/tickets/([A-Z]{3}-\d{8}-\d{3,5})/(update|delete)$", path)
+                if m:
+                    r = tickets.get(conn, m.group(1))
+                    if not r or not tickets.visible(self.scope(u), r, servers):
+                        raise HttpError(404, "工单不存在")
+                    if m.group(2) == "delete":
+                        if u["role"] != "admin":
+                            raise HttpError(403, "需要管理员权限")
+                        tickets.delete(conn, r["id"])
+                        self.audit(u, "ticket_delete", r["no"], r["title"][:100])
+                        return self.send(200, {"ok": True})
+                    fields = [k for k in data if k not in ("comment",)]
+                    if fields and not self.ticket_can_edit(u, r):
+                        raise HttpError(403, "只有处理人、提交人、分组管理员或管理员可以修改工单；你可以添加备注")
+                    tgt = data.get("target")
+                    if tgt and servers is not None and tgt not in servers:
+                        raise HttpError(403, "不能关联你看不到的对象")
+                    r2, changes = tickets.update(conn, r["id"], data, u["username"])
+                    if changes or data.get("comment"):
+                        self.audit(u, "ticket_update", r["no"], "、".join(sorted(changes)) + ("（备注）" if data.get("comment") else ""))
+                    return self.send(200, {"ok": True, "ticket": tickets._row(r2), "events": tickets.events_of(conn, r2["id"])})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def tickets_admin_get(self, u, path):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/tickets/settings":
+                return self.send(200, dict(tickets.public_settings(tickets.load_settings(conn)), base=self.public_base()))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def tickets_admin_post(self, u, path, data):
+        tickets.SITE[0] = self.site_name() or tickets.SITE[0]
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/tickets/settings":
+                    cfg = tickets.save_settings(conn, data)
+                    self.audit(u, "ticket_settings", "", "、".join(k for k in ("sla", "auto", "inbound", "outbound") if k in data))
+                    return self.send(200, dict(tickets.public_settings(cfg), ok=True))
+                if path == "/api/admin/tickets/token":
+                    if data.get("action") == "revoke":
+                        tickets.token_action(conn, "revoke")
+                        self.audit(u, "ticket_token_revoke", "")
+                        return self.send(200, {"ok": True})
+                    self.verify_again(u, data)
+                    token = tickets.token_action(conn, "create")
+                    self.audit(u, "ticket_token_create", "", "末四位 " + token[-4:])
+                    return self.send(200, {"ok": True, "token": token})
+                if path == "/api/admin/tickets/test-push":
+                    ok, status = tickets.test_push(conn)
+                    self.audit(u, "ticket_push_test", "", status)
+                    return self.send(200, {"ok": ok, "status": status})
+                if path == "/api/admin/oncall":
+                    sid = tickets.save_shift(conn, None, data)
+                    self.audit(u, "oncall_add", str(sid), "%s %s" % (data.get("name", ""), data.get("role", "")))
+                    return self.send(200, {"ok": True, "id": sid})
+                m = re.match(r"^/api/admin/oncall/(\d+)/(update|delete)$", path)
+                if m:
+                    if m.group(2) == "delete":
+                        if not tickets.delete_shift(conn, m.group(1)):
+                            raise HttpError(404, "值班记录不存在")
+                        self.audit(u, "oncall_delete", m.group(1))
+                        return self.send(200, {"ok": True})
+                    tickets.save_shift(conn, m.group(1), data)
+                    self.audit(u, "oncall_update", m.group(1), "%s %s" % (data.get("name", ""), data.get("role", "")))
+                    return self.send(200, {"ok": True})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def ext_api(self, method, path, q):
+        """Inbound API for an external ticket system (Bearer tkt_… token, JSON, no cookies)."""
+        conn = mdb.connect()
+        try:
+            try:
+                if not tickets.authenticate(conn, self.headers.get("Authorization")):
+                    mdb.audit("api:tickets", self.client_ip(), "ticket_api_denied", path[:80])
+                    raise HttpError(401, "invalid or disabled token")
+            except mdb.ValidationError as e:
+                raise HttpError(429, str(e))
+            data = {}
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MAX_BODY:
+                    raise HttpError(413, "request too large")
+                try:
+                    data = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
+                except ValueError:
+                    raise HttpError(400, "invalid JSON")
+                if not isinstance(data, dict):
+                    raise HttpError(400, "JSON object expected")
+            who, ip = "api:tickets", self.client_ip()
+            try:
+                if path == "/api/ext/v1/tickets" and method == "GET":
+                    try:
+                        since, limit = int(q.get("since") or 0), int(q.get("limit") or 100)
+                    except ValueError:
+                        raise HttpError(400, "since / limit must be integers")
+                    items = tickets.list_tickets(conn, q.get("status", "all"), q.get("q", "")[:60], q.get("priority", ""),
+                                                 None, limit, since)
+                    return self.send(200, {"items": [tickets.payload("sync", r, {})["ticket"] for r in items],
+                                           "ts": int(time.time())})
+                if path == "/api/ext/v1/tickets" and method == "POST":
+                    ext = str(data.get("external_id") or "")
+                    r = conn.execute("SELECT * FROM tickets WHERE external_id=? AND external_id<>''", (ext,)).fetchone() if ext else None
+                    if r:
+                        r2, changes = tickets.update(conn, r["id"], {k: v for k, v in data.items() if k != "external_id"}, who, source="api")
+                        mdb.audit(who, ip, "ticket_api_update", r2["no"], "、".join(sorted(changes)))
+                        return self.send(200, {"ok": True, "created": False, "ticket": tickets.payload("sync", r2, {})["ticket"]})
+                    r = tickets.create(conn, data, who, source="api")
+                    mdb.audit(who, ip, "ticket_api_create", r["no"], r["title"][:100])
+                    return self.send(200, {"ok": True, "created": True, "ticket": tickets.payload("sync", r, {})["ticket"]})
+                m = re.match(r"^/api/ext/v1/tickets/([A-Za-z0-9._:#@+-]{1,80})$", path)
+                if m:
+                    ref = m.group(1)
+                    r = tickets.get(conn, ref) if tickets.RE_NO.match(ref) else \
+                        conn.execute("SELECT * FROM tickets WHERE external_id=?", (ref,)).fetchone()
+                    if not r:
+                        raise HttpError(404, "ticket not found")
+                    if method == "GET":
+                        return self.send(200, {"ticket": tickets.payload("sync", r, {})["ticket"],
+                                               "events": tickets.events_of(conn, r["id"])})
+                    r2, changes = tickets.update(conn, r["id"], data, who, source="api")
+                    mdb.audit(who, ip, "ticket_api_update", r2["no"], "、".join(sorted(changes)))
+                    return self.send(200, {"ok": True, "ticket": tickets.payload("sync", r2, {})["ticket"]})
+                if path == "/api/ext/v1/oncall":
+                    if method == "GET":
+                        return self.send(200, {"items": tickets.list_oncall(conn)})
+                    n = tickets.replace_api_roster(conn, data.get("items"))
+                    mdb.audit(who, ip, "oncall_api_sync", "", "%d 条" % n)
+                    return self.send(200, {"ok": True, "count": n})
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def service_detail(self, u, q):
+        conn = mdb.connect()
+        try:
+            server = mdb.get_server(conn, q.get("server", ""))
+        finally:
+            conn.close()
+        if server and not self.scope(u).sees(server):
+            server = None
+        if not server or not server["enabled"]:
+            raise HttpError(404, "服务器不存在或已停用")
+        if server["conn_type"] not in ("ssh", "local"):
+            raise HttpError(400, "服务详情目前只支持 Linux 服务器")
+        if not SERVICE_SLOTS.acquire(timeout=20):
+            raise HttpError(429, "查询繁忙，请稍后再试")
+        try:
+            if q.get("kind") == "container":
+                data = services.container_detail(server, q.get("name", ""))
+            else:
+                data = services.service_detail(server, q.get("name", ""))
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        finally:
+            SERVICE_SLOTS.release()
+        data.update({"server": server["id"], "name": q.get("name", ""), "kind": q.get("kind") or "service",
+                     "ts": int(time.time())})
+        return self.send(200, data)
+
+    # ---- v2.4: watched services, service actions, websites, security baseline
+    def server_watch(self, u, sid, data):
+        kind, name, on = data.get("kind"), str(data.get("name", "")), bool(data.get("on"))
+        rx = {"container": mdb.RE_WATCH_CTR, "service": mdb.RE_WATCH_SVC, "iface": mdb.RE_WATCH_IF,
+              "vpn": mdb.RE_WATCH_IF}.get(kind)
+        if not rx or not rx.match(name):
+            raise HttpError(400, "服务名无效" if kind in ("service", "container") else "接口 / 隧道名称无效")
+        conn = mdb.connect()
+        try:
+            server = mdb.get_server(conn, sid)
+            if not server:
+                raise HttpError(404, "服务器不存在")
+            w = mdb.watch_of(server)
+            lst = w[{"container": "containers", "service": "services", "iface": "ifaces", "vpn": "vpns"}[kind]]
+            if on and name not in lst:
+                if len(lst) >= (100 if kind == "iface" else 50):
+                    raise HttpError(400, "每台服务器最多监控 50 个" if kind != "iface" else "每台设备最多监控 100 个接口")
+                lst.append(name)
+            elif not on and name in lst:
+                lst.remove(name)
+            conn.execute("UPDATE servers SET watch=? WHERE id=?", (json.dumps(w), sid))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "watch_add" if on else "watch_remove", sid, "%s %s" % ({"container": "容器", "service": "服务",
+                   "iface": "接口", "vpn": "VPN 隧道"}[kind], name))
+        return self.send(200, {"ok": True, "watch": w})
+
+    def service_action(self, u, data):
+        kind = "container" if data.get("kind") == "container" else "service"
+        name, action = str(data.get("name", "")), str(data.get("action", ""))
+        conn = mdb.connect()
+        try:
+            server = mdb.get_server(conn, str(data.get("server", "")))
+        finally:
+            conn.close()
+        if not server or not server["enabled"]:
+            raise HttpError(404, "服务器不存在或已停用")
+        if server["conn_type"] not in ("ssh", "local"):
+            raise HttpError(400, "服务操作目前只支持 Linux 服务器")
+        if action == "stop" and str(data.get("confirm", "")) != name:
+            raise HttpError(400, "停止操作需要输入名称确认")
+        try:
+            res = services.service_action(server, name, kind, action)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        label = {"start": "启动", "stop": "停止", "restart": "重启", "reload": "重载"}[action]
+        self.audit(u, "service_action", server["id"], "%s %s %s：%s" % (
+            label, "容器" if kind == "container" else "服务", name,
+            "成功（%s）" % (res.get("state") or "-") if res["ok"] else
+            ("配置检查未通过，已取消" if res.get("precheck") == "fail" else "失败（rc=%s，状态 %s）" % (res.get("rc"), res.get("state")))))
+        return self.send(200, res)
+
+    def site_save(self, u, site_id, data):
+        try:
+            st = sitesmod.clean_site(data)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        cur_gid = None
+        if site_id is not None:
+            conn = mdb.connect()
+            try:
+                r = conn.execute("SELECT group_id FROM sites WHERE id=?", (site_id,)).fetchone()
+            finally:
+                conn.close()
+            cur_gid = r["group_id"] if r else None
+        _, st["group_id"] = self.group_arg(u, data, cur_gid if site_id is not None else None)
+        now = int(time.time())
+        conn = mdb.connect()
+        try:
+            if site_id is None:
+                if conn.execute("SELECT COUNT(*) FROM sites").fetchone()[0] >= sitesmod.MAX_SITES:
+                    raise HttpError(400, "最多 %d 个网站" % sitesmod.MAX_SITES)
+                cur = conn.execute("INSERT INTO sites(name,url,enabled,notify,cert_warn,cert_crit,keyword,created_at,updated_at,group_id) "
+                                   "VALUES(?,?,?,?,?,?,?,?,?,?)", (st["name"], st["url"], st["enabled"], st["notify"],
+                                                                   st["cert_warn"], st["cert_crit"], st["keyword"], now, now,
+                                                                   st["group_id"]))
+                site_id = cur.lastrowid
+                action = "site_create"
+            else:
+                n = conn.execute("UPDATE sites SET name=?,url=?,enabled=?,notify=?,cert_warn=?,cert_crit=?,keyword=?,group_id=?,updated_at=? "
+                                 "WHERE id=?", (st["name"], st["url"], st["enabled"], st["notify"], st["cert_warn"],
+                                                st["cert_crit"], st["keyword"], st["group_id"], now, site_id)).rowcount
+                if not n:
+                    raise HttpError(404, "网站不存在")
+                action = "site_update"
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, action, str(site_id), st)
+        if action == "site_create" and not demo.DEMO:
+            self.check_site_now(site_id)
+        return self.send(200, {"ok": True, "id": site_id})
+
+    def check_site_now(self, site_id):
+        conn = mdb.connect()
+        try:
+            st = conn.execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone()
+        finally:
+            conn.close()
+        if not st:
+            raise HttpError(404, "网站不存在")
+        r = sitesmod.check_url(st["url"], st["keyword"])
+        conn = mdb.connect()
+        try:
+            conn.execute("INSERT INTO site_checks(ts, site_id, ok, status, ms, cert_expiry, error) VALUES(?,?,?,?,?,?,?)",
+                         (int(time.time()), site_id, r["ok"], r["status"], r["ms"], r["cert_expiry"], r["error"][:300]))
+            conn.commit()
+        finally:
+            conn.close()
+        return r
+
+    def site_action(self, u, site_id, action, data):
+        if action == "update":
+            return self.site_save(u, site_id, data)
+        if action == "check":
+            return self.send(200, self.check_site_now(site_id))
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
+            if not row:
+                raise HttpError(404, "网站不存在")
+            conn.execute("DELETE FROM sites WHERE id=?", (site_id,))
+            conn.execute("DELETE FROM site_checks WHERE site_id=?", (site_id,))
+            conn.execute("DELETE FROM alert_state WHERE server_id=?", ("site:%d" % site_id,))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "site_delete", str(site_id), row["name"])
+        return self.send(200, {"ok": True})
+
+    def security_run(self, u, data):
+        """Start a scan in the background (deep scans take minutes); the page polls /api/admin/security."""
+        kind, aid = str(data.get("kind") or ""), str(data.get("asset") or "")
+        if kind not in ("baseline", "lynis", "vuln", "exposure", "all", "kev", "db", "node"):
+            raise HttpError(400, "未知的扫描类型")
+        server = None
+        if kind in ("baseline", "lynis", "vuln", "all"):
+            conn = mdb.connect()
+            try:
+                server = mdb.get_server(conn, aid)
+            finally:
+                conn.close()
+            if not server or not server["enabled"]:
+                raise HttpError(404, "服务器不存在或已停用")
+            if kind in ("lynis", "vuln") and server["conn_type"] not in ("ssh", "local"):
+                raise HttpError(400, "深度审计和漏洞扫描仅支持 Linux 服务器")
+        ok, job = start_scan_job(kind, server, aid)
+        if not ok:
+            raise HttpError(429, job)
+        self.audit(u, "security_scan", aid or kind, kind)
+        return self.send(200, {"started": job})
+
+    def baseline_run(self, u, sid):
+        conn = mdb.connect()
+        try:
+            server = mdb.get_server(conn, sid)
+        finally:
+            conn.close()
+        if not server or not server["enabled"]:
+            raise HttpError(404, "服务器不存在或已停用")
+        if server["conn_type"] not in baseline.SUPPORTED:
+            raise HttpError(400, "此类对象不支持安全检查")
+        if not BASELINE_SLOTS.acquire(timeout=5):
+            raise HttpError(429, "已有检查在进行，请稍后")
+        try:
+            res = baseline.run(server)
+            secscan.after_scan(server["id"])
+        finally:
+            BASELINE_SLOTS.release()
+        self.audit(u, "baseline_run", sid, res.get("summary") or res.get("error"))
+        return self.send(200, res)
+
+    # ---- web terminal
+    def terminal_ticket(self):
+        u = self.require()
+        data = self.body()
+        conn = mdb.connect()
+        try:
+            cfg = terminal.load_settings(conn)
+            mode = terminal.mode_for(cfg, u["role"])
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            ext = None
+            sid = str(data.get("server", ""))
+            if sid.startswith("ext:") or data.get("adhoc"):        # v2.9: a server outside the monitoring list
+                if u["role"] != "admin" or mode != "full":
+                    raise HttpError(403, "只有管理员的完整终端可以连接其他服务器")
+                if data.get("adhoc"):
+                    try:
+                        h = terminal.clean_ext_host(data["adhoc"], keep_id="00000000")
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    h["name"] = h["name"] or h["host"]
+                else:
+                    h = next((x for x in terminal.load_ext_hosts(conn) if "ext:" + x["id"] == sid), None)
+                    if not h:
+                        raise HttpError(404, "该服务器已从列表中删除")
+                ext = terminal.ext_server(h)
+                if data.get("adhoc"):
+                    ext["id"] = "ext:adhoc"
+                server = ext
+            else:
+                server = mdb.get_server(conn, sid)
+                if server and not self.scope(u).sees(server):
+                    server = None
+        finally:
+            conn.close()
+        if not mode:
+            raise HttpError(403, "终端功能未开启（或已到期），或你的账号没有终端权限")
+        if not server or not server["enabled"]:
+            raise HttpError(404, "服务器不存在或已停用")
+        if server["conn_type"] in mdb.PROBED_TYPES:
+            raise HttpError(400, "网络设备请在“终端 → 其他服务器”中添加管理地址，用 SSH 账号登录")
+        if server["conn_type"] == "windows" and mode != "full":
+            raise HttpError(403, "Windows 服务器不支持只读命令行")
+        self.check_terminal_ip(cfg)
+        keys = self.throttle_keys(u["username"])
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "密码错误次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        if not row or not password_ok(row, str(data.get("password", ""))):
+            THROTTLE.fail(*keys)
+            self.audit(u, "term_auth_failed", server["id"])
+            raise HttpError(403, "控制台密码不正确")
+        conn = mdb.connect()
+        try:
+            try:
+                self.step_up(conn, u, row, data, keys)
+            except HttpError:
+                self.audit(u, "term_auth_failed", server["id"], "二次验证失败")
+                raise
+            conn.commit()
+        finally:
+            conn.close()
+        THROTTLE.reset(*keys)
+        who = "root@本机" if server["conn_type"] == "local" else "%s@%s" % (server["user"], server["host"])
+        return self.send(200, {"ticket": terminal.issue_ticket(u["username"], u["role"], server["id"], ext),
+                               "mode": mode, "ttl": terminal.TICKET_TTL, "who": who if mode == "full" else ""})
+
+    def check_terminal_ip(self, cfg):
+        if not cfg.get("allow_ips"):
+            return
+        if not self.ip_known():
+            raise HttpError(403, "已设置终端来源 IP 白名单，但取不到访问者的真实 IP（请确认 Nginx 传递 X-Real-IP）")
+        if not terminal.ip_allowed(cfg["allow_ips"], self.client_ip()):
+            self.audit(self.current_user(), "term_ip_denied", "", self.client_ip())
+            raise HttpError(403, "当前网络（%s）不在终端来源 IP 白名单内" % self.client_ip())
+
+    def origin_ok(self):
+        origin = self.headers.get("Origin") or ""
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+        if not origin or not host:
+            return False
+        return urlsplit(origin).netloc.lower() == host.split(",")[0].strip().lower()
+
+    def terminal_ws(self, u, q):
+        if (self.headers.get("Upgrade") or "").lower() != "websocket" or not self.headers.get("Sec-WebSocket-Key"):
+            raise HttpError(400, "需要 WebSocket 连接（如经 Nginx 代理，请确认已配置 Upgrade 转发）")
+        if not self.origin_ok():
+            raise HttpError(403, "请求来源无效")
+        t = terminal.take_ticket(q.get("ticket", ""))
+        if not t or t["user"] != u["username"]:
+            raise HttpError(403, "终端票据无效或已过期，请重新输入密码")
+        conn = mdb.connect()
+        try:
+            cfg = terminal.load_settings(conn)
+            server = t.get("server") or mdb.get_server(conn, t["sid"])
+        finally:
+            conn.close()
+        mode = terminal.mode_for(cfg, u["role"])
+        if not mode or not server or not server["enabled"] or (server.get("external") and mode != "full"):
+            raise HttpError(403, "终端功能未开启或服务器不可用")
+        self.check_terminal_ip(cfg)
+        slot, err = terminal.session_slot(u["username"])
+        if not slot:
+            raise HttpError(429, err)
+        try:
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", terminal.accept_key(self.headers["Sec-WebSocket-Key"].strip()))
+            self.end_headers()
+            self.wfile.flush()
+            self.close_connection = True
+            self.upgraded = True
+            ws = terminal.WebSocket(self.connection)
+            started = time.time()
+            self.audit(u, "term_open", server["id"], ("其他服务器 %s（%s）" % (terminal.ext_label(server),
+                       "密码" if server.get("auth") != "key" else "监控密钥")) if server.get("external")
+                       else ("完整终端" if mode == "full" else "只读命令"))
+
+            def log(action, detail):
+                mdb.audit(u["username"], self.client_ip(), action, server["id"], detail)
+
+            fn = terminal.bridge_admin if mode == "full" else terminal.bridge_readonly
+            reason = fn(ws, server, u, int(cfg["idle_minutes"]) * 60, log)
+            self.audit(u, "term_close", server["id"], "%s，时长 %d 秒" % (reason, time.time() - started))
+        finally:
+            terminal.release_slot(slot)
+
+    # ---- auth
+    def login(self):
+        data = self.body()
+        username = str(data.get("username", "")).strip()[:64]
+        password = str(data.get("password", ""))
+        ip = self.client_ip()
+        keys = self.throttle_keys(username)
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "登录失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row and username:                    # v2.17: directory accounts may type their directory name
+                row = conn.execute("SELECT * FROM users WHERE auth_source<>'local' AND ext_name<>'' AND "
+                                   "lower(ext_name)=lower(?)", (username,)).fetchone()
+            lcfg, rcfg = ldapauth.load(conn), radius.load(conn)
+        finally:
+            conn.close()
+
+        def fail(msg="用户名或密码错误", detail=""):
+            THROTTLE.fail(*keys)
+            mdb.audit(username, ip, "login_fail", "", detail)
+            raise HttpError(401, msg)
+
+        src = row["auth_source"] if row else ("ldap" if lcfg["enabled"] and lcfg["auto_create"] else "local")
+        if src == "local":
+            ok = bool(row) and row["enabled"] and mdb.check_password(password, row["pw_hash"])
+            if not row:
+                mdb.check_password(password, mdb.hash_password("x" * 12))   # equalise timing
+            if not ok:
+                fail()
+            return self.after_primary(row, "密码", False, keys)
+        if src == "ldap":
+            if not lcfg["enabled"]:
+                fail("域账号登录未启用，请联系管理员", "目录登录未启用")
+            try:
+                info = ldapauth.authenticate(lcfg, (row["ext_name"] or row["username"]) if row else username, password)
+            except ldapauth.LDAPError as e:
+                fail(str(e) if "密码错误" not in str(e) else "用户名或密码错误", "域账号：%s" % e)
+            row = self.directory_user(row, info, lcfg, fail)
+            if not row["enabled"]:
+                fail()
+            return self.after_primary(row, "域账号", lcfg["mfa"] == "skip", keys)
+        if src == "radius":
+            if not rcfg["enabled"]:
+                fail("RADIUS 登录未启用，请联系管理员", "RADIUS 未启用")
+            if not row["enabled"]:
+                fail()
+            try:
+                res, msg, st = radius.authenticate(rcfg, row["ext_name"] or row["username"], password)
+            except radius.RadiusError as e:
+                fail(str(e), "RADIUS：%s" % e)
+            if res == "challenge":
+                tk = sso.new_ticket({"radius": True, "username": row["username"], "state": st.hex()})
+                return self.send(200, {"ok": True, "radius": "challenge", "message": msg, "radius_token": tk})
+            if res != "accept":
+                fail(msg or "用户名或密码错误", "RADIUS 拒绝")
+            return self.after_primary(row, "RADIUS", rcfg["mfa"] == "skip", keys)
+        fail()
+
+    def after_primary(self, row, how, skip_code, keys):
+        """First factor done (password, directory, RADIUS or an external account): ask for the platform's second
+        factor when required, otherwise start the session. skip_code: the administrator trusts the first factor
+        (e.g. RADIUS with a one-time code) - accounts that must enrol still have to enrol."""
+        conn = mdb.connect()
+        try:
+            policy = mfa.load_policy(conn)["mfa"]
+            fx = mfa.factors(conn, row)
+        finally:
+            conn.close()
+        username = row["username"]
+        if fx["enrolled"] and mfa.allowed(policy) and not skip_code:
+            return self.send(200, {"ok": True, "mfa": "verify", "mfa_token": make_mfa_token(username, row["session_ver"], how),
+                                   "methods": {"totp": fx["totp"], "passkey": fx["passkeys"] > 0}})
+        if mfa.required_for(policy, row["role"]) and not fx["enrolled"]:
+            return self.send(200, {"ok": True, "mfa": "setup", "mfa_token": make_mfa_token(username, row["session_ver"], how)})
+        THROTTLE.reset("user:" + username.lower())
+        conn = mdb.connect()
+        try:
+            conn.execute("UPDATE users SET last_login=? WHERE username=?", (int(time.time()), username))
+            conn.commit()
+        finally:
+            conn.close()
+        mdb.audit(username, self.client_ip(), "login", "", "" if how == "密码" else how)
+        return self.session_reply(username, row["role"], how=how)
+
+    def directory_user(self, row, info, lcfg, fail):
+        """v2.17: after a successful directory sign-in - create the account (auto create) and keep the role in step
+        with the group mapping."""
+        mapped = bool(lcfg["admin_group"] or lcfg["viewer_group"])
+        if mapped and not info["role"] and (not row or lcfg["sync_role"]):
+            fail("你的域账号不在允许登录本平台的组中", "域账号不在映射组中")
+        conn = mdb.connect()
+        try:
+            if not row:
+                if not lcfg["auto_create"]:
+                    fail()
+                name = ldapauth.username_for(info)
+                base, n = name, 1
+                while conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (name,)).fetchone():
+                    n += 1
+                    name = (base[:29] + str(n))
+                conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups,"
+                             "email,auth_source,ext_name) VALUES(?,?,?,1,1,?,?,1,?,?,?)",
+                             (name, mdb.hash_password(secrets.token_urlsafe(24)), info["role"] or "viewer",
+                              "域账号自动开通：%s" % (info["name"] or info["login"]), int(time.time()),
+                              (info["email"] or "")[:200], "ldap", info["login"][:200]))
+                conn.commit()
+                mdb.audit(name, self.client_ip(), "user_create", name, "域账号首次登录自动开通（%s）" % (info["role"] or "viewer"))
+            else:
+                name = row["username"]
+                if mapped and lcfg["sync_role"] and info["role"] and info["role"] != row["role"]:
+                    others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>?",
+                                          (name,)).fetchone()[0]
+                    if not (row["role"] == "admin" and others == 0):
+                        conn.execute("UPDATE users SET role=? WHERE username=?", (info["role"], name))
+                        if info["role"] == "admin":
+                            conn.execute("DELETE FROM group_members WHERE username=?", (name,))
+                        mdb.audit(name, self.client_ip(), "user_update", name, "按域组同步角色：%s" % info["role"])
+                if info["email"] and not row["email"]:
+                    conn.execute("UPDATE users SET email=? WHERE username=?", (info["email"][:200], name))
+                conn.commit()
+            return conn.execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
+        finally:
+            conn.close()
+
+    def login_radius(self):
+        """Answer to a RADIUS Access-Challenge (one-time code)."""
+        data = self.body()
+        t = sso.take_ticket(data.get("radius_token"))
+        if not t or not t.get("radius"):
+            raise HttpError(401, "登录已超时，请重新输入用户名和密码")
+        username = t["username"]
+        keys = self.throttle_keys(username)
+        if THROTTLE.blocked(*keys):
+            raise HttpError(429, "失败次数过多，请稍后再试")
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            rcfg = radius.load(conn)
+        finally:
+            conn.close()
+        if not row or not row["enabled"]:
+            raise HttpError(401, "账号已停用")
+        try:
+            res, msg, st = radius.authenticate(rcfg, row["ext_name"] or username, str(data.get("code", "")).strip(),
+                                               bytes.fromhex(t["state"]))
+        except radius.RadiusError as e:
+            raise HttpError(502, str(e))
+        if res == "challenge":
+            tk = sso.new_ticket({"radius": True, "username": username, "state": st.hex()})
+            return self.send(200, {"ok": True, "radius": "challenge", "message": msg, "radius_token": tk})
+        if res != "accept":
+            THROTTLE.fail(*keys)
+            mdb.audit(username, self.client_ip(), "login_fail", "", "RADIUS 验证码错误")
+            raise HttpError(401, msg or "验证码不正确")
+        return self.after_primary(row, "RADIUS", rcfg["mfa"] == "skip", keys)
+
+    # ---- v2.17 external accounts (OAuth / OpenID Connect / SAML)
+    def form_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 256 * 1024:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        return {k: v[0] for k, v in parse_qs(raw).items()}
+
+    def sso_base(self, cfg):
+        site = self.site_name() or LAST_SITE[0]
+        return cfg["base_url"] or ("https://" + (site or "localhost"))
+
+    def sso_start(self):
+        data = self.body()
+        p, mode = str(data.get("provider", "")), "bind" if data.get("mode") == "bind" else "login"
+        conn = mdb.connect()
+        try:
+            cfg = sso.load(conn)
+            if p not in sso.active(cfg):
+                raise HttpError(400, "这种登录方式未启用")
+            if mode == "bind":
+                u = self.require()
+                keys = self.throttle_keys(u["username"])
+                if THROTTLE.blocked(*keys):
+                    raise HttpError(429, "失败次数过多，请稍后再试")
+                row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+                if mfa.factors(conn, row)["enrolled"] and mfa.allowed(u["mfa_policy"]):
+                    self.step_up(conn, u, row, data, keys)
+                    conn.commit()
+                elif not password_ok(row, str(data.get("password", ""))):
+                    THROTTLE.fail(*keys)
+                    raise HttpError(403, "控制台密码不正确")
+                st, state = sso.new_state(p, "bind", u["username"], row["session_ver"])
+            else:
+                st, state = sso.new_state(p, "login")
+        finally:
+            conn.close()
+        base = self.sso_base(cfg)
+        if p == "saml":
+            state["request_id"] = saml.new_request_id()
+            url = saml.authn_request_url(cfg["providers"]["saml"], base, st, state["request_id"])
+        else:
+            url = sso.authorize_url(cfg, p, base + "/api/sso/callback/" + p, st, state)
+        return self.send(200, {"url": url})
+
+    def sso_callback(self, p, params):
+        """The provider sends the browser back here; whatever happens, the browser goes on to the console with a
+        one-time ticket that the page exchanges at /api/login/sso (the session cookie is set by that same-site
+        request, so SameSite=Strict keeps working)."""
+        ip = self.client_ip()
+        try:
+            if p not in sso.PROVIDERS:
+                raise sso.SSOError("不支持的登录方式")
+            state = sso.take_state(params.get("RelayState") if p == "saml" else params.get("state"), p)
+            conn = mdb.connect()
+            try:
+                cfg = sso.load(conn)
+            finally:
+                conn.close()
+            if p not in sso.active(cfg):
+                raise sso.SSOError("这种登录方式已停用")
+            base = self.sso_base(cfg)
+            if p == "saml":
+                ident = saml.process_response(cfg["providers"]["saml"], base, params.get("SAMLResponse", ""),
+                                              state.get("request_id"))
+            else:
+                ident = sso.identity(cfg, p, params, base + "/api/sso/callback/" + p, state)
+            ticket = self.sso_complete(cfg, p, state, ident)
+        except sso.SSOError as e:
+            mdb.audit("", ip, "sso_login_fail", p[:20], str(e)[:300])
+            ticket = sso.new_ticket({"error": str(e)})
+        except Exception as e:
+            mdb.audit("", ip, "sso_login_fail", p[:20], "内部错误：%s" % type(e).__name__)
+            ticket = sso.new_ticket({"error": "登录处理出错（%s），请稍后再试" % type(e).__name__})
+        self.send_response(303)
+        self.send_header("Location", "/#sso=" + ticket)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def sso_complete(self, cfg, p, state, ident):
+        label = sso.label(cfg, p)
+        who = ident.get("email") or ident.get("name") or ""
+        conn = mdb.connect()
+        try:
+            if state["mode"] == "bind":
+                row = conn.execute("SELECT * FROM users WHERE username=?", (state["username"],)).fetchone()
+                if not row or not row["enabled"] or str(row["session_ver"]) != state["ver"]:
+                    raise sso.SSOError("账号状态已变化，请重新登录后再绑定")
+                sso.bind(conn, row["username"], p, ident)
+                mdb.audit(row["username"], self.client_ip(), "sso_bind", row["username"], "%s %s" % (label, who))
+                return sso.new_ticket({"mode": "bind", "message": "已绑定%s账号 %s" % (label, who)})
+            username, _ = sso.find_user(conn, p, ident["subjects"])
+            if not username and sso.auto_link_ok(cfg, p, ident):
+                cand = sso.auto_link_user(conn, ident)
+                if cand and not conn.execute("SELECT 1 FROM user_identities WHERE username=? AND provider=?",
+                                             (cand, p)).fetchone():
+                    sso.bind(conn, cand, p, ident)
+                    mdb.audit(cand, self.client_ip(), "sso_autolink", cand, "%s %s（邮箱一致自动绑定）" % (label, who))
+                    username = cand
+            if not username:
+                raise sso.SSOError("这个%s账号（%s）还没有绑定平台账号。请先用用户名和密码登录，在“个人设置 → 第三方账号”中绑定"
+                                   % (label, who or "未知"))
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row or not row["enabled"]:
+                raise sso.SSOError("账号已停用")
+            conn.execute("UPDATE user_identities SET last_used=? WHERE username=? AND provider=?",
+                         (int(time.time()), username, p))
+            conn.commit()
+        finally:
+            conn.close()
+        return sso.new_ticket({"mode": "login", "username": username, "how": label, "skip": cfg["mfa"] == "skip"})
+
+    def login_sso(self):
+        data = self.body()
+        t = sso.take_ticket(data.get("ticket"))
+        if not t or t.get("radius"):
+            raise HttpError(401, "登录结果已过期，请重新登录")
+        if t.get("error"):
+            raise HttpError(401, t["error"])
+        if t["mode"] == "bind":
+            return self.send(200, {"ok": True, "bind": True, "message": t["message"]})
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (t["username"],)).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["enabled"]:
+            raise HttpError(401, "账号已停用")
+        return self.after_primary(row, t["how"], t["skip"], self.throttle_keys(row["username"]))
+
+    # ---- v2.17 administrator: sign-in methods
+    def auth_overview(self):
+        conn = mdb.connect()
+        try:
+            cfg, lcfg, rcfg = sso.load(conn), ldapauth.load(conn), radius.load(conn)
+            counts = {r[0]: r[1] for r in conn.execute("SELECT provider, COUNT(*) FROM user_identities GROUP BY provider")}
+            sources = {r[0]: r[1] for r in conn.execute("SELECT auth_source, COUNT(*) FROM users GROUP BY auth_source")}
+            policy = mfa.load_policy(conn)["mfa"]
+        finally:
+            conn.close()
+        return {"sso": sso.admin_view(cfg, self.sso_base(cfg)), "ldap": ldapauth.view(lcfg), "radius": radius.view(rcfg),
+                "bound": counts, "sources": sources, "mfa_policy": policy, "site": self.site_name()}
+
+    def auth_save(self, u, data):
+        conn = mdb.connect()
+        changed = []
+        try:
+            if isinstance(data.get("sso"), dict):
+                sso.save(conn, data["sso"])
+                changed.append("第三方 / SAML")
+            if isinstance(data.get("ldap"), dict):
+                ldapauth.save(conn, data["ldap"])
+                changed.append("AD / LDAP")
+            if isinstance(data.get("radius"), dict):
+                radius.save(conn, data["radius"])
+                changed.append("RADIUS")
+        except (sso.SSOError, ldapauth.LDAPError, radius.RadiusError) as e:
+            raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        self.audit(u, "auth_config_update", "", "、".join(changed))
+        return self.send(200, dict(self.auth_overview(), ok=True))
+
+    def auth_test(self, u, data):
+        kind = data.get("kind")
+        conn = mdb.connect()
+        try:
+            cfg, lcfg, rcfg = sso.load(conn), ldapauth.load(conn), radius.load(conn)
+        finally:
+            conn.close()
+        try:
+            if kind == "ldap":
+                info = ldapauth.authenticate(lcfg, str(data.get("username", "")), data.get("password") or None)
+                role = {"admin": "管理员", "viewer": "只读用户"}.get(info["role"], "不在映射组中")
+                msg = "找到 %s（%s），邮箱 %s，角色：%s" % (info["name"] or info["login"], info["dn"], info["email"] or "无", role)
+                if data.get("password"):
+                    msg = "密码正确。" + msg
+            elif kind == "radius":
+                res, m, _ = radius.authenticate(rcfg, str(data.get("username", "")), str(data.get("password", "")))
+                msg = {"accept": "认证通过", "reject": "被拒绝", "challenge": "服务器要求输入验证码"}[res] + (
+                    "：%s" % m if m else "")
+            elif kind == "provider":
+                msg = sso.reach(cfg, str(data.get("provider", "")))
+            else:
+                raise HttpError(400, "未知测试")
+        except (ldapauth.LDAPError, radius.RadiusError, sso.SSOError) as e:
+            self.audit(u, "auth_test", str(kind), str(e)[:200])
+            return self.send(200, {"ok": False, "message": str(e)})
+        self.audit(u, "auth_test", str(kind), msg[:200])
+        return self.send(200, {"ok": True, "message": msg})
+
+    def issue(self, username, ver, how=""):
+        """Create a server-side session and return its token; note sign-ins from a new device."""
+        now = int(time.time())
+        sid = secrets.token_hex(12)
+        ua = (self.headers.get("User-Agent") or "")[:300]
+        dev, ip = device_label(ua), self.client_ip()
+        conn = mdb.connect()
+        try:
+            conn.execute("INSERT INTO sessions(id, username, created_at, last_seen, expires, ip, ua, device, how, ver) "
+                         "VALUES(?,?,?,?,?,?,?,?,?,?)", (sid, username, now, now, now + SESSION_TTL, ip, ua, dev, how, ver))
+            known = conn.execute("SELECT device FROM known_devices WHERE username=?", (username,)).fetchall()
+            is_new = dev not in [k[0] for k in known]
+            conn.execute("INSERT OR REPLACE INTO known_devices(username, device, first_seen, last_seen, last_ip) VALUES(?,?,"
+                         "COALESCE((SELECT first_seen FROM known_devices WHERE username=? AND device=?), ?),?,?)",
+                         (username, dev, username, dev, now, now, ip))
+            conn.execute("DELETE FROM sessions WHERE expires<?", (now - 7 * 86400,))
+            conn.commit()
+            notify = known and is_new and mfa.load_policy(conn).get("new_device_notify", True)
+            _, ncfg = alerts.load_settings(conn) if notify else (None, None)
+        finally:
+            conn.close()
+        if known and is_new:                         # the very first sign-in of an account sets the baseline silently
+            mdb.audit(username, ip, "login_new_device", username, "%s（IP %s）" % (dev, ip))
+            if notify and ncfg and ncfg["enabled"]:
+                lines = ["账号：%s" % username, "设备：%s" % dev, "IP：%s" % ip,
+                         "时间：%s" % time.strftime("%d/%m/%Y %H:%M", time.localtime(now)), "",
+                         "如果不是本人操作，请立即在“账号管理 → 当前登录会话”中强制下线并修改密码。"]
+                threading.Thread(target=alerts.send, args=(ncfg, "【OpsPulse】新设备登录：%s" % username, lines,
+                                                           time.strftime("%d/%m/%Y %H:%M", time.localtime(now))),
+                                 daemon=True).start()
+        self._last_sid = sid
+        return make_token(username, ver, sid)
+
+    def list_sessions(self, username, current_sid):
+        now = int(time.time())
+        conn = mdb.connect()
+        try:
+            sql = ("SELECT s.id, s.username, s.created_at, s.last_seen, s.expires, s.ip, s.device, s.how FROM sessions s "
+                   "JOIN users u ON u.username=s.username AND u.session_ver=s.ver WHERE s.revoked=0 AND s.expires>?")
+            args = [now]
+            if username:
+                sql += " AND s.username=?"
+                args.append(username)
+            rows = [dict(r) for r in conn.execute(sql + " ORDER BY s.last_seen DESC", args)]
+        finally:
+            conn.close()
+        for r in rows:
+            r["current"] = r["id"] == current_sid
+        return rows
+
+    def revoke_sessions(self, u, username, only=None, keep=None):
+        conn = mdb.connect()
+        try:
+            sql, args = "UPDATE sessions SET revoked=1, revoked_by=?, revoked_at=? WHERE username=? AND revoked=0", \
+                [u["username"], int(time.time()), username]
+            if only:
+                sql += " AND id=?"
+                args.append(only)
+            if keep:
+                sql += " AND id<>?"
+                args.append(keep)
+            n = conn.execute(sql, args).rowcount
+            conn.commit()
+        finally:
+            conn.close()
+        return n
+
+    def site_name(self):
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+        host = host.split(":")[0].lower()
+        return host if re.match(r"^[a-z0-9.-]{1,100}$", host) and host not in ("127.0.0.1",) else ""
+
+    def ip_known(self):
+        return self.client_ip() not in ("127.0.0.1", "::1") or os.environ.get("MONITOR_TRUST_LOCAL_IP") == "1"
+
+    def rp_id(self):
+        rp = self.site_name()
+        if not rp or re.match(r"^[0-9.]+$", rp):
+            raise HttpError(400, "通行密钥需要通过域名访问（如 https://monitor.example.com）")
+        return rp
+
+    def session_reply(self, username, role, extra=None, how="", fresh_mfa=False):
+        """fresh_mfa (1.6.8): the second factor was just proven or added - for 15 minutes this session may add a factor or
+        issue new recovery codes with the password alone (fixes "closed the recovery codes and can't add anything")."""
+        body = {"ok": True, "user": {"username": username, "role": role}}
+        body.update(extra or {})
+        conn = mdb.connect()
+        try:
+            ver = conn.execute("SELECT session_ver FROM users WHERE username=?", (username,)).fetchone()[0]
+        finally:
+            conn.close()
+        tok = self.issue(username, ver, how)
+        if fresh_mfa:
+            mfa.grace_mark(self._last_sid)
+        return self.send(200, body, headers={"Set-Cookie": cookie_header(tok, SESSION_TTL)})
+
+    # ---- sign-in with a passkey alone (passwordless; the authenticator must verify the user)
+    def login_passkey(self, step):
+        data = self.body()
+        ip = self.client_ip()
+        keys = ["passkey"] + (["ip:" + ip] if self.ip_known() else [])
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        if step == "begin":
+            return self.send(200, {"options": webauthn.authentication_options("login", "", self.rp_id(), [], "required")})
+        conn = mdb.connect()
+        try:
+            try:
+                username, cred = webauthn.finish_authentication(conn, data.get("credential"), "login", True)
+            except webauthn.WebAuthnError as e:
+                THROTTLE.fail(*keys)
+                mdb.audit("", ip, "login_passkey_fail", "", str(e))
+                raise HttpError(401, str(e))
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row or not row["enabled"]:
+                raise HttpError(401, "账号已停用")
+            conn.execute("UPDATE users SET last_login=? WHERE username=?", (int(time.time()), username))
+            conn.commit()
+        finally:
+            conn.close()
+        mdb.audit(username, ip, "login", "", "通行密钥（%s）" % cred["name"])
+        return self.session_reply(username, row["role"], how="通行密钥", fresh_mfa=True)
+
+    # ---- second step after the password, and enrolment during sign-in
+    def login_mfa(self, step):
+        data = self.body()
+        t = read_mfa_token(data.get("mfa_token", ""))
+        if not t:
+            raise HttpError(401, "登录已超时，请重新输入用户名和密码")
+        username, ver = t
+        keys = self.throttle_keys(username)
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        ip = self.client_ip()
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row or not row["enabled"] or str(row["session_ver"]) != ver:
+                raise HttpError(401, "登录已超时，请重新输入用户名和密码")
+            policy = mfa.load_policy(conn)["mfa"]
+            fx = mfa.factors(conn, row)
+            if step == "reset-request":                  # 1.6.8: lost phone and no recovery codes
+                if not fx["enrolled"]:
+                    raise HttpError(400, "该账号未开启二次验证，请重新登录")
+                return self.mfa_reset_request(conn, username, ip)
+            if step in ("setup", "enable", "passkey-register-begin", "passkey-register-finish"):
+                if fx["enrolled"]:
+                    raise HttpError(400, "该账号已设置二次验证，请重新登录")
+                if step == "setup":
+                    info = mfa.start_enrolment(conn, username, self.site_name())
+                    conn.commit()
+                    return self.send(200, info)
+                if step == "passkey-register-begin":
+                    return self.send(200, {"options": webauthn.registration_options(username, self.rp_id(), [])})
+                if step == "passkey-register-finish":
+                    try:
+                        rec = webauthn.finish_registration(data.get("credential"), username)
+                    except webauthn.WebAuthnError as e:
+                        raise HttpError(400, str(e))
+                    webauthn.store_credential(conn, username, rec, str(data.get("name") or "通行密钥").strip() or "通行密钥")
+                    codes = mfa.ensure_recovery_codes(conn, row) or []
+                    detail = "登录时设置：通行密钥"
+                else:
+                    codes = mfa.finish_enrolment(conn, row, str(data.get("code", "")))
+                    if not codes:
+                        THROTTLE.fail(*keys)
+                        raise HttpError(400, "验证码不正确。请确认手机时间为自动设置，并输入 App 中当前显示的 6 位数字")
+                    detail = "登录时设置：验证器 App"
+                conn.execute("UPDATE users SET last_login=? WHERE username=?", (int(time.time()), username))
+                conn.commit()
+                THROTTLE.reset("user:" + username.lower())
+                mdb.audit(username, ip, "mfa_enable", username, detail)
+                mdb.audit(username, ip, "login", "", "二次验证")
+                return self.session_reply(username, row["role"], {"recovery_codes": codes}, how="密码 + 首次设置", fresh_mfa=True)
+            if not (fx["enrolled"] and mfa.allowed(policy)):
+                raise HttpError(400, "该账号未开启二次验证，请重新登录")
+            if step == "passkey-begin":
+                ids = [c["id"] for c in webauthn.user_credentials(conn, username)]
+                if not ids:
+                    raise HttpError(400, "该账号没有登记通行密钥")
+                return self.send(200, {"options": webauthn.authentication_options("mfa", username, self.rp_id(), ids,
+                                                                                 "preferred")})
+            left = None
+            if step == "passkey-finish":
+                try:
+                    _, cred = webauthn.finish_authentication(conn, data.get("credential"), "mfa", False, username)
+                except webauthn.WebAuthnError as e:
+                    THROTTLE.fail(*keys)
+                    mdb.audit(username, ip, "login_mfa_fail", "", str(e))
+                    raise HttpError(401, str(e))
+                how = "通行密钥（%s）" % cred["name"]
+            else:
+                kind = mfa.verify_user(conn, row, str(data.get("code", "")))
+                if not kind:
+                    THROTTLE.fail(*keys)
+                    mdb.audit(username, ip, "login_mfa_fail")
+                    raise HttpError(401, "验证码不正确或已使用过")
+                if kind == "recovery":
+                    left = mfa.recovery_left(conn.execute("SELECT totp_recovery FROM users WHERE username=?",
+                                                          (username,)).fetchone()[0])
+                    how = "恢复码（剩余 %d 个）" % left
+                else:
+                    how = "二次验证"
+            conn.execute("UPDATE users SET last_login=? WHERE username=?", (int(time.time()), username))
+            conn.commit()
+        finally:
+            conn.close()
+        THROTTLE.reset("user:" + username.lower())
+        mdb.audit(username, ip, "login", "", how)
+        via = mfa_token_via(data.get("mfa_token", "")) or "密码"
+        return self.session_reply(username, row["role"], {"recovery_left": left},
+                                  how=via + " + " + ("通行密钥" if how.startswith("通行密钥") else "恢复码" if left is not None else "验证码"),
+                                  fresh_mfa=True)
+
+    # ---- step-up: confirm a sensitive action with the second factor (code, recovery code or passkey)
+    def step_up(self, conn, u, row, data, keys, audit_target=""):
+        """Raises unless the request carries a valid second factor (only when the user has one)."""
+        if not mfa.factors(conn, row)["enrolled"] or not mfa.allowed(u["mfa_policy"]):
+            return "none"
+        if data.get("assertion"):
+            try:
+                _, cred = webauthn.finish_authentication(conn, data["assertion"], "stepup", False, u["username"])
+                return "passkey"
+            except webauthn.WebAuthnError as e:
+                THROTTLE.fail(*keys)
+                raise HttpError(403, "通行密钥验证失败：%s" % e)
+        kind = mfa.verify_user(conn, row, str(data.get("code", "")))
+        if not kind:
+            THROTTLE.fail(*keys)
+            conn.commit()
+            raise HttpError(403, "验证码不正确或已使用过（也可以改用通行密钥）")
+        return kind
+
+    def mfa_reset_request(self, conn, username, ip):
+        """1.6.8: the account proved its password but has no working second factor and no recovery code left: tell the
+        administrators (audit log, a badge on the account list, the notification channels). Nothing is reset here."""
+        dev = device_label((self.headers.get("User-Agent") or "")[:300])
+        ok, wait = mfa.request_reset(conn, username, ip, dev)
+        conn.commit()
+        if not ok:
+            return self.send(200, {"ok": True, "already": True, "wait_min": max(1, (wait + 59) // 60)})
+        mdb.audit(username, ip, "mfa_reset_request", username, "%s（IP %s）" % (dev, ip))
+        _, ncfg = alerts.load_settings(conn)
+        if ncfg and ncfg.get("enabled"):
+            stamp = time.strftime("%d/%m/%Y %H:%M")
+            lines = ["账号：%s" % username, "设备：%s" % dev, "IP：%s" % ip, "时间：%s" % stamp, "",
+                     "该账号已输入正确的密码，但验证器和恢复码都无法使用。请先通过电话等方式确认是本人，",
+                     "再到“账号管理”中对该账号点“重置二次验证”。如果不是本人申请，请修改该账号的密码。"]
+            threading.Thread(target=alerts.send, args=(ncfg, "【OpsPulse】申请重置二次验证：%s" % username, lines, stamp),
+                             daemon=True).start()
+        return self.send(200, {"ok": True})
+
+    def stepup_begin(self):
+        u = self.require()
+        self.body()
+        conn = mdb.connect()
+        try:
+            ids = [c["id"] for c in webauthn.user_credentials(conn, u["username"])]
+        finally:
+            conn.close()
+        if not ids:
+            raise HttpError(400, "你还没有登记通行密钥")
+        return self.send(200, {"options": webauthn.authentication_options("stepup", u["username"], self.rp_id(), ids,
+                                                                         "preferred")})
+
+    # ---- own account: authenticator app, passkeys, recovery codes
+    def my_mfa_status(self, u):
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            fx = mfa.factors(conn, row)
+            creds = webauthn.user_credentials(conn, u["username"])
+        finally:
+            conn.close()
+        for c in creds:
+            c["alg"] = {-7: "ES256", -8: "EdDSA", -257: "RS256"}.get(c["alg"], str(c["alg"]))
+        conn = mdb.connect()
+        try:
+            req = mfa.reset_requested(conn, u["username"])
+        finally:
+            conn.close()
+        return self.send(200, {"enabled": fx["enrolled"], "totp": fx["totp"], "passkeys": creds,
+                               "recovery_left": mfa.recovery_left(row["totp_recovery"]),
+                               "grace_left": mfa.grace_left(u["sid"]), "reset_requested": req,
+                               "policy": u["mfa_policy"], "required": mfa.required_for(u["mfa_policy"], u["role"])})
+
+    def my_mfa(self, action, cred_id=None):
+        u = self.require()
+        data = self.body()
+        keys = self.throttle_keys(u["username"])
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            fx = mfa.factors(conn, row)
+            required = mfa.required_for(u["mfa_policy"], u["role"])
+
+            def need_password():
+                if not password_ok(row, str(data.get("password", ""))):
+                    THROTTLE.fail(*keys)
+                    raise HttpError(400, "控制台密码不正确")
+
+            if not mfa.allowed(u["mfa_policy"]) and action in ("setup", "passkey-begin"):
+                raise HttpError(400, "管理员已关闭二次验证功能")
+            if action == "reset-request":                # 1.6.8: signed in, but no working factor and no recovery code
+                if not fx["enrolled"]:
+                    raise HttpError(400, "尚未开启二次验证")
+                need_password()
+                return self.mfa_reset_request(conn, u["username"], self.client_ip())
+            grace = mfa.grace_left(u["sid"]) > 0         # 1.6.8: factor proven / added in the last 15 minutes
+            # adding a factor: password, plus an existing factor if there is one
+            if action in ("setup", "passkey-begin", "rebind"):
+                need_password()
+                if action == "setup" and fx["totp"]:
+                    raise HttpError(400, "已开启验证器 App；换手机请用“重新绑定”")
+                if action == "rebind" and not fx["totp"]:
+                    raise HttpError(400, "尚未开启验证器 App")
+                if not grace:
+                    self.step_up(conn, u, row, data, keys)
+                conn.commit()
+                if action == "passkey-begin":
+                    ids = [c["id"] for c in webauthn.user_credentials(conn, u["username"])]
+                    return self.send(200, {"options": webauthn.registration_options(u["username"], self.rp_id(), ids)})
+                info = mfa.start_enrolment(conn, u["username"], self.site_name())
+                conn.commit()
+                return self.send(200, info)
+            if action == "passkey-finish":
+                try:
+                    rec = webauthn.finish_registration(data.get("credential"), u["username"])
+                except webauthn.WebAuthnError as e:
+                    raise HttpError(400, str(e))
+                name = str(data.get("name") or "").strip() or ("通行密钥" if rec["backup"] else "安全密钥")
+                webauthn.store_credential(conn, u["username"], rec, name)
+                codes = mfa.ensure_recovery_codes(conn, row)
+                conn.commit()
+                mfa.grace_mark(u["sid"])
+                self.audit(u, "passkey_add", u["username"], "%s（%s）" % (name[:60], rec["alg_name"]))
+                return self.send(200, {"ok": True, "recovery_codes": codes})
+            if action == "enable":
+                if fx["totp"] and not row["totp_pending"]:
+                    raise HttpError(400, "已开启验证器 App")
+                rebind = fx["totp"]
+                had_codes = mfa.recovery_left(row["totp_recovery"]) > 0
+                codes = mfa.finish_enrolment(conn, row, str(data.get("code", "")))
+                if not codes:
+                    THROTTLE.fail(*keys)
+                    raise HttpError(400, "验证码不正确。请确认手机时间为自动设置，并输入 App 中当前显示的 6 位数字")
+                if had_codes and not rebind and fx["passkeys"]:
+                    conn.execute("UPDATE users SET totp_recovery=? WHERE username=?", (row["totp_recovery"], u["username"]))
+                    codes = None                                      # keep the codes issued with the passkey
+                conn.commit()
+                self.audit(u, "mfa_rebind" if rebind else "mfa_enable", u["username"])
+                return self.session_reply(u["username"], u["role"], {"recovery_codes": codes}, fresh_mfa=True)
+            # everything else changes existing factors: password + a second factor
+            if not fx["enrolled"]:
+                raise HttpError(400, "尚未开启二次验证")
+            if action == "passkey-rename":
+                name = str(data.get("name") or "").strip()[:60]
+                if not name:
+                    raise HttpError(400, "名称不能为空")
+                n = conn.execute("UPDATE webauthn_credentials SET name=? WHERE id=? AND username=?",
+                                 (name, cred_id, u["username"])).rowcount
+                conn.commit()
+                if not n:
+                    raise HttpError(404, "通行密钥不存在")
+                return self.send(200, {"ok": True})
+            need_password()
+            if not (grace and action == "recovery"):     # removing a factor always needs the factor itself
+                self.step_up(conn, u, row, data, keys)
+            if action == "disable":
+                if required and not fx["passkeys"]:
+                    raise HttpError(400, "管理员要求你的账号必须使用二次验证，不能关闭唯一的验证方式。换手机请用“重新绑定”")
+                mfa.disable_totp(conn, u["username"]) if fx["passkeys"] else mfa.clear(conn, u["username"])
+                conn.commit()
+                self.audit(u, "mfa_disable", u["username"])
+                return self.session_reply(u["username"], u["role"])
+            if action == "passkey-delete":
+                exists = conn.execute("SELECT name FROM webauthn_credentials WHERE id=? AND username=?",
+                                      (cred_id, u["username"])).fetchone()
+                if not exists:
+                    raise HttpError(404, "通行密钥不存在")
+                if required and not fx["totp"] and fx["passkeys"] <= 1:
+                    raise HttpError(400, "这是你唯一的二次验证方式，管理员要求必须保留。请先添加另一个通行密钥或开启验证器 App")
+                conn.execute("DELETE FROM webauthn_credentials WHERE id=? AND username=?", (cred_id, u["username"]))
+                if not fx["totp"] and fx["passkeys"] <= 1:
+                    mfa.clear(conn, u["username"])                     # no factor left: drop recovery codes too
+                conn.commit()
+                self.audit(u, "passkey_delete", u["username"], exists["name"])
+                return self.send(200, {"ok": True})
+            # recovery: issue a fresh set
+            codes = mfa.new_recovery_codes()
+            conn.execute("UPDATE users SET totp_recovery=? WHERE username=?", (mfa.hash_recovery_codes(codes), u["username"]))
+            conn.commit()
+            self.audit(u, "mfa_recovery_regen", u["username"], "刚完成验证后 15 分钟内，仅凭密码" if grace else "")
+            return self.send(200, {"ok": True, "recovery_codes": codes})
+        finally:
+            conn.close()
+
+    def logout(self):
+        u = self.current_user()
+        if u:
+            conn = mdb.connect()
+            try:
+                conn.execute("UPDATE sessions SET revoked=1, revoked_by=?, revoked_at=? WHERE id=?",
+                             (u["username"], int(time.time()), u["sid"]))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "logout")
+        self.send(200, {"ok": True}, headers={"Set-Cookie": cookie_header("", 0)})
+
+    def change_own_password(self):
+        u = self.require()
+        data = self.body()
+        old, new = str(data.get("old_password", "")), str(data.get("new_password", ""))
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            if row["auth_source"] != "local":
+                raise HttpError(400, "你的账号使用%s登录，请在%s上修改密码" % (AUTH_LABEL[row["auth_source"]],
+                                                                       AUTH_LABEL[row["auth_source"]]))
+            if not mdb.check_password(old, row["pw_hash"]):
+                raise HttpError(400, "当前密码不正确")
+            problem = mdb.password_problem(new, u["username"])
+            if problem:
+                raise HttpError(400, problem)
+            ver = row["session_ver"] + 1
+            conn.execute("UPDATE users SET pw_hash=?, session_ver=? WHERE username=?",
+                         (mdb.hash_password(new), ver, u["username"]))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "password_change", u["username"])
+        # other sessions of this user are invalidated; this browser gets a fresh cookie
+        self.send(200, {"ok": True}, headers={"Set-Cookie": cookie_header(self.issue(u["username"], ver, "修改密码后"), SESSION_TTL)})
+
+    # ---- servers
+    def create_server(self, u, data):
+        try:
+            s = mdb.clean_server(data)
+            if isinstance(data.get("thr"), dict):
+                alerts.clean_alert_block(dict(data["thr"], off=list(data["thr"].get("off") or [])), partial=True)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        _, s["group_id"] = self.group_arg(u, data)
+        password = str(data.get("password", ""))
+        steps = []
+        conn = mdb.connect()
+        try:
+            if mdb.get_server(conn, s["id"]):
+                raise HttpError(400, "服务器 ID %s 已存在" % s["id"])
+            if s["enabled"]:
+                ok, msg = licensing.can_add(conn)
+                if not ok:
+                    raise HttpError(403, msg)
+        finally:
+            conn.close()
+        self.check_probe(s)
+        if demo.DEMO:                                                  # 1.4.1: nothing is contacted; the simulator fills in data
+            steps.append({"step": "演示环境：不连接设备，数据由模拟器生成", "ok": True, "message": ""})
+        elif s["conn_type"] in mdb.SSH_TYPES:
+            if password:
+                ok, msg = mdb.deploy_key(s, password)
+                steps.append({"step": "部署监控公钥", "ok": ok, "message": msg})
+                if not ok:
+                    self.audit(u, "server_create_failed", s["id"], {"host": s["host"], "reason": msg})
+                    return self.send(200, {"ok": False, "steps": steps})
+            ok, msg = mdb.test_connection(s)
+            steps.append({"step": "测试连接（监控密钥）", "ok": ok, "message": msg})
+            if not ok and not data.get("save_anyway"):
+                return self.send(200, {"ok": False, "steps": steps})
+        elif s["conn_type"] in mdb.PROBED_TYPES:
+            ok, msg = mdb.test_connection(s)
+            steps.append({"step": "SNMP 测试" if s["conn_type"] == "snmp" else "设备测试", "ok": ok, "message": msg})
+            if not ok and not data.get("save_anyway"):
+                return self.send(200, {"ok": False, "steps": steps})
+        else:
+            ok, msg = mdb.test_connection(s)
+            steps.append({"step": "本机采集测试", "ok": ok, "message": msg})
+        now = int(time.time())
+        conn = mdb.connect()
+        try:
+            sort = (conn.execute("SELECT MAX(sort) FROM servers").fetchone()[0] or 0) + 10
+            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (s["id"], s["name"], s["conn_type"], s["host"], s["port"], s["user"], s["jump"],
+                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"]))
+            if isinstance(data.get("thr"), dict):
+                self.save_server_thr(conn, s["id"], data["thr"])
+            mdb.request_collect(conn)
+        finally:
+            conn.close()
+        steps.append({"step": "保存并通知采集", "ok": True, "message": "已加入监控，约 10 秒后出现首次数据"})
+        self.audit(u, "server_create", s["id"], dict({k: s[k] for k in ("name", "conn_type", "host", "port", "user", "jump")},
+                                                     **({k: v for k, v in mdb.snmp_of(s).items() if k in ("probe", "template", "ping", "tcp", "snmp_on")}
+                                                        if s["snmp"] else {})))
+        self.send(200, {"ok": True, "steps": steps})
+
+    # ---- groups and delegated management (v2.13)
+    def admin_servers(self, sc):
+        conn = mdb.connect()
+        try:
+            servers = [s for s in mdb.list_servers(conn) if sc.manages(s)]
+            status = server_status_map(conn)
+            last_cycle = mdb.get_meta(conn, "last_cycle")
+        finally:
+            conn.close()
+        servers = [mdb.public_server(s) for s in servers]
+        conn = mdb.connect()
+        try:
+            acfg, _ = alerts.load_settings(conn)
+        finally:
+            conn.close()
+        for s in servers:
+            s["last"] = status.get(s["id"])
+            s["thr"] = acfg["overrides"].get(s["id"]) or {}               # 1.6.7: chosen metrics / own thresholds
+        return self.send(200, {"servers": servers, "public_key": mdb.public_key(), "last_cycle": int(last_cycle or 0),
+                               "thr_defaults": {k: acfg["defaults"][k] for k in alerts.METRIC_KEYS}})
+
+    def snmp_autoconf(self, u, data):
+        """1.6.7: preview, then apply, a read-only SNMP community on a network device with the administrator's SSH
+        account (typed once, never stored)."""
+        if u.get("role") != "admin":
+            raise HttpError(403, "需要管理员权限")
+        try:
+            c = netcli.clean(data)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        probe = None
+        if c["probe"]:
+            conn = mdb.connect()
+            try:
+                probe = mdb.get_server(conn, c["probe"])
+            finally:
+                conn.close()
+            if not probe or probe["conn_type"] not in ("ssh", "local") or not probe["enabled"]:
+                raise HttpError(400, "探针须为已启用的 Linux 服务器")
+        if not data.get("apply"):
+            return self.send(200, {"ok": True, "commands": netcli.preview(c), "note": netcli.notes(c["vendor"])})
+        ok, msg, out = netcli.apply(c, str(data.get("password") or ""), probe)
+        self.audit(u, "snmp_autoconf", c["host"], {"vendor": c["vendor"], "ssh_port": c["ssh_port"], "user": c["user"],
+                                                   "sources": c["sources"], "probe": c["probe"], "ok": ok, "message": msg})
+        return self.send(200, {"ok": ok, "message": msg, "output": out})
+
+    def server_discover(self, sc, sid):
+        """1.6.7: databases / web servers / services / containers found on a host, to monitor them separately."""
+        conn = mdb.connect()
+        try:
+            s = mdb.get_server(conn, sid)
+            if not s or not sc.manages(s):
+                raise HttpError(404, "服务器不存在")
+            r = conn.execute("SELECT ts, ok, data FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+            servers = mdb.list_servers(conn)
+            sites_ = [dict(x) for x in conn.execute("SELECT url FROM sites")]
+        finally:
+            conn.close()
+        if not r or not r["ok"]:
+            return self.send(200, {"ready": False, "items": []})
+        try:
+            data = json.loads(r["data"] or "{}")
+        except ValueError:
+            data = {}
+        return self.send(200, {"ready": True, "ts": r["ts"], "items": appdiscover.suggest(s, data, servers, sites_)})
+
+    @staticmethod
+    def save_server_thr(conn, sid, t):
+        """1.6.7: metrics switched off + own thresholds of one server, from the add / edit form (per-server overrides)."""
+        if not isinstance(t, dict):
+            return None
+        o = alerts.clean_alert_block(dict(t, off=list(t.get("off") or [])), partial=True)
+        a = json.loads(mdb.get_meta(conn, "alert_settings") or "{}")
+        ov = a.get("overrides") or {}
+        keep = {k: v for k, v in (ov.get(sid) or {}).items() if k == "offline_after"}
+        keep.update(o)
+        if keep:
+            ov[sid] = keep
+        else:
+            ov.pop(sid, None)
+        a["overrides"] = ov
+        mdb.set_meta(conn, "alert_settings", json.dumps(a))
+        return keep
+
+    def manager_get(self, u, sc, path, q):
+        """GET routes open to group administrators (non-admin accounts with 'manage' on some group)."""
+        if not sc.is_manager:
+            raise HttpError(403, "需要管理员权限")
+        if path == "/api/admin/servers":
+            return self.admin_servers(sc)
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/discover$", path)
+        if m:
+            return self.server_discover(sc, m.group(1))
+        if path == "/api/admin/templates":
+            conn = mdb.connect()
+            try:
+                return self.send(200, {"templates": [dict(t, users=[]) for t in mdb.list_templates(conn)]})
+            finally:
+                conn.close()
+        if path == "/api/admin/users":                 # candidates for read-only membership
+            conn = mdb.connect()
+            try:
+                rows = [{"username": r["username"], "role": r["role"], "enabled": r["enabled"]}
+                        for r in conn.execute("SELECT username, role, enabled FROM users WHERE role='viewer' ORDER BY username")]
+            finally:
+                conn.close()
+            return self.send(200, {"users": rows, "me": u["username"]})
+        raise HttpError(403, "需要管理员权限")
+
+    def _ref_ok(self, sc, conn, data, current=None):
+        """Jump host / probe referenced by a manager's server form must be a server they manage."""
+        jump = str(data.get("jump", (current or {}).get("jump", "")) or "").strip()
+        if jump:
+            m = mdb.RE_JUMP.match(jump)
+            hosts = [x for x in mdb.list_servers(conn) if m and x["host"] == m.group(2)]
+            if not any(sc.manages(x) for x in hosts):
+                raise HttpError(403, "跳板机必须是你管理的分组中的服务器")
+        sn = data.get("snmp") if isinstance(data.get("snmp"), dict) else (mdb.snmp_of(current) if current else {})
+        probe = (sn or {}).get("probe") or ""
+        if probe:
+            p = mdb.get_server(conn, probe)
+            if not p or not sc.manages(p):
+                raise HttpError(403, "探针必须是你管理的分组中的服务器")
+
+    def manager_post(self, u, path, data):
+        """Group administrators: only objects inside the groups they manage; everything else needs a global admin."""
+        sc = self.scope(u)
+        if not sc.is_manager:
+            raise HttpError(403, "需要管理员权限")
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/collect-now":
+                pass
+            elif path == "/api/admin/servers":
+                if str(data.get("conn_type", "ssh")) == "local":
+                    raise HttpError(403, "“本机”类型只有管理员可以添加")
+                self._ref_ok(sc, conn, data)
+            elif re.match(r"^/api/admin/servers/([a-z0-9-]+)/(update|delete|test|deploy|trust-hostkey|watch)$", path):
+                sid = path.split("/")[4]
+                cur = mdb.get_server(conn, sid)
+                if not cur or not sc.manages(cur):
+                    raise HttpError(404 if not cur or not sc.sees(cur) else 403,
+                                    "服务器不存在" if not cur or not sc.sees(cur) else "只能管理你负责的分组中的服务器")
+                if path.endswith("/update"):
+                    if str(data.get("conn_type", cur["conn_type"])) == "local" and cur["conn_type"] != "local":
+                        raise HttpError(403, "“本机”类型只有管理员可以设置")
+                    self._ref_ok(sc, conn, data, cur)
+            elif path == "/api/admin/maintenance":
+                t = str(data.get("target", ""))
+                if t == "*":
+                    raise HttpError(403, "全局维护窗口只有管理员可以设置")
+                self._target_managed(sc, conn, t)
+            elif re.match(r"^/api/admin/maintenance/(\d+)/end$", path):
+                row = conn.execute("SELECT target FROM maintenance WHERE id=?", (int(path.split("/")[4]),)).fetchone()
+                if not row:
+                    raise HttpError(404, "维护窗口不存在")
+                self._target_managed(sc, conn, row["target"])
+            elif path == "/api/admin/sites":
+                pass                                       # group_arg in site_save requires a managed group
+            elif re.match(r"^/api/admin/sites/(\d+)/(update|delete|check)$", path):
+                row = conn.execute("SELECT id, group_id FROM sites WHERE id=?", (int(path.split("/")[4]),)).fetchone()
+                if not row or not sc.manages(dict(row)):
+                    raise HttpError(403, "只能管理你负责的分组中的网站")
+            else:
+                raise HttpError(403, "需要管理员权限")
+        finally:
+            conn.close()
+        return self.admin_post(u, path, data)
+
+    def group_assign(self, u, sc, conn, g0, path_, data):
+        """Set which servers / devices and websites are directly in this group. Objects taken out go to the parent
+        group (or to "ungrouped" when there is none); group administrators can only move what they manage."""
+        gid = g0["id"]
+        if not sc.manages_group(gid):
+            raise HttpError(403, "只有这个分组的管理员可以调整其中的设备")
+        want_srv = {str(x) for x in (data.get("servers") or []) if isinstance(x, (str, int))}
+        want_site = set()
+        for x in data.get("sites") or []:
+            try:
+                want_site.add(int(x))
+            except (TypeError, ValueError):
+                raise HttpError(400, "网站无效")
+        servers = {s["id"]: s for s in mdb.list_servers(conn)}
+        sites = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, group_id FROM sites")}
+        unknown = [x for x in want_srv if x not in servers] + [str(x) for x in want_site if x not in sites]
+        if unknown:
+            raise HttpError(400, "对象不存在：%s" % "、".join(unknown))
+        parent = g0["parent_id"]
+        if not sc.is_admin and (parent is None or not sc.manages_group(parent)):
+            out_target_ok = False
+        else:
+            out_target_ok = True
+        moves = []                                      # (kind, id, name, from, to)
+        for sid, s in servers.items():
+            cur = s.get("group_id")
+            if sid in want_srv and cur != gid:
+                if not sc.manages(s):
+                    raise HttpError(403, "不能移动你不负责的服务器：%s" % s["name"])
+                moves.append(("server", sid, s["name"], cur, gid))
+            elif sid not in want_srv and cur == gid:
+                if not out_target_ok:
+                    raise HttpError(403, "移出后会超出你的管理范围：%s（请移到你管理的其他分组）" % s["name"])
+                moves.append(("server", sid, s["name"], cur, parent))
+        for tid, t in sites.items():
+            cur = t.get("group_id")
+            if tid in want_site and cur != gid:
+                if not sc.manages(t):
+                    raise HttpError(403, "不能移动你不负责的网站：%s" % t["name"])
+                moves.append(("site", tid, t["name"], cur, gid))
+            elif tid not in want_site and cur == gid:
+                if not out_target_ok:
+                    raise HttpError(403, "移出后会超出你的管理范围：%s（请移到你管理的其他分组）" % t["name"])
+                moves.append(("site", tid, t["name"], cur, parent))
+        now = int(time.time())
+        for kind, oid, _, _, to in moves:
+            conn.execute("UPDATE %s SET group_id=?, updated_at=? WHERE id=?" % ("servers" if kind == "server" else "sites"),
+                         (to, now, oid))
+        conn.commit()
+        if moves:
+            p = grp.paths(grp.list_groups(conn))
+            name = lambda g: p.get(g, "未分组") if g else "未分组"          # noqa: E731
+            self.audit(u, "group_assign", str(gid), "%s：%s" % (path_, "；".join(
+                "%s %s → %s" % (n, name(f), name(t)) for _, _, n, f, t in moves[:30])))
+        return self.send(200, {"ok": True, "moved": len(moves)})
+
+    def _target_managed(self, sc, conn, target):
+        if str(target).startswith("site:"):
+            try:
+                row = conn.execute("SELECT id, group_id FROM sites WHERE id=?", (int(target[5:]),)).fetchone()
+            except ValueError:
+                row = None
+        else:
+            row = conn.execute("SELECT id, group_id FROM servers WHERE id=?", (target,)).fetchone()
+        if not row or not sc.manages(dict(row)):
+            raise HttpError(403, "只能为你负责的分组中的对象设置维护")
+
+    def groups_post(self, u, path, data):
+        sc = self.scope(u)
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/groups":
+                try:
+                    g = grp.clean_group(conn, data)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                if not sc.is_admin and (g["parent_id"] is None or not sc.manages_group(g["parent_id"])):
+                    raise HttpError(403, "只能在你管理的分组下建立子分组")
+                now = int(time.time())
+                cur = conn.execute("INSERT INTO groups(name, parent_id, note, created_at, updated_at) VALUES(?,?,?,?,?)",
+                                   (g["name"], g["parent_id"], g["note"], now, now))
+                conn.commit()
+                gid = cur.lastrowid
+                path_ = grp.paths(grp.list_groups(conn)).get(gid, g["name"])
+                self.audit(u, "group_create", str(gid), path_)
+                return self.send(200, {"ok": True, "id": gid})
+            m = re.match(r"^/api/admin/groups/(\d+)/(update|delete|members|assign)$", path)
+            if not m:
+                raise HttpError(404, "接口不存在")
+            gid, action = int(m.group(1)), m.group(2)
+            row = conn.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
+            if not row or not sc.sees_group(gid):
+                raise HttpError(404, "分组不存在")
+            g0 = dict(row)
+            before = grp.paths(grp.list_groups(conn)).get(gid, "")
+            can_edit = sc.is_admin or (g0["parent_id"] is not None and sc.manages_group(g0["parent_id"]))
+            if action == "update":
+                if not can_edit:
+                    raise HttpError(403, "只有上级分组的管理员可以修改这个分组")
+                try:
+                    g = grp.clean_group(conn, data, g0)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                if not sc.is_admin and (g["parent_id"] is None or not sc.manages_group(g["parent_id"])):
+                    raise HttpError(403, "只能移到你管理的分组下")
+                conn.execute("UPDATE groups SET name=?, parent_id=?, note=?, updated_at=? WHERE id=?",
+                             (g["name"], g["parent_id"], g["note"], int(time.time()), gid))
+                conn.commit()
+                after = grp.paths(grp.list_groups(conn)).get(gid, "")
+                self.audit(u, "group_update", str(gid), before if before == after else "%s → %s" % (before, after))
+                return self.send(200, {"ok": True})
+            if action == "delete":
+                if not can_edit:
+                    raise HttpError(403, "只有上级分组的管理员可以删除这个分组")
+                ns, nt, ng = grp.group_usage(conn, gid)
+                if ns or nt or ng:
+                    raise HttpError(400, "分组里还有 %d 台服务器 / 设备、%d 个网站、%d 个子分组，请先移走" % (ns, nt, ng))
+                conn.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
+                conn.execute("DELETE FROM groups WHERE id=?", (gid,))
+                conn.commit()
+                self.audit(u, "group_delete", str(gid), before)
+                return self.send(200, {"ok": True})
+            if action == "assign":
+                return self.group_assign(u, sc, conn, g0, before, data)
+            # members
+            if not sc.manages_group(gid):
+                raise HttpError(403, "只有这个分组的管理员可以设置成员")
+            username = str(data.get("username", ""))
+            level = str(data.get("level", "view"))
+            cur = conn.execute("SELECT level FROM group_members WHERE group_id=? AND username=?", (gid, username)).fetchone()
+            if not sc.is_admin:
+                if username == u["username"]:
+                    raise HttpError(400, "不能修改自己的权限")
+                if level == "manage" or (cur and cur["level"] == "manage"):
+                    raise HttpError(403, "分组管理员只能由全局管理员指定")
+            if data.get("remove"):
+                conn.execute("DELETE FROM group_members WHERE group_id=? AND username=?", (gid, username))
+                conn.commit()
+                self.audit(u, "group_member_remove", str(gid), "%s：%s" % (before, username))
+                return self.send(200, {"ok": True})
+            try:
+                grp.set_member(conn, gid, username, level, u["username"])
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            if data.get("restrict") and sc.is_admin:     # admin: limit this account to its groups from now on
+                conn.execute("UPDATE users SET all_groups=0 WHERE username=?", (username,))
+            conn.commit()
+            self.audit(u, "group_member_set", str(gid), "%s：%s（%s）" % (before, username, "管理" if level == "manage" else "只读"))
+            return self.send(200, {"ok": True})
+        finally:
+            conn.close()
+
+    # ---- monitoring templates (v2.12)
+    def templates_post(self, u, path, data):
+        if path == "/api/admin/templates":
+            try:
+                t = mdb.clean_template(data)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            now = int(time.time())
+            conn = mdb.connect()
+            try:
+                if mdb.get_template(conn, t["id"]):
+                    raise HttpError(400, "模板 ID %s 已存在" % t["id"])
+                conn.execute("INSERT INTO templates(id,name,descr,items,builtin,created_by,created_at,updated_at) "
+                             "VALUES(?,?,?,?,0,?,?,?)", (t["id"], t["name"], t["descr"], json.dumps(t["items"], ensure_ascii=False),
+                                                       u["username"], now, now))
+                conn.commit()
+            finally:
+                conn.close()
+            self.audit(u, "template_create", t["id"], "%s，%d 个监控项" % (t["name"], len(t["items"])))
+            return self.send(200, {"ok": True, "id": t["id"]})
+        m = re.match(r"^/api/admin/templates/([a-z0-9-]{2,32})/(update|delete|test)$", path)
+        if not m:
+            raise HttpError(404, "接口不存在")
+        tid, action = m.group(1), m.group(2)
+        conn = mdb.connect()
+        try:
+            old = mdb.get_template(conn, tid)
+            if not old and action != "test":
+                raise HttpError(404, "模板不存在")
+            users = mdb.template_users(conn, tid) if old else []
+            if action == "delete":
+                if users:
+                    raise HttpError(400, "模板正被设备使用（%s），请先给这些设备换模板" % "、".join(users))
+                conn.execute("DELETE FROM templates WHERE id=?", (tid,))
+                conn.commit()
+                self.audit(u, "template_delete", tid, old["name"])
+                return self.send(200, {"ok": True})
+            if action == "update":
+                try:
+                    t = mdb.clean_template(data, existing_id=tid)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                conn.execute("UPDATE templates SET name=?, descr=?, items=?, updated_at=? WHERE id=?",
+                             (t["name"], t["descr"], json.dumps(t["items"], ensure_ascii=False), int(time.time()), tid))
+                if users:
+                    mdb.request_collect(conn)
+                conn.commit()
+                ok_keys, new_keys = {i["key"] for i in old["items"]}, {i["key"] for i in t["items"]}
+                self.audit(u, "template_update", tid, "%s；监控项 %d → %d%s%s" % (
+                    t["name"], len(old["items"]), len(t["items"]),
+                    "；新增 " + "、".join(sorted(new_keys - ok_keys)) if new_keys - ok_keys else "",
+                    "；删除 " + "、".join(sorted(ok_keys - new_keys)) if ok_keys - new_keys else ""))
+                return self.send(200, {"ok": True})
+            server = mdb.get_server(conn, str(data.get("server_id") or ""))
+        finally:
+            conn.close()
+        # test: poll one device with the (possibly unsaved) template, nothing is stored
+        if not server or server["conn_type"] != "device":
+            raise HttpError(400, "请选择一台通用设备")
+        try:
+            t = mdb.clean_template(data.get("template") or old or {}, existing_id=tid)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        ok, d, err = snmp_probe.collect_device(server, t)
+        if not ok:
+            return self.send(200, {"ok": False, "error": err})
+        snmp_probe.grade(d)
+        return self.send(200, {"ok": True, "items": d.get("items") or [], "snmp_error": d.get("snmp_error", "")})
+
+    def check_probe(self, s):
+        """An SNMP device's probe must be an enabled Linux server (ssh / local) that is not the device itself."""
+        if s["conn_type"] not in mdb.PROBED_TYPES:
+            return
+        tid = mdb.snmp_of(s).get("template")
+        if tid:
+            conn = mdb.connect()
+            try:
+                if not mdb.get_template(conn, tid):
+                    raise HttpError(400, "监控模板 %s 不存在" % tid)
+            finally:
+                conn.close()
+        pid = mdb.snmp_of(s).get("probe")
+        if not pid:
+            return
+        conn = mdb.connect()
+        try:
+            p = mdb.get_server(conn, pid)
+        finally:
+            conn.close()
+        if not p or not p["enabled"] or p["conn_type"] not in ("ssh", "local") or pid == s["id"]:
+            raise HttpError(400, "探针须为已启用的 Linux 服务器（SSH 或本机）")
+
+    def reorder_servers(self, u, data):
+        ids = data.get("ids") or []
+        if not isinstance(ids, list):
+            raise HttpError(400, "参数错误")
+        conn = mdb.connect()
+        try:
+            for i, sid in enumerate(ids):
+                conn.execute("UPDATE servers SET sort=?, updated_at=? WHERE id=?", ((i + 1) * 10, int(time.time()), str(sid)))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "server_reorder", "", {"ids": ids})
+        self.send(200, {"ok": True})
+
+    def server_action(self, u, sid, action, data):
+        conn = mdb.connect()
+        try:
+            s = mdb.get_server(conn, sid)
+            if not s:
+                raise HttpError(404, "服务器不存在")
+            if action == "update":
+                try:
+                    new = mdb.clean_server(dict(s, _old_snmp=s.get("snmp"), **{k: v for k, v in data.items()
+                                                                                 if k != "_old_snmp"}), existing_id=sid)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                self.check_probe(new)
+                gset, new["group_id"] = self.group_arg(u, data, s.get("group_id"))
+                if new["enabled"] and not s["enabled"]:
+                    ok, msg = licensing.can_add(conn)
+                    if not ok:
+                        raise HttpError(403, msg)
+                if not new["enabled"] and s["enabled"]:
+                    users = mdb.jump_users_of(conn, s) + mdb.probe_users_of(conn, s)
+                    if users:
+                        raise HttpError(400, "%s 正被用作跳板机或探针（%s），不能停用" % (sid, "、".join(users)))
+                if isinstance(data.get("thr"), dict):
+                    try:
+                        thr_new = self.save_server_thr(conn, sid, data["thr"])
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                else:
+                    thr_new = None
+                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,updated_at=?
+                                WHERE id=?""", (new["name"], new["conn_type"], new["host"], new["port"], new["user"],
+                                                new["jump"], new["enabled"], new["note"], new["notify"], new["snmp"],
+                                                new["group_id"], int(time.time()), sid))
+                if new["enabled"] and not s["enabled"]:
+                    mdb.request_collect(conn)
+                conn.commit()
+                changed = {k: [s.get(k), new[k]] for k in ("name", "conn_type", "host", "port", "user", "jump", "enabled", "note", "notify", "group_id")
+                           if s.get(k) != new[k]}
+                if (s.get("snmp") or "") != new["snmp"]:
+                    o, n = mdb.snmp_of(s), mdb.snmp_of(new)
+                    changed["snmp"] = {k: [o.get(k, ""), n.get(k, "")] for k in ("probe", "vendor", "template", "snmp_on", "ping", "tcp")
+                                       if o.get(k, "") != n.get(k, "")}
+                    if o.get("community") != n.get("community"):
+                        changed["snmp"]["community"] = "已修改"
+                    for k in ("items_on", "thr"):
+                        if o.get(k) != n.get(k):
+                            changed["snmp"][k] = [o.get(k) or [], n.get(k) or []]
+                    od, nd = o.get("db") or {}, n.get("db") or {}
+                    if {k: v for k, v in od.items() if k != "password"} != {k: v for k, v in nd.items() if k != "password"}:
+                        changed["snmp"]["db"] = [{k: v for k, v in od.items() if k != "password"}, {k: v for k, v in nd.items() if k != "password"}]
+                    if od.get("password") != nd.get("password"):
+                        changed["snmp"]["db_password"] = "已修改"
+                if thr_new is not None:
+                    changed["thr"] = thr_new
+                self.audit(u, "server_update", sid, changed)
+                return self.send(200, {"ok": True})
+            if action == "delete":
+                users = mdb.jump_users_of(conn, s) + mdb.probe_users_of(conn, s)
+                if users:
+                    raise HttpError(400, "%s 正被用作跳板机或探针（%s），请先修改这些服务器" % (sid, "、".join(users)))
+        finally:
+            conn.close()
+
+        if action == "test":
+            ok, msg = mdb.test_connection(s)
+            self.audit(u, "server_test", sid, {"ok": ok})
+            return self.send(200, {"ok": ok, "message": msg})
+        if action == "deploy":
+            if s["conn_type"] not in mdb.SSH_TYPES:
+                raise HttpError(400, "本机采集无需部署公钥" if s["conn_type"] == "local" else "网络设备不需要部署公钥")
+            password = str(data.get("password", ""))
+            if not password:
+                raise HttpError(400, "请输入目标服务器密码")
+            ok, msg = mdb.deploy_key(s, password)
+            steps = [{"step": "部署监控公钥", "ok": ok, "message": msg}]
+            if ok:
+                ok2, msg2 = mdb.test_connection(s)
+                steps.append({"step": "测试连接（监控密钥）", "ok": ok2, "message": msg2})
+                ok = ok2
+            self.audit(u, "server_deploy_key", sid, {"ok": ok})
+            return self.send(200, {"ok": ok, "steps": steps})
+        if action == "trust-hostkey":
+            if s["conn_type"] not in mdb.SSH_TYPES:
+                raise HttpError(400, "本机采集不涉及主机指纹" if s["conn_type"] == "local" else "SNMP 不涉及主机指纹")
+            ok, msg = mdb.trust_host_key(s)
+            self.audit(u, "server_trust_hostkey", sid, {"ok": ok, "message": msg})
+            return self.send(200, {"ok": ok, "message": msg})
+        if action == "delete":
+            steps = []
+            if data.get("remove_key") and s["conn_type"] in mdb.SSH_TYPES:
+                ok, msg = mdb.remove_key(s)
+                steps.append({"step": "移除目标服务器上的监控公钥", "ok": ok, "message": msg})
+            conn = mdb.connect()
+            try:
+                conn.execute("DELETE FROM servers WHERE id=?", (sid,))
+                conn.execute("DELETE FROM alert_state WHERE server_id=?", (sid,))
+                n = 0
+                if data.get("purge_history"):
+                    n = conn.execute("DELETE FROM snapshots WHERE server_id=?", (sid,)).rowcount
+                conn.commit()
+            finally:
+                conn.close()
+            steps.append({"step": "删除服务器", "ok": True,
+                          "message": "已删除" + ("，并清除 %d 条历史数据" % n if data.get("purge_history") else "，历史数据保留至自然过期")})
+            self.audit(u, "server_delete", sid, {"remove_key": bool(data.get("remove_key")),
+                                                 "purge_history": bool(data.get("purge_history"))})
+            return self.send(200, {"ok": True, "steps": steps})
+
+    # ---- alert & notification settings
+    def save_settings(self, u, data):
+        conn = mdb.connect()
+        try:
+            cfg, ncfg = alerts.load_settings(conn)
+            changes = {}
+            try:
+                if "alerts" in data:
+                    a = data["alerts"] or {}
+                    defaults = alerts.clean_alert_block(a.get("defaults") or {})
+                    overrides = {}
+                    known = {s["id"] for s in mdb.list_servers(conn)}
+                    for sid, o in (a.get("overrides") or {}).items():
+                        if sid in known and isinstance(o, dict):
+                            o = alerts.clean_alert_block(o, partial=True)
+                            if o:
+                                overrides[sid] = o
+                    mdb.set_meta(conn, "alert_settings", json.dumps({"defaults": defaults, "overrides": overrides}))
+                    changes["alerts"] = {"defaults": defaults, "overrides": overrides}
+                if "notify" in data:
+                    new = alerts.clean_notify(ncfg, data["notify"] or {})
+                    mdb.set_meta(conn, "notify_settings", json.dumps(new))
+                    changes["notify"] = alerts.public_notify(new)
+                if "security" in data:
+                    sec_in = data["security"] or {}
+                    pol = str(sec_in.get("mfa", mfa.load_policy(conn)["mfa"]))
+                    if pol not in mfa.POLICIES:
+                        raise mdb.ValidationError("二次验证策略无效")
+                    me = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+                    cur_pol = mfa.load_policy(conn)["mfa"]          # 1.6.3: only when the policy changes (other fields stay editable)
+                    if pol != cur_pol and mfa.required_for(pol, "admin") and not mfa.factors(conn, me)["enrolled"]:
+                        raise mdb.ValidationError("请先在“个人设置”中为自己开启二次验证，再要求管理员使用")
+                    cur_sec = mfa.load_policy(conn)
+                    new_sec = {"mfa": pol, "new_device_notify": bool(sec_in.get("new_device_notify",
+                                                                                cur_sec.get("new_device_notify", True)))}
+                    if new_sec != cur_sec:
+                        mdb.set_meta(conn, "security", json.dumps(new_sec))
+                        changes["security"] = new_sec
+                if "report" in data:
+                    r = reports.clean_settings(data["report"] or {})
+                    mdb.set_meta(conn, "report", json.dumps(r))
+                    changes["report"] = r
+                if "ai" in data:
+                    admins = [r2[0] for r2 in conn.execute("SELECT username FROM users WHERE role='admin' AND enabled=1")]
+                    new_ai = ai.clean_settings(data["ai"], ai.load_settings(conn), admins)
+                    mdb.set_meta(conn, "ai", json.dumps(new_ai))
+                    changes["ai"] = ai.public_settings(new_ai)
+                if "terminal" in data:
+                    t = terminal.clean_settings(data["terminal"], terminal.load_settings(conn))
+                    mdb.set_meta(conn, "terminal", json.dumps(t))
+                    changes["terminal"] = t
+                if "server_notify" in data:
+                    for sid, on in (data["server_notify"] or {}).items():
+                        conn.execute("UPDATE servers SET notify=? WHERE id=?", (1 if on else 0, str(sid)))
+                    changes["server_notify"] = data["server_notify"]
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "settings_update", "", changes)          # secrets are masked by public_notify
+        self.send(200, {"ok": True})
+
+    # ---- v2.16 AI agent access: Bearer token (no cookies, no CSRF header), see agentapi.py
+    def agent_ctx(self):
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).netloc != (self.headers.get("Host") or ""):
+            raise HttpError(403, "不允许从网页跨站调用")          # DNS-rebinding / browser misuse
+        ip = self.client_ip()
+        wait = THROTTLE.blocked("agent:" + ip)
+        if wait:
+            raise HttpError(429, "认证失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        try:
+            return agentapi.authenticate(self.headers.get("Authorization"), ip)
+        except agentapi.AuthError as e:
+            if e.code == 401:
+                THROTTLE.fail("agent:" + ip)
+                self.send(401, {"error": e.msg}, headers={"WWW-Authenticate": 'Bearer realm="opspulse"'})
+                raise AgentReplied()
+            raise HttpError(e.code, e.msg)
+
+    def agent_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > AGENT_MAX_BODY:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return None
+
+    def mcp_post(self):
+        try:
+            ctx = self.agent_ctx()
+        except AgentReplied:
+            return
+        data = self.agent_json()
+        if data is None:
+            return self.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+        if isinstance(data, list):
+            out = [r for r in (agentapi.handle_mcp(ctx, m) for m in data[:20]) if r is not None]
+        else:
+            out = agentapi.handle_mcp(ctx, data)
+        if not out:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        return self.send(200, out)
+
+    def agent_call(self):
+        try:
+            ctx = self.agent_ctx()
+        except AgentReplied:
+            return
+        data = self.agent_json()
+        if not isinstance(data, dict):
+            raise HttpError(400, "请求格式：{\"tool\": \"...\", \"arguments\": {...}}")
+        good, res = agentapi.call_tool(ctx, str(data.get("tool") or ""), data.get("arguments") or {})
+        return self.send(200, {"ok": True, "result": res} if good else {"ok": False, "error": res})
+
+    def agent_admin_get(self, u, path):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/agent":
+                host = self.headers.get("Host") or "localhost"
+                proto = "http" if self.headers.get("X-Forwarded-Proto") == "http" else "https"
+                return self.send(200, {
+                    "tokens": agentapi.list_tokens(conn), "requests": agentapi.list_requests(conn, 50),
+                    "accounts": [dict(r) for r in conn.execute("SELECT username, role FROM users WHERE enabled=1 ORDER BY username")],
+                    "mcp_url": "%s://%s/mcp" % (proto, host), "base_url": "%s://%s" % (proto, host),
+                    "stepup_ok": ai.stepup_valid(u["sid"])})
+            if path == "/api/admin/agent/skill.zip":
+                return self.send(200, agent_skill_zip(self.headers.get("Host") or ""), ctype="application/zip",
+                                 headers={"Content-Disposition": 'attachment; filename="opspulse-skill.zip"'})
+            m = re.match(r"^/api/admin/agent/fixes/([A-Za-z0-9-]{4,20})(/report\.md)?$", path)
+            if m:
+                r = agentapi.get_request(conn, m.group(1))
+                if not r:
+                    raise HttpError(404, "修复申请不存在")
+                if m.group(2):
+                    text = r["report"] or agentapi._plan_markdown(r)
+                    return self.send(200, text, ctype="text/markdown; charset=utf-8", headers={
+                        "Content-Disposition": 'attachment; filename="%s-%s.md"' % (r["id"], "report" if r["report"] else "plan")})
+                r["plan_markdown"] = agentapi._plan_markdown(r)
+                r["stepup_ok"] = ai.stepup_valid(u["sid"])
+                return self.send(200, r)
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def agent_admin_post(self, u, path, data):
+        if u["role"] != "admin":
+            raise HttpError(403, "需要管理员权限")
+        if path == "/api/admin/agent/tokens":
+            self.verify_again(u, data)
+            conn = mdb.connect()
+            try:
+                row, token = agentapi.create_token(conn, data, u["username"])
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "agent_token_create", row["name"], "账号 %s，权限 %s%s，%s" % (
+                row["account"], "、".join(agentapi.SCOPE_LABEL[s] for s in row["scopes"]),
+                "，允许对话中确认" if row["chat_confirm"] else "",
+                "有效期至 " + time.strftime("%d/%m/%Y", time.localtime(row["expires_at"])) if row["expires_at"] else "不过期"))
+            return self.send(200, {"ok": True, "token": token, "item": row})
+        m = re.match(r"^/api/admin/agent/tokens/([0-9a-f]{12})/revoke$", path)
+        if m:
+            conn = mdb.connect()
+            try:
+                ok = agentapi.revoke_token(conn, m.group(1))
+            finally:
+                conn.close()
+            if not ok:
+                raise HttpError(404, "令牌不存在或已吊销")
+            self.audit(u, "agent_token_revoke", m.group(1))
+            return self.send(200, {"ok": True})
+        if path == "/api/admin/agent/fixes/approve-batch":
+            ids = [str(x) for x in (data.get("ids") or [])][:agentapi.MAX_BATCH]
+            if not ids:
+                raise HttpError(400, "请选择要确认的申请")
+            self.verify_again(u, data)
+            done, errors = [], []
+            for rid in dict.fromkeys(ids):
+                try:
+                    agentapi.approve(rid, u["username"], "控制台批量确认（已再次验证，%d 个）" % len(ids), self.client_ip())
+                    done.append(rid)
+                except mdb.ValidationError as e:
+                    errors.append("%s：%s" % (rid, e))
+            return self.send(200, {"ok": True, "approved": done, "errors": errors})
+        m = re.match(r"^/api/admin/agent/fixes/([A-Za-z0-9-]{4,20})/(approve|reject)$", path)
+        if m:
+            try:
+                if m.group(2) == "approve":
+                    self.verify_again(u, data)
+                    agentapi.approve(m.group(1), u["username"], "控制台确认（已再次验证）", self.client_ip())
+                else:
+                    agentapi.reject(m.group(1), u["username"], self.client_ip(), data.get("note"))
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            return self.send(200, {"ok": True})
+        raise HttpError(404, "not found")
+
+    def verify_again(self, u, data, fresh=False):
+        """Re-verification for sensitive actions (AI command approval, file upload): code / passkey, or the password
+        for accounts without two-step verification. Valid for 10 minutes per sign-in session; fresh=True (1.6.2,
+        stopping or rebooting a cloud server) always asks again."""
+        if ai.stepup_valid(u["sid"]) and not fresh:
+            return
+        keys = self.throttle_keys(u["username"])
+        wait = THROTTLE.blocked(*keys)
+        if wait:
+            raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            if mfa.factors(conn, row)["enrolled"] and mfa.allowed(u["mfa_policy"]):
+                self.step_up(conn, u, row, data, keys)
+                conn.commit()
+            elif not password_ok(row, str(data.get("password", ""))):
+                THROTTLE.fail(*keys)
+                raise HttpError(403, "控制台密码不正确")
+        finally:
+            conn.close()
+        THROTTLE.reset(*keys)
+        ai.stepup_mark(u["sid"])
+
+    def ai_verify(self, u, data, fresh=False):
+        """1.6.8: verification for confirming AI changes, as the administrators' confirmation policy says.
+        fresh items (account / two-step changes, cloud stop / reboot) always verify."""
+        conn = mdb.connect()
+        try:
+            ap = ai.approval(ai.load_settings(conn))
+            row = conn.execute("SELECT * FROM users WHERE username=?", (u["username"],)).fetchone()
+            has_mfa = mfa.factors(conn, row)["enrolled"] and mfa.allowed(u["mfa_policy"])
+        finally:
+            conn.close()
+        if ap["factor"] == "mfa" and not has_mfa:
+            raise HttpError(403, "确认 AI 的操作需要验证码或通行密钥：请先在“个人设置”中绑定验证器 App 或通行密钥")
+        if ap["verify"] == "none" and not fresh:
+            return
+        self.verify_again(u, data, fresh=fresh or ap["verify"] == "every")
+
+    # ---- cloud resources (1.6.2)
+    def cloud_get(self, u, path, q, sc):
+        if not sc.everything:
+            raise HttpError(403, "云资源只对能查看全部对象的账号开放")
+        admin = u["role"] == "admin"
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if path == "/api/cloud":
+                accs = cloudmon.list_accounts(conn)
+                if not admin:
+                    for a in accs:
+                        a.pop("cred_ref", None)
+                        a.pop("endpoint", None)
+                return self.send(200, {"overview": cloudmon.overview(conn), "accounts": accs, "admin": admin,
+                                       "providers": [{"key": k, "zh": v["zh"], "en": v["en"], "cred": clouds.CRED_FIELDS.get(k, ""),
+                                                      "cred_en": clouds.CRED_FIELDS_EN.get(k, ""), "spec": clouds.CRED_SPEC.get(k, [])}
+                                                     for k, v in clouds.PROVIDERS.items()],
+                                       "cred_dir": clouds.base.cloud_dir(), "demo": demo.DEMO,
+                                       "templates": cloudmon.list_templates(conn) if admin else []})
+            if path == "/api/cloud/overlap":                                # 1.6.3: asked by the server / website forms
+                if not admin:
+                    raise HttpError(403, "需要管理员权限")
+                return self.send(200, {"items": cloudmon.overlap_for(conn, str(q.get("host") or "")[:255], str(q.get("name") or "")[:120],
+                                                                     str(q.get("url") or "")[:500])})
+            if path == "/api/cloud/resources":
+                aid = int(q.get("account") or 0)
+                return self.send(200, {"resources": cloudmon.resources(conn, aid or None)})
+            if path == "/api/cloud/billing":
+                return self.send(200, cloudmon.billing(conn, max(1, min(int(q.get("months") or 6), 24))))
+            if path == "/api/cloud/trend":
+                return self.send(200, {"points": cloudmon.trend(conn, int(q.get("account") or 0), q.get("res", ""),
+                                                                max(1, min(int(q.get("hours") or 24), 192)))})
+            if not admin:
+                raise HttpError(403, "需要管理员权限")
+            if path == "/api/cloud/ops":
+                return self.send(200, {"ops": cloudmon.ops(conn)})
+            m = re.match(r"^/api/cloud/templates/(builtin/([a-z]+)|(\d+))$", path)
+            if m:
+                if m.group(2):
+                    if m.group(2) not in clouds.BUILTIN:
+                        raise HttpError(404, "没有这个内置模板")
+                    return self.send(200, {"id": 0, "provider": m.group(2), "body": clouds.BUILTIN[m.group(2)], "origin": "builtin"})
+                r = conn.execute("SELECT * FROM cloud_templates WHERE id=?", (int(m.group(3)),)).fetchone()
+                if not r:
+                    raise HttpError(404, "模板不存在")
+                return self.send(200, {"id": r["id"], "provider": r["provider"], "name": r["name"], "origin": r["origin"],
+                                       "note": r["note"], "body": json.loads(r["body"])})
+        except ValueError:
+            raise HttpError(400, "参数无效")
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
+    def cloud_post(self, u, path, data):
+        if u["role"] != "admin":
+            raise HttpError(403, "需要管理员权限")
+        for k in ("cred_ref", "endpoint"):
+            if k in data and isinstance(data[k], str) and len(data[k]) > 40 and not data[k].startswith(("env:", "file:", "https://", "http://")):
+                raise HttpError(400, "密钥请填在密钥栏（会加密保存），不要填在凭据引用里")
+        conn = mdb.connect()
+        try:
+            cloudmon.ensure_schema(conn)
+            if path == "/api/cloud/accounts":
+                aid = cloudmon.save_account(conn, data, u["username"])
+                a = cloudmon.get_account(conn, aid)
+                self.audit(u, "cloud_account_save", a["name"], "%s，%s，地域 %s，凭据引用 %s" % (
+                    clouds.PROVIDERS[a["provider"]]["zh"], "新建" if not data.get("id") else "修改", a["regions"] or "默认",
+                    a["cred_ref"].split(":", 1)[0] + ":"))
+                return self.send(200, {"ok": True, "id": aid})
+            m = re.match(r"^/api/cloud/accounts/(\d+)/(delete|refresh)$", path)
+            if m:
+                aid = int(m.group(1))
+                a = cloudmon.get_account(conn, aid)
+                if not a:
+                    raise HttpError(404, "云账号不存在")
+                if m.group(2) == "delete":
+                    self.verify_again(u, data)
+                    cloudmon.delete_account(conn, aid)
+                    self.audit(u, "cloud_account_delete", a["name"])
+                    return self.send(200, {"ok": True})
+                conn.close()
+                conn = None
+                r = cloudmon.poll_account(aid, billing=True, full=True)    # 1.6.5: a manual refresh sweeps every region
+                return self.send(200, r)
+            if path == "/api/cloud/monitor":                               # 1.6.3: choose resources, settle overlaps
+                r = cloudmon.set_monitor(conn, data.get("items"), u["username"])
+                self.audit(u, "cloud_monitor_set", "", "监控 %d，不监控 %d，替换手动对象 %d（%s），两者保留 %d" % (
+                    r["on"], r["off"], r["replaced"], "、".join(r["replaced_names"])[:300], r["both"]))
+                return self.send(200, r)
+            if path == "/api/cloud/test":
+                return self.send(200, cloudmon.test_account(conn, data))
+            if path == "/api/cloud/templates/preview":
+                return self.send(200, cloudmon.preview_template(data.get("body"), data.get("sample")))
+            if path == "/api/cloud/templates":
+                origin = data.get("origin") if data.get("origin") in ("builtin_copy", "ai_generated") else "manual"
+                tid = cloudmon.save_template(conn, data, u["username"], origin)
+                self.audit(u, "cloud_template_save", str(data.get("name") or ""), "模板 #%d（%s）" % (tid, origin))
+                return self.send(200, {"ok": True, "id": tid})
+            m = re.match(r"^/api/cloud/templates/(\d+)/delete$", path)
+            if m:
+                cloudmon.delete_template(conn, int(m.group(1)))
+                self.audit(u, "cloud_template_delete", m.group(1))
+                return self.send(200, {"ok": True})
+            if path == "/api/cloud/action":
+                what = str(data.get("action") or "")
+                if what not in clouds.WRITE_ACTIONS:
+                    raise HttpError(400, "不支持的操作")
+                if data.get("confirm") is not True:
+                    raise HttpError(400, "云上操作需要确认")
+                self.verify_again(u, data, fresh=what in clouds.HIGH_RISK)
+                r = cloudmon.do_action(conn, int(data.get("account_id") or 0), str(data.get("res_id") or ""), what,
+                                       u["username"], data.get("via") or "console")
+                self.audit(u, "cloud_action", "%s/%s" % (data.get("account_id"), data.get("res_id")),
+                           "%s %s：%s" % (cloudmon.ACTION_ZH[what], r["resource"], r["message"]))
+                return self.send(200 if r["ok"] else 502, r)
+        except (cloudmon.ValidationError, mdb.ValidationError) as e:
+            raise HttpError(400, str(e))
+        except ValueError:
+            raise HttpError(400, "参数无效")
+        finally:
+            if conn:
+                conn.close()
+        raise HttpError(404, "not found")
+
+    # ---- other servers for the terminal (v2.9)
+    def term_hosts_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            hosts = terminal.load_ext_hosts(conn)
+            if path == "/api/admin/term-hosts":
+                old = next((h for h in hosts if h["id"] == data.get("id")), None)
+                try:
+                    h = terminal.clean_ext_host(data, keep_id=old["id"] if old else None)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                if not old and len(hosts) >= terminal.MAX_EXT_HOSTS:
+                    raise HttpError(400, "最多保存 %d 台" % terminal.MAX_EXT_HOSTS)
+                hosts = [h if x["id"] == h["id"] else x for x in hosts] if old else hosts + [h]
+                mdb.set_meta(conn, "term_hosts", json.dumps(hosts, ensure_ascii=False))
+                conn.commit()
+                self.audit(u, "term_host_update" if old else "term_host_create", "ext:" + h["id"],
+                           "%s %s（%s）" % (h["name"], terminal.ext_label(h), "密码" if h["auth"] == "password" else "监控密钥"))
+                return self.send(200, {"ok": True, "host": h})
+            if path == "/api/admin/term-hosts/forget-key":
+                try:
+                    h = terminal.clean_ext_host(data, keep_id="00000000")
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                removed = terminal.forget_ext_host_key(h["host"], h["port"])
+                self.audit(u, "term_host_forget_key", "%s:%d" % (h["host"], h["port"]), "已清除" if removed else "无记录")
+                return self.send(200, {"ok": True, "removed": removed})
+            m = re.match(r"^/api/admin/term-hosts/([a-f0-9]{8})/delete$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            h = next((x for x in hosts if x["id"] == m.group(1)), None)
+            if not h:
+                raise HttpError(404, "该服务器已从列表中删除")
+            mdb.set_meta(conn, "term_hosts", json.dumps([x for x in hosts if x["id"] != h["id"]], ensure_ascii=False))
+            conn.commit()
+            self.audit(u, "term_host_delete", "ext:" + h["id"], "%s %s" % (h["name"], terminal.ext_label(h)))
+            return self.send(200, {"ok": True})
+        finally:
+            conn.close()
+
+    # ---- file upload (v2.7)
+    def upload_chunk(self, uid, q):
+        u = self.require(admin=True)
+        if self.headers.get("X-Requested-With") != "monitor":
+            raise HttpError(403, "请求来源无效")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > uploads.CHUNK:
+            raise HttpError(413, "分片大小无效")
+        try:
+            offset = int(q.get("offset", ""))
+        except ValueError:
+            raise HttpError(400, "offset 无效")
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise HttpError(400, "分片不完整")
+        try:
+            got = uploads.write_chunk(uid, offset, body)
+        except mdb.ValidationError as e:
+            raise HttpError(409, str(e))
+        return self.send(200, {"received": got})
+
+    def upload_post(self, u, path, data):
+        audit = lambda action, target="", detail="": self.audit(u, action, target, detail)
+        try:
+            if path == "/api/admin/uploads":
+                self.verify_again(u, data)
+                conn = mdb.connect()
+                try:
+                    r = uploads.create(conn, u["username"], data)
+                finally:
+                    conn.close()
+                self.audit(u, "upload_start", ",".join(str(x) for x in data.get("targets") or []),
+                           "%s（%d 字节）→ %s%s" % (data.get("filename"), int(data.get("size") or 0),
+                                                 uploads.clean_dir(data.get("dir")), "，覆盖" if data.get("overwrite") else ""))
+                return self.send(200, r)
+            m = re.match(r"^/api/admin/uploads/([0-9a-f]{16})/(finish|retry|cancel)$", path)
+            if not m:
+                raise HttpError(404, "not found")
+            uid, act = m.groups()
+            if act == "finish":
+                return self.send(200, {"ok": True, "sha256": uploads.finish(uid, audit)})
+            if act == "retry":
+                self.verify_again(u, data)
+                uploads.retry(uid, audit)
+                self.audit(u, "upload_retry", uid)
+                return self.send(200, {"ok": True})
+            row = uploads.cancel(uid)
+            self.audit(u, "upload_cancel", "", row["filename"])
+            return self.send(200, {"ok": True})
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+
+    # ---- AI assistant
+    def ai_post(self, path):
+        u = self.require()
+        data = self.body(AI_FILE_MAX_BODY if path == "/api/ai/files" else MAX_BODY)
+        lang = "en" if data.get("lang") == "en" else "zh"
+        audit = lambda action, target="", detail="": self.audit(u, action, target, detail)
+        if path == "/api/ai/test":
+            self.require(admin=True)
+            conn = mdb.connect()
+            try:
+                cfg = ai.load_settings(conn)
+                try:
+                    prof = ai.clean_profile(data.get("profile") or {}, {p["id"]: p for p in cfg["profiles"]})
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            try:
+                res = ai.test_profile(prof)
+            except ai.AIError as e:
+                res = {"ok": False, "message": str(e)}
+            self.audit(u, "ai_test", prof["name"], {"ok": res["ok"], "model": prof["model"]})
+            return self.send(200, res)
+        if path == "/api/ai/models":                         # 1.6.8: ask the provider which models it serves
+            self.require(admin=True)
+            conn = mdb.connect()
+            try:
+                cfg = ai.load_settings(conn)
+                try:
+                    prof = ai.listing_profile(data.get("profile") or {}, {p["id"]: p for p in cfg["profiles"]})
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            try:
+                names = ai.list_models(prof)
+            except ai.AIError as e:
+                return self.send(200, {"ok": False, "message": str(e), "models": []})
+            return self.send(200, {"ok": True, "models": names})
+        if path == "/api/ai/files":                          # v2.17.2: attach a document or picture to a question
+            conn = mdb.connect()
+            try:
+                if not ai.available_for(ai.load_settings(conn), u["role"]):
+                    raise HttpError(403, "AI 助手未开启，或你的账号无权使用")
+                busy = conn.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM ai_files WHERE username=? AND chat_id='' "
+                                    "AND created_at > ?", (u["username"], int(time.time()) - 86400)).fetchone()
+                if busy[0] >= 30 or busy[1] > 100 * 1024 * 1024:
+                    raise HttpError(429, "未发送的附件太多，请先发送或稍后再试")
+                try:
+                    info = aifiles.receive(conn, u["username"], data)
+                except aifiles.FileError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            if info.get("done"):
+                self.audit(u, "ai_file_upload", info["name"][:80], "%s %d 字节" % (info["kind"], info["size"]))
+            return self.send(200, dict(info, ok=True))
+        if path == "/api/ai/ask":
+            try:
+                cid = ai.start(u["username"], u["role"], u["sid"], lang, str(data.get("chat_id") or ""),
+                               data.get("message"), data.get("ctx"), audit, data.get("files") or None,
+                               skip_pending=data.get("skip_pending") is True,
+                               form=data.get("form") if isinstance(data.get("form"), dict) else None)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            return self.send(200, {"ok": True, "chat_id": cid})
+        if path == "/api/ai/grants/revoke":                             # 1.6.2: one grant or all of mine
+            self.require(admin=True)
+            conn = mdb.connect()
+            try:
+                gid = data.get("id")
+                n = aigrants.revoke(conn, u["username"], None if data.get("all") is True else int(gid or 0))
+                conn.commit()
+            except (TypeError, ValueError):
+                raise HttpError(400, "参数错误")
+            finally:
+                conn.close()
+            self.audit(u, "ai_grant_revoke", "all" if data.get("all") is True else str(gid), "撤销 %d 项" % n)
+            return self.send(200, {"ok": True, "revoked": n})
+        m = re.match(r"^/api/ai/chats/([0-9a-f]{16})/resolve$", path)   # 1.6.3: [[secret#N]] -> value, for a form in my browser
+        if m:
+            conn = mdb.connect()
+            try:
+                if not ai.get_chat(conn, m.group(1), u["username"]):
+                    raise HttpError(404, "会话不存在")
+                vals = data.get("values") if isinstance(data.get("values"), dict) else {}
+                try:
+                    out = ai.resolve_placeholders(conn, m.group(1), {str(k)[:80]: v for k, v in list(vals.items())[:60]})
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            return self.send(200, {"values": out})
+        m = re.match(r"^/api/ai/chats/([0-9a-f]{16})/retry$", path)    # 1.6.8: run the last turn again
+        if m:
+            try:
+                ai.retry(u["username"], u["role"], u["sid"], lang, m.group(1), audit)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            return self.send(200, {"ok": True})
+        m = re.match(r"^/api/ai/chats/([0-9a-f]{16})/(stop|delete)$", path)
+        if m:
+            conn = mdb.connect()
+            try:
+                fn = ai.stop if m.group(2) == "stop" else ai.delete_chat
+                if not fn(conn, m.group(1), u["username"]):
+                    raise HttpError(404, "会话不存在")
+            finally:
+                conn.close()
+            return self.send(200, {"ok": True})
+        if path == "/api/ai/approve-all":                               # 1.6.7: one verification, every selected item
+            self.require(admin=True)
+            ids = [int(x) for x in (data.get("ids") or []) if str(x).isdigit()][:200]
+            fix_ids = [str(x) for x in (data.get("fix_ids") or []) if re.match(r"^[A-Za-z0-9-]{4,20}$", str(x))][:agentapi.MAX_BATCH]
+            if not ids and not fix_ids:
+                raise HttpError(400, "没有选择要确认的申请")
+            conn = mdb.connect()
+            try:
+                mine = {it["id"]: it for it in ai.pending_list(conn, u["username"])}
+            finally:
+                conn.close()
+            self.ai_verify(u, data, fresh=any(ai_needs_fresh(i) for i in ids if i in mine))
+            done, failed, skipped = [], [], []
+            for i in dict.fromkeys(ids):
+                it = mine.get(i)
+                if not it:
+                    skipped.append({"id": i, "why": "已处理过或不属于你"})
+                    continue
+                if it["needs_input"]:
+                    skipped.append({"id": i, "why": "需要在单独的确认对话框中输入密码或团体字"})
+                    continue
+                try:
+                    ai.decide(i, u["username"], u["sid"], lang, True, audit)
+                    done.append(i)
+                except mdb.ValidationError as e:
+                    failed.append({"id": i, "why": str(e)})
+            fdone = []
+            for rid in dict.fromkeys(fix_ids):
+                try:
+                    agentapi.approve(rid, u["username"], "控制台一键确认（已再次验证，%d 个）" % (len(ids) + len(fix_ids)), self.client_ip())
+                    fdone.append(rid)
+                except mdb.ValidationError as e:
+                    failed.append({"id": rid, "why": str(e)})
+            conn = mdb.connect()
+            try:
+                bad = {r["id"]: r["output"] for r in conn.execute(
+                    "SELECT id, output FROM ai_actions WHERE status='failed' AND id IN (%s)" % ",".join("?" * len(done)), done)} if done else {}
+            finally:
+                conn.close()
+            for i in list(bad):
+                done.remove(i)
+                failed.append({"id": i, "why": (bad[i] or "执行失败")[:300]})
+            self.audit(u, "ai_approve_all", "", "AI 助手 %d 项、外部 AI 申请 %d 项；失败 %d、跳过 %d" % (len(done), len(fdone), len(failed), len(skipped)))
+            return self.send(200, {"ok": True, "approved": done, "fixes": fdone, "failed": failed, "skipped": skipped})
+        m = re.match(r"^/api/ai/actions/(\d+)/(approve|reject)$", path)
+        if m:
+            approve = m.group(2) == "approve"
+            if approve:
+                self.require(admin=True)
+                self.ai_verify(u, data, fresh=ai_needs_fresh(int(m.group(1))))
+            try:
+                secrets = data.get("secret") if isinstance(data.get("secret"), dict) else {}
+                rem = data.get("remember") if approve and isinstance(data.get("remember"), dict) else None
+                if rem:
+                    try:
+                        rem = {"scope": str(rem.get("scope") or ""), "days": int(rem.get("days") or 0)}
+                    except (TypeError, ValueError):
+                        rem = None
+                res = ai.decide(int(m.group(1)), u["username"], u["sid"], lang, approve, audit,
+                                {k: str(v)[:8000] for k, v in secrets.items() if k in AI_SECRET_KEYS and v}, rem,
+                                background=approve)            # 1.6.8: long commands run after the reply
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            return self.send(200, res)
+        raise HttpError(404, "not found")
+
+    def test_notify(self, u, data):
+        channel = data.get("channel")
+        if channel not in ("email", "webhook"):
+            raise HttpError(400, "请选择要测试的通道")
+        conn = mdb.connect()
+        try:
+            _, ncfg = alerts.load_settings(conn)
+        finally:
+            conn.close()
+        stamp = time.strftime("%d/%m/%Y %H:%M")
+        res = alerts.send(ncfg, "【OpsPulse】测试通知", ["这是一条测试消息，由 %s 在监控控制台发送。" % u["username"]], stamp, only=channel)
+        self.audit(u, "notify_test", channel, {"ok": res[0]["ok"] if res else False})
+        r = res[0] if res else {"ok": False, "message": "通道未配置"}
+        self.send(200, {"ok": r["ok"], "message": r["message"]})
+
+    # ---- users
+    def create_user(self, u, data):
+        username = str(data.get("username", "")).strip()
+        role = str(data.get("role", "viewer"))
+        password = str(data.get("password", ""))
+        note = str(data.get("note", "") or "").strip()[:200]
+        if not mdb.RE_USERNAME.match(username):
+            raise HttpError(400, "用户名 3~32 位，只能用字母、数字、点、下划线和连字符")
+        if role not in mdb.ROLES:
+            raise HttpError(400, "角色无效")
+        af = user_auth_fields(data)
+        if af["auth_source"] == "local":
+            problem = mdb.password_problem(password, username)
+            if problem:
+                raise HttpError(400, problem)
+        else:
+            password = secrets.token_urlsafe(24)        # never used: the directory / RADIUS checks the password
+        conn = mdb.connect()
+        try:
+            if conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
+                raise HttpError(400, "用户名已存在")
+            conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups,email,"
+                         "auth_source,ext_name) VALUES(?,?,?,1,1,?,?,?,?,?,?)",
+                         (username, mdb.hash_password(password), role, note, int(time.time()),
+                          0 if data.get("all_groups") in (False, 0, "0") else 1, af["email"], af["auth_source"],
+                          af["ext_name"]))
+            conn.commit()
+        finally:
+            conn.close()
+        self.audit(u, "user_create", username, {"role": role, "auth": af["auth_source"]})
+        self.send(200, {"ok": True})
+
+    def user_action(self, u, username, action, data):
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+            if not row:
+                raise HttpError(404, "账号不存在")
+            other_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>?",
+                                        (username,)).fetchone()[0]
+            if action == "update":
+                role = str(data.get("role", row["role"]))
+                enabled = 1 if data.get("enabled", bool(row["enabled"])) in (True, 1, "1", "true") else 0
+                note = str(data.get("note", row["note"]) or "").strip()[:200]
+                if role not in mdb.ROLES:
+                    raise HttpError(400, "角色无效")
+                if username == u["username"] and (role != "admin" or not enabled):
+                    raise HttpError(400, "不能降级或停用自己的账号")
+                if row["role"] == "admin" and (role != "admin" or not enabled) and other_admins == 0:
+                    raise HttpError(400, "至少需要保留一个启用的管理员")
+                ver = row["session_ver"] + (1 if (not enabled and row["enabled"]) else 0)
+                allg = row["all_groups"] if "all_groups" not in data else (0 if data.get("all_groups") in (False, 0, "0") else 1)
+                af = user_auth_fields(data, row)
+                if af.get("auth_source", row["auth_source"]) != row["auth_source"]:
+                    ver += 1                               # changing how the account signs in ends its sessions
+                conn.execute("UPDATE users SET role=?, enabled=?, note=?, session_ver=?, all_groups=?, email=?, auth_source=?, "
+                             "ext_name=? WHERE username=?",
+                             (role, enabled, note, ver, allg, af.get("email", row["email"]),
+                              af.get("auth_source", row["auth_source"]), af.get("ext_name", row["ext_name"]), username))
+                if role == "admin":
+                    conn.execute("DELETE FROM group_members WHERE username=?", (username,))
+                conn.commit()
+                self.audit(u, "user_update", username, dict({"role": role, "enabled": enabled, "all_groups": allg}, **af))
+                return self.send(200, {"ok": True})
+            if action == "sso-unbind":
+                prov = str(data.get("provider", ""))
+                if not sso.unbind(conn, username, prov):
+                    raise HttpError(404, "没有绑定这个账号")
+                self.audit(u, "sso_unbind", username, prov)
+                return self.send(200, {"ok": True})
+            if action == "reset-password":
+                if row["auth_source"] != "local":
+                    raise HttpError(400, "这个账号使用%s登录，密码由%s管理" % (AUTH_LABEL[row["auth_source"]],
+                                                                    AUTH_LABEL[row["auth_source"]]))
+                password = str(data.get("password", ""))
+                problem = mdb.password_problem(password, username)
+                if problem:
+                    raise HttpError(400, problem)
+                conn.execute("UPDATE users SET pw_hash=?, session_ver=session_ver+1 WHERE username=?",
+                             (mdb.hash_password(password), username))
+                conn.commit()
+                self.audit(u, "user_reset_password", username)
+                return self.send(200, {"ok": True})
+            if action == "revoke-sessions":
+                if username == u["username"]:
+                    raise HttpError(400, "自己的会话请在“个人设置”中管理")
+                n = self.revoke_sessions(u, username)
+                self.audit(u, "user_revoke_sessions", username, "%d 个" % n)
+                return self.send(200, {"ok": True, "revoked": n})
+            if action == "reset-mfa":
+                if username == u["username"]:
+                    raise HttpError(400, "自己的二次验证请在“个人设置”中管理")
+                mfa.clear(conn, username)
+                conn.commit()
+                self.audit(u, "user_reset_mfa", username)
+                return self.send(200, {"ok": True})
+            if action == "delete":
+                if username == u["username"]:
+                    raise HttpError(400, "不能删除自己的账号")
+                if row["role"] == "admin" and other_admins == 0:
+                    raise HttpError(400, "至少需要保留一个启用的管理员")
+                conn.execute("DELETE FROM users WHERE username=?", (username,))
+                conn.execute("DELETE FROM group_members WHERE username=?", (username,))
+                conn.execute("DELETE FROM user_identities WHERE username=?", (username,))
+                conn.commit()
+                self.audit(u, "user_delete", username)
+                return self.send(200, {"ok": True})
+        finally:
+            conn.close()
+
+
+SERVICE_SLOTS = threading.BoundedSemaphore(4)
+BASELINE_SLOTS = threading.BoundedSemaphore(3)
+SEC_JOBS, SEC_LOCK = set(), threading.Lock()
+
+
+class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# ------------------------------------------------------------------ AI-proposed platform changes (v2.11)
+class InternalCall(Handler):
+    """Runs an admin route in-process (no socket) so an approved AI proposal goes through exactly the same
+    validation, side effects and audit as the web page. Audit entries are marked as AI-proposed."""
+    def __init__(self, ip="AI"):                          # noqa: super().__init__ would start serving a socket
+        self.client_address = (ip, 0)
+        self.headers = {}
+        self.path = ""
+        self.result = None
+
+    def send(self, code, body, ctype=None, headers=None):
+        self.result = (code, body)
+
+    def audit(self, user, action, target="", detail=""):
+        tag = "AI 提议，%s 确认" % (user["username"] if user else "")
+        if isinstance(detail, dict):
+            detail = dict(detail, via=tag)
+        else:
+            detail = ("%s（%s）" % (detail, tag)) if detail else tag
+        mdb.audit(user["username"] if user else "", "AI", action, target, detail)
+
+
+AI_SECRET_KEYS = ("password", "community", "client_secret", "app_secret", "private_key", "alipay_public_key",
+                  "bind_password", "radius_secret", "smtp_password", "webhook_url", "outbound_secret", "user_password",
+                  "db_password", "cli_password")
+SSO_FIELDS = ("enabled", "client_id", "tenant", "team_id", "key_id", "app_id", "label", "idp_metadata", "idp_entity_id",
+              "idp_sso_url", "idp_cert", "sp_entity_id", "email_attr")
+LDAP_FIELDS = ("enabled", "servers", "security", "verify_tls", "ca_cert", "base_dn", "bind_dn", "login_attr", "upn_suffix",
+               "auto_create", "admin_group", "viewer_group", "sync_role", "mfa", "timeout")
+RADIUS_FIELDS = ("enabled", "servers", "nas_id", "timeout", "require_ma", "mfa")
+
+
+def _apply_auth(h, u, tool, a, secrets):
+    """v2.17: AI-proposed sign-in changes; secrets come from the approval dialog only."""
+    if tool == "configure_login_provider":
+        p = str(a.get("provider", ""))
+        if p not in sso.PROVIDERS:
+            return False, "未知的登录方式：%s" % p
+        d = {k: a[k] for k in SSO_FIELDS if k in a}
+        for k in ("client_secret", "app_secret", "private_key", "alipay_public_key"):
+            if secrets.get(k):
+                d[k] = secrets[k]
+        h.admin_post(u, "/api/admin/auth", {"sso": {"providers": {p: d}}})
+        st = h.result[1]["sso"]["providers"][p]
+        return True, "已保存%s登录设置（%s，%s）。回调地址：%s" % (sso.PROVIDERS[p]["label"], "已启用" if st["enabled"] else "未启用",
+                                                       "配置完整" if st["configured"] else "还缺必填项", st["callback"])
+    if tool == "configure_ldap":
+        d = {k: a[k] for k in LDAP_FIELDS if k in a}
+        if secrets.get("bind_password"):
+            d["bind_password"] = secrets["bind_password"]
+        h.admin_post(u, "/api/admin/auth", {"ldap": d})
+        return True, "已保存 AD / LDAP 登录设置（%s）" % ("已启用" if h.result[1]["ldap"]["enabled"] else "未启用")
+    if tool == "configure_radius":
+        d = {k: a[k] for k in RADIUS_FIELDS if k in a}
+        if secrets.get("radius_secret"):
+            d["secret"] = secrets["radius_secret"]
+        h.admin_post(u, "/api/admin/auth", {"radius": d})
+        return True, "已保存 RADIUS 登录设置（%s）" % ("已启用" if h.result[1]["radius"]["enabled"] else "未启用")
+    if tool == "set_login_policy":
+        d = {k: a[k] for k in ("auto_link", "base_url", "proxy") if k in a}
+        if "sso_mfa" in a:
+            d["mfa"] = a["sso_mfa"]
+        h.admin_post(u, "/api/admin/auth", {"sso": d})
+        return True, "已修改登录规则：%s" % "、".join(sorted(d))
+    if tool == "set_user_login":
+        name = str(a.get("username", ""))
+        d = {k: a[k] for k in ("auth_source", "ext_name", "email") if k in a}
+        h.admin_post(u, "/api/admin/users/%s/update" % name, d)
+        return True, "已修改账号 %s 的登录设置" % name
+    return None
+
+
+def ai_auth_overview():
+    h = InternalCall()
+    ov = h.auth_overview()
+    ov.pop("site", None)
+    return ov
+
+
+def ai_auth_test(args):
+    h = InternalCall()
+    h.auth_test({"username": "AI"}, {"kind": args.get("kind"), "username": args.get("username", ""),
+                                     "provider": args.get("provider", "")})
+    return h.result[1] if h.result else {"ok": False}
+
+
+def _steps_text(r):
+    return "；".join("%s：%s%s" % (x.get("step"), "成功" if x.get("ok") else "失败", "（%s）" % x["message"] if x.get("message") else "")
+                    for x in (r.get("steps") or []))
+
+
+def apply_config(username, tool, args, secrets):
+    """Apply one approved AI proposal. Returns (ok, message). Secrets come from the approval dialog only."""
+    conn = mdb.connect()
+    try:
+        row = conn.execute("SELECT username, role FROM users WHERE username=? AND enabled=1", (username,)).fetchone()
+        if not row or row["role"] != "admin":
+            return False, "需要管理员权限"
+        cfg, _ = alerts.load_settings(conn)
+    finally:
+        conn.close()
+    u = {"username": row["username"], "role": "admin", "sid": ""}
+    h = InternalCall()
+    a = dict(args)
+    try:
+        res = _apply_auth(h, u, tool, a, secrets)
+        if res is not None:
+            return res
+        if tool == "add_server":
+            data = {k: a[k] for k in ("id", "name", "conn_type", "host", "port", "user", "jump", "note") if k in a}
+            if data.get("conn_type") == "snmp":
+                data["snmp"] = {"community": secrets.get("community", ""), "probe": a.get("probe", ""), "vendor": a.get("vendor", "")}
+            elif data.get("conn_type") == "device":
+                data["snmp"] = device_settings(a, {"_host": a.get("host", "")}, secrets)
+            elif secrets.get("password"):
+                data["password"] = secrets["password"]
+            h.admin_post(u, "/api/admin/servers", data)
+            body = h.result[1] if h.result else {}
+            return bool(body.get("ok")), _steps_text(body) or "已添加"
+        if tool == "update_server":
+            sid = str(a.get("server_id", ""))
+            conn = mdb.connect()
+            try:
+                cur = mdb.get_server(conn, sid)
+            finally:
+                conn.close()
+            if not cur:
+                return False, "服务器不存在：%s" % sid
+            data = {k: a[k] for k in ("name", "note", "enabled", "notify", "host", "port", "user", "jump") if k in a}
+            if cur["conn_type"] == "device":
+                data["snmp"] = device_settings(a, dict(mdb.snmp_of(cur), _host=a.get("host", cur["host"])), secrets)
+            elif cur["conn_type"] == "snmp" and ("probe" in a or "vendor" in a or secrets.get("community")):
+                old = mdb.snmp_of(cur)
+                data["snmp"] = {"community": secrets.get("community", ""), "probe": a.get("probe", old.get("probe", "")),
+                                "vendor": a.get("vendor", old.get("vendor", ""))}
+            h.admin_post(u, "/api/admin/servers/%s/update" % sid, data)
+            return True, "已修改 %s：%s" % (sid, "、".join(sorted(data)) or "无变化")
+        if tool == "delete_server":
+            sid = str(a.get("server_id", ""))
+            h.admin_post(u, "/api/admin/servers/%s/delete" % sid, {"purge_history": bool(a.get("purge_history")),
+                                                                   "remove_key": False})
+            return True, _steps_text(h.result[1]) if h.result else "已删除"
+        if tool == "set_watch":
+            sid = str(a.get("server_id", ""))
+            h.admin_post(u, "/api/admin/servers/%s/watch" % sid, {"kind": a.get("kind"), "name": a.get("name"),
+                                                                  "on": bool(a.get("on"))})
+            return True, "%s %s：%s" % ("已监控" if a.get("on") else "已取消监控", sid, a.get("name"))
+        if tool == "add_maintenance":
+            h.admin_post(u, "/api/admin/maintenance", {"target": a.get("target"), "minutes": a.get("minutes"),
+                                                       "reason": a.get("reason")})
+            return True, "已安排维护窗口（%s 分钟）" % a.get("minutes")
+        if tool == "end_maintenance":
+            h.admin_post(u, "/api/admin/maintenance/%d/end" % int(a.get("id") or 0), {})
+            return True, "维护已结束"
+        if tool == "add_site":
+            h.admin_post(u, "/api/admin/sites", {k: a[k] for k in ("name", "url", "keyword", "cert_warn", "cert_crit") if k in a})
+            return True, "已添加网站检查：%s" % a.get("url")
+        if tool == "save_screen":                       # 1.4.0
+            sid = str(a.get("id") or "")
+            body = {k: a[k] for k in ("name", "title", "subtitle", "theme", "accent", "refresh", "ticker", "rows", "widgets") if k in a}
+            conn = mdb.connect()
+            try:
+                exists = bool(sid and screens.get_screen(conn, sid))
+            finally:
+                conn.close()
+            if exists:
+                h.admin_post(u, "/api/admin/screens/%s/update" % sid, body)
+            else:
+                h.admin_post(u, "/api/admin/screens", dict(body, id=sid))
+                sid = h.result[1]["id"]
+            return True, "已%s大屏「%s」（%d 个组件），打开：/screen/%s" % ("更新" if exists else "创建", a.get("name"),
+                                                               len(a.get("widgets") or []), sid)
+        if tool == "save_cloud_template":               # 1.6.2: stored as AI-drafted, used only when an admin picks it
+            body = {k: a[k] for k in ("id", "name", "note", "provider", "body") if k in a}
+            h.cloud_post(u, "/api/cloud/templates", dict(body, origin="ai_generated"))
+            return True, "已保存云管理模板「%s」（#%d，标记为 AI 起草）。在 云资源 → 云账号 中选择它后才会使用" % (a.get("name"), h.result[1]["id"])
+        if tool == "configure_cloud_account":
+            body = {k: a[k] for k in ("id", "name", "provider", "cred_ref", "secret", "regions", "template_id", "interval", "budget",
+                                      "cpu_warn", "endpoint", "enabled", "notify", "note") if k in a}
+            h.cloud_post(u, "/api/cloud/accounts", body)
+            return True, "已%s云账号「%s」（#%d），稍后开始采集；可在 云资源 → 云账号 中测试连接" % (
+                "修改" if a.get("id") else "添加", a.get("name"), h.result[1]["id"])
+        if tool == "cloud_action":                      # identity was verified again at approval (fresh for stop / reboot)
+            what = str(a.get("action") or "")
+            conn = mdb.connect()
+            try:
+                if what not in clouds.WRITE_ACTIONS:
+                    return False, "不支持的操作"
+                r = cloudmon.do_action(conn, int(a.get("account_id") or 0), str(a.get("res_id") or ""), what, u["username"], "ai")
+            finally:
+                conn.close()
+            h.audit(u, "cloud_action", "%s/%s" % (a.get("account_id"), a.get("res_id")),
+                    "%s %s：%s" % (cloudmon.ACTION_ZH[what], r["resource"], r["message"]))
+            return r["ok"], r["message"] + "（%s）" % r["resource"]
+        if tool == "save_twin":                         # 1.6.0
+            sid = str(a.get("id") or "")
+            body = {"name": a.get("name"), "cfg": {k: a[k] for k in ("w", "h", "group", "rooms", "racks", "items", "layout", "spec") if k in a}}
+            conn = mdb.connect()
+            try:
+                exists = bool(sid and twin.get_site(conn, sid))
+            finally:
+                conn.close()
+            if exists:
+                h.admin_post(u, "/api/admin/twins/%s" % sid, body)
+            else:
+                h.admin_post(u, "/api/admin/twins", body)
+                sid = h.result[1]["id"]
+            return True, "已%s数字孪生站点「%s」（%d 个机柜、%d 台现场设备），打开：/#/twin?site=%s" % (
+                "更新" if exists else "创建", a.get("name"), len(a.get("racks") or []), len(a.get("items") or []), sid)
+        if tool == "generate_twins":
+            h.admin_post(u, "/api/admin/twins/generate", {"replace": bool(a.get("replace"))})
+            return True, "已按分组生成 %d 个数字孪生站点" % len(h.result[1]["ids"])
+        if tool == "create_ticket":
+            h.tickets_post(u, "/api/tickets", {k: a[k] for k in ("title", "descr", "priority", "category", "target", "assignee")
+                                               if k in a})
+            t = h.result[1]["ticket"]
+            return True, "已创建工单 %s（%s）" % (t["no"], t["priority"])
+        if tool == "update_ticket":
+            no = str(a.get("no") or "")
+            if not tickets.RE_NO.match(no):
+                return False, "工单编号格式不对：%s" % no
+            h.tickets_post(u, "/api/tickets/%s/update" % no, {k: a[k] for k in ("status", "priority", "assignee", "resolution",
+                                                                               "comment") if k in a})
+            return True, "已修改工单 %s" % no
+        if tool == "delete_site":
+            h.admin_post(u, "/api/admin/sites/%d/delete" % int(a.get("site_id") or 0), {})
+            return True, "已删除网站检查"
+        if tool == "save_template":
+            tid = str(a.get("id") or "")
+            conn = mdb.connect()
+            try:
+                exists = bool(mdb.get_template(conn, tid))
+            finally:
+                conn.close()
+            body = {k: a[k] for k in ("id", "name", "descr", "items") if k in a}
+            if exists and not a.get("replace"):
+                return False, "模板 %s 已存在（如需覆盖请注明 replace）" % tid
+            h.admin_post(u, "/api/admin/templates/%s/update" % tid if exists else "/api/admin/templates", body)
+            return True, "已%s监控模板 %s（%d 个监控项）" % ("更新" if exists else "创建", tid, len(a.get("items") or []))
+        if tool == "delete_template":
+            h.admin_post(u, "/api/admin/templates/%s/delete" % str(a.get("id") or ""), {})
+            return True, "已删除监控模板 %s" % a.get("id")
+        if tool == "set_thresholds":
+            sid = str(a.get("server_id", ""))
+            new = {k: a[k] for k in alerts.METRIC_KEYS if a.get(k) not in (None, "", [])}
+            defaults, overrides = dict(cfg["defaults"]), dict(cfg.get("overrides") or {})
+            if sid == "default":
+                defaults.update(new)
+            elif a.get("clear"):
+                overrides.pop(sid, None)
+            else:
+                o = dict(overrides.get(sid) or {})
+                o.update(new)
+                overrides[sid] = o
+            h.admin_post(u, "/api/admin/settings", {"alerts": {"defaults": defaults, "overrides": overrides}})
+            return True, "已修改告警阈值（%s）" % ("全局默认" if sid == "default" else sid)
+        res = _apply_steward(h, u, tool, a, secrets)       # 1.6.3: the remaining settings pages
+        if res is not None:
+            return res
+        return False, "未知操作"
+    except HttpError as e:
+        return False, e.msg
+    except mdb.ValidationError as e:
+        return False, str(e)
+    except Exception as e:
+        return False, "内部错误：%s" % type(e).__name__
+
+
+# ------------------------------------------------------------------ 1.6.3 AI steward: remaining settings pages
+def _sec(a, secrets, k):
+    """A secret from the approval dialog, else a [[secret#N]] placeholder already resolved into the arguments."""
+    v = secrets.get(k) or a.get(k) or ""
+    return "" if ai.RE_PH.search(str(v)) else str(v)
+
+
+def _ts(v, what):
+    v = str(v or "").strip()
+    if not v:
+        return 0
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try:
+            return int(time.mktime(time.strptime(v, fmt)))
+        except ValueError:
+            pass
+    raise mdb.ValidationError("%s时间格式应为 YYYY-MM-DD HH:MM" % what)
+
+
+def _ok(h):
+    code, body = h.result if h.result else (500, {})
+    return code == 200 and (not isinstance(body, dict) or body.get("ok", True) is not False), body if isinstance(body, dict) else {}
+
+
+def _apply_steward(h, u, tool, a, secrets):
+    pick = lambda keys: {k: a[k] for k in keys if k in a}            # noqa: E731
+    if tool == "configure_notifications":
+        n = pick(("enabled", "levels", "repeat_minutes", "recovery", "site_url"))
+        if isinstance(a.get("email"), dict):
+            n["email"] = {k: v for k, v in a["email"].items() if k in ("enabled", "host", "port", "security", "username", "sender", "to")}
+        if isinstance(a.get("webhook"), dict):
+            n["webhook"] = {k: v for k, v in a["webhook"].items() if k in ("enabled", "type")}
+        pw, url = _sec(a, secrets, "smtp_password"), _sec(a, secrets, "webhook_url")
+        if pw:
+            n.setdefault("email", {})["password"] = pw
+        if url:
+            n.setdefault("webhook", {})["url"] = url
+        h.admin_post(u, "/api/admin/settings", {"notify": n})
+        msg = "已保存告警通知设置"
+        if a.get("send_test") in ("email", "webhook"):
+            h.admin_post(u, "/api/admin/settings/test-notify", {"channel": a["send_test"]})
+            r = h.result[1] if h.result else {}
+            msg += "；测试%s：%s" % ("邮件" if a["send_test"] == "email" else " Webhook", ("成功" if r.get("ok") else "失败 " + str(r.get("message", ""))[:200]))
+        return True, msg
+    conn = mdb.connect()
+    try:
+        if tool == "set_weekly_report":
+            cur = reports.load_settings(conn)
+            cur.update(pick(("enabled", "weekday", "hour")))
+            data = {"report": cur}
+        elif tool == "set_retention":
+            cur = storage.load_settings(conn)
+            cur.update(pick(tuple(storage.DEFAULTS) + ("view_default",)))
+            data = cur
+        elif tool == "set_terminal":
+            cur = terminal.load_settings(conn)
+            t = {"enabled": cur.get("enabled"), "viewer": cur.get("viewer"), "idle_minutes": cur.get("idle_minutes"),
+                 "allow_ips": cur.get("allow_ips", ""), "hours": ""}
+            t.update(pick(("enabled", "viewer", "idle_minutes", "allow_ips", "hours")))
+            data = {"terminal": t}
+        elif tool == "set_security_policy":
+            cur = mfa.load_policy(conn)
+            data = {"security": dict(cur, **pick(("mfa", "new_device_notify")))}
+        elif tool == "manage_group" and a.get("action") == "add_objects":
+            gid = int(a.get("group_id") or 0)
+            srv = {s["id"] for s in mdb.list_servers(conn) if s.get("group_id") == gid}
+            st = {r[0] for r in conn.execute("SELECT id FROM sites WHERE group_id=?", (gid,))}
+            data = {"servers": sorted(srv | {str(x) for x in a.get("servers") or []}),
+                    "sites": sorted(st | {int(x) for x in a.get("sites") or [] if str(x).isdigit()})}
+        else:
+            data = None
+    finally:
+        conn.close()
+    if tool in ("set_weekly_report", "set_terminal", "set_security_policy"):
+        h.admin_post(u, "/api/admin/settings", data)
+        return True, "已保存%s" % ai.CONFIG_LABEL.get(tool, tool).replace("修改", "").replace("设置", "") + "设置"
+    if tool == "set_retention":
+        h.admin_post(u, "/api/admin/storage", data)
+        return True, "已保存数据保留设置"
+    if tool == "set_branding":
+        b = pick(tuple(branding.TEXT_LIMITS) + ("theme_default", "login_neutral", "reset"))
+        b.pop("logo", None)
+        h.admin_post(u, "/api/admin/branding", b)
+        return True, "已保存品牌外观"
+    if tool == "configure_ticket_integration":
+        t = pick(("sla", "auto", "inbound"))
+        if isinstance(a.get("outbound"), dict):
+            t["outbound"] = {k: v for k, v in a["outbound"].items() if k in ("url", "events", "verify", "enabled")}
+        sec = _sec(a, secrets, "outbound_secret")
+        if sec:
+            t.setdefault("outbound", {})["secret"] = sec
+        h.admin_post(u, "/api/admin/tickets/settings", t)
+        return True, "已保存工单设置"
+    if tool == "manage_group":
+        act, gid = a.get("action"), int(a.get("group_id") or 0)
+
+        def gpost(path, body):                                     # same demo-visitor rule as the web page (admin_post has it)
+            msg = demo.post_denied(u["username"], path, body)
+            if msg:
+                raise HttpError(403, msg)
+            h.groups_post(u, path, body)
+        if act == "create":
+            gpost("/api/admin/groups", pick(("name", "parent_id", "note")))
+            return True, "已新建分组「%s」（#%s）" % (a.get("name"), (h.result[1] or {}).get("id"))
+        if not gid:
+            return False, "缺少 group_id"
+        path = "/api/admin/groups/%d/%s" % (gid, {"update": "update", "delete": "delete", "member": "members", "add_objects": "assign"}.get(act, "x"))
+        body = data if act == "add_objects" else pick(("name", "parent_id", "note")) if act == "update" else \
+            pick(("username", "level", "remove")) if act == "member" else {}
+        gpost(path, body)
+        return True, {"update": "已修改分组", "delete": "已删除分组", "member": "已设置分组成员", "add_objects": "已把对象移入分组"}.get(act, "完成")
+    if tool == "manage_user":
+        act, who = a.get("action"), str(a.get("username") or "")
+        if act == "create":
+            body = pick(("username", "role", "note", "email", "auth_source", "all_groups"))
+            body["password"] = _sec(a, secrets, "user_password")
+            if body.get("auth_source", "local") == "local" and not body["password"]:
+                return False, "本地账号需要在确认对话框里填写初始密码"
+            h.admin_post(u, "/api/admin/users", body)
+            return True, "已创建账号 %s" % who
+        if act == "reset_password":
+            pw = _sec(a, secrets, "user_password")
+            if not pw:
+                return False, "请在确认对话框里填写新密码"
+            h.admin_post(u, "/api/admin/users/%s/reset-password" % who, {"password": pw})
+            return True, "已重置 %s 的密码" % who
+        route = {"update": "update", "reset_mfa": "reset-mfa", "revoke_sessions": "revoke-sessions", "delete": "delete"}.get(act)
+        if not route or not mdb.RE_USERNAME.match(who):
+            return False, "账号或操作无效"
+        h.admin_post(u, "/api/admin/users/%s/%s" % (who, route), pick(("role", "enabled", "note", "email", "all_groups")) if act == "update" else {})
+        return True, {"update": "已修改账号 %s", "reset_mfa": "已清除 %s 的二次验证", "revoke_sessions": "已结束 %s 的会话",
+                      "delete": "已删除账号 %s"}[act] % who
+    if tool == "manage_oncall":
+        act = a.get("action")
+        if act == "delete":
+            h.admin_post(u, "/api/admin/oncall/%d/delete" % int(a.get("shift_id") or 0), {})
+            return True, "已删除值班记录"
+        body = pick(("name", "role", "contact", "username", "note"))
+        body["start"], body["end"] = _ts(a.get("start"), "开始"), _ts(a.get("end"), "结束")
+        if act == "update":
+            h.admin_post(u, "/api/admin/oncall/%d/update" % int(a.get("shift_id") or 0), body)
+            return True, "已修改值班记录"
+        h.admin_post(u, "/api/admin/oncall", body)
+        return True, "已添加值班：%s" % body.get("name", "")
+    return None
+
+
+def settings_overview(section=""):
+    """1.6.3: get_settings for the AI steward (no secrets: only whether they are set)."""
+    conn = mdb.connect()
+    try:
+        out = {}
+        want = lambda k: not section or section == k            # noqa: E731
+        if want("notify"):
+            out["notify"] = alerts.public_notify(alerts.load_settings(conn)[1])
+        if want("report"):
+            out["report"] = reports.load_settings(conn)
+        if want("storage"):
+            out["storage"] = dict(storage.load_settings(conn), limits=storage.LIMITS, views=list(storage.VIEWS))
+        if want("tickets"):
+            t = tickets.public_settings(tickets.load_settings(conn))
+            t.pop("options", None)
+            out["tickets"] = t
+        if want("oncall"):
+            out["oncall"] = [{k: r.get(k) for k in ("id", "name", "role", "contact", "username", "note", "now")} for r in tickets.list_oncall(conn)]
+            for r, x in zip(out["oncall"], tickets.list_oncall(conn)):
+                r["start"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(x["start"])) if x["start"] else ""
+                r["end"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(x["end"])) if x["end"] else ""
+        if want("groups"):
+            gs = grp.list_groups(conn)
+            pth = grp.paths(gs)
+            mem = {}
+            for r in conn.execute("SELECT group_id, username, level FROM group_members"):
+                mem.setdefault(r[0], []).append({"username": r[1], "level": r[2]})
+            srv = {}
+            for s in mdb.list_servers(conn):
+                srv.setdefault(s.get("group_id"), []).append(s["id"])
+            out["groups"] = [{"id": g["id"], "name": g["name"], "path": pth.get(g["id"], g["name"]), "parent_id": g["parent_id"],
+                              "note": g.get("note", ""), "members": mem.get(g["id"], []), "servers": srv.get(g["id"], [])} for g in gs]
+        if want("users"):
+            out["users"] = [dict(r) for r in conn.execute(
+                "SELECT username, role, enabled, note, email, auth_source, all_groups, totp_enabled AS totp, last_login FROM users ORDER BY username")]
+        if want("branding"):
+            b = branding.load(conn)
+            b["logo_set"] = bool(b.pop("logo", ""))
+            out["branding"] = b
+        if want("security"):
+            out["security"] = mfa.load_policy(conn)
+        if want("terminal"):
+            out["terminal"] = terminal.load_settings(conn)
+        return out
+    finally:
+        conn.close()
+
+
+def device_settings(a, old, secrets):
+    """AI proposal arguments (+ dialog secrets) → device settings for clean_device; unspecified fields keep old ones."""
+    old = dict(old or {})
+    oh = old.get("http") or {}
+    v = {"snmp_on": a.get("snmp_on", old.get("snmp_on", False)), "community": secrets.get("community", ""),
+         "probe": a.get("probe", old.get("probe", "")), "template": a.get("template", old.get("template", "")),
+         "ping": a.get("ping", old.get("ping", False)), "tcp": a.get("tcp_ports", old.get("tcp", [])),
+         "http_base": a.get("http_base", old.get("http_base", "")), "dns": a.get("dns_name", old.get("dns", "")),
+         "ntp": a.get("ntp", old.get("ntp", False))}
+    url = a.get("http_url", oh.get("url", ""))
+    v["http"] = {"url": url, "status": a.get("http_status", oh.get("status", 0)), "keyword": a.get("http_keyword", oh.get("keyword", "")),
+                 "verify": a.get("http_verify", oh.get("verify", True))} if url else {}
+    om = old.get("modbus") or {}
+    if "modbus_port" in a or "modbus_unit" in a or om:
+        v["modbus"] = {"port": a.get("modbus_port", om.get("port", 502)), "unit": a.get("modbus_unit", om.get("unit", 1))}
+    oa = old.get("auth") or {}
+    user = a.get("auth_user", oa.get("user", ""))
+    v["auth"] = {"user": user, "password": secrets.get("password", "")} if user else {}
+    od = old.get("db") or {}
+    eng = a.get("db_engine") or od.get("engine")
+    if eng:                                                              # 1.6.7 database monitor
+        e = dbtemplates.engine(str(eng))
+        if not e:
+            raise mdb.ValidationError("未知的数据库类型：%s（可选：%s）" % (eng, ", ".join(x["id"] for x in dbtemplates.ENGINES)))
+        port = a.get("db_port", od.get("port") if od.get("engine") == eng else e.get("port") or 0)
+        v["db"] = {"engine": e["id"], "proto": e["proto"], "port": port,
+                   "user": a.get("db_user", od.get("user", "")), "password": secrets.get("db_password", ""),
+                   "database": a.get("db_database", od.get("database", "")), "tls": a.get("db_tls", od.get("tls", bool(e.get("tls")))),
+                   "scheme": e.get("scheme", "")}
+        if not a.get("template") and not old.get("template"):
+            v["template"] = dbtemplates.template_id(e["id"])
+        host = a.get("host") or old.get("_host") or ""
+        if e["proto"] == "http" and not v.get("http_base") and port and host:
+            sch = "https" if v["db"]["tls"] or int(port) == 443 else "http"
+            v["http_base"] = "%s://%s%s" % (sch, host, "" if int(port) in (80, 443) else ":%s" % port)
+        if e["proto"] in ("http", "command") and not v.get("tcp") and port:
+            v["tcp"] = [int(port)]
+    for k, src in (("items_on", "items_on"), ("thr", "thresholds")):     # 1.6.7 chosen metrics / per-object thresholds
+        if src in a:
+            v[k] = a[src]
+    return v
+
+
+def config_overview():
+    conn = mdb.connect()
+    try:
+        servers = [{k: v for k, v in mdb.public_server(s).items() if k in ("id", "name", "conn_type", "host", "port", "user",
+                    "jump", "enabled", "notify", "note", "snmp")} for s in mdb.list_servers(conn)]
+        for s in servers:
+            sn = s.get("snmp") or {}
+            s["snmp"] = {k: v for k, v in sn.items() if k in ("probe", "vendor", "snmp_on", "template", "ping", "tcp", "http",
+                                                            "http_base", "dns", "ntp", "modbus", "items_on", "thr")}
+            if (sn.get("db") or {}).get("engine"):
+                s["snmp"]["db"] = {k: v for k, v in sn["db"].items() if k in ("engine", "port", "user", "database", "tls")}
+            if (sn.get("auth") or {}).get("user"):
+                s["snmp"]["auth_user"] = sn["auth"]["user"]
+            s["watch"] = mdb.watch_of(mdb.get_server(conn, s["id"]))
+        cfg, _ = alerts.load_settings(conn)
+        sites_ = [dict(r) for r in conn.execute("SELECT id, name, url, keyword, cert_warn, cert_crit, enabled FROM sites")]
+        now = int(time.time())
+        maint = [dict(r) for r in conn.execute("SELECT id, target, start, end, reason, created_by FROM maintenance "
+                                               "WHERE end > ? ORDER BY start", (now,))]
+        used = {mdb.snmp_of(s).get("template") for s in mdb.list_servers(conn)}
+        tpls = [{k: t[k] for k in ("id", "name", "descr", "items", "builtin")} if not t["id"].startswith("db-") or t["id"] in used
+                else {"id": t["id"], "name": t["name"], "builtin": t["builtin"], "item_keys": [i["key"] for i in t["items"]]}
+                for t in mdb.list_templates(conn)]       # 1.6.7: unused database templates as a short list
+    finally:
+        conn.close()
+    return {"servers": servers, "sites": sites_, "thresholds": {"defaults": cfg["defaults"], "overrides": cfg.get("overrides") or {}},
+            "maintenance": maint, "templates": tpls}
+
+
+def ai_stepup_ok(u):
+    """1.6.8: whether the confirmation dialog can skip the code / passkey field (policy "none", or verified recently)."""
+    conn = mdb.connect()
+    try:
+        ap = ai.approval(ai.load_settings(conn))
+    finally:
+        conn.close()
+    if ap["verify"] == "none":
+        return True
+    return ap["verify"] == "session" and ai.stepup_valid(u["sid"])
+
+
+def ai_notify(subject, lines):
+    conn = mdb.connect()
+    try:
+        _, ncfg = alerts.load_settings(conn)
+    finally:
+        conn.close()
+    if ncfg and ncfg.get("enabled"):
+        alerts.send(ncfg, subject, lines, time.strftime("%d/%m/%Y %H:%M"))
+
+
+def ai_needs_fresh(action_id):
+    """1.6.2: stopping / rebooting a cloud server asks for the password / code again even inside the 10-minute window."""
+    conn = mdb.connect()
+    try:
+        r = conn.execute("SELECT command, args FROM ai_actions WHERE id=?", (action_id,)).fetchone()
+    finally:
+        conn.close()
+    if r and r["command"] != "cloud_action":                  # 1.6.3: accounts and two-factor policy
+        try:
+            return ai.needs_fresh(r["command"], json.loads(r["args"] or "{}"))
+        except ValueError:
+            return True
+    if not r:
+        return False
+    try:
+        return json.loads(r["args"] or "{}").get("action") in clouds.HIGH_RISK
+    except ValueError:
+        return True
+
+
+ai.register(notify=lambda subject, lines: threading.Thread(target=ai_notify, args=(subject, lines), daemon=True).start())
+ai.register(config=apply_config, get_config=config_overview, get_settings=settings_overview, get_auth_config=ai_auth_overview, test_auth=ai_auth_test)
+
+
+SKILL_DIR = os.path.join(mdb.BASE_DIR, "integrations", "opspulse-skill")
+
+
+def agent_skill_zip(host):
+    """The skill folder as a zip (SKILL.md inside one folder), with this console's address filled in."""
+    import io
+    import zipfile
+    if not os.path.isdir(SKILL_DIR):
+        raise HttpError(404, "安装目录中没有 integrations/opspulse-skill（请用新版安装脚本升级）")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, dirs, files in os.walk(SKILL_DIR):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for f in sorted(files):
+                full = os.path.join(root, f)
+                z.write(full, os.path.join("opspulse", os.path.relpath(full, SKILL_DIR)))
+        if re.match(r"^[A-Za-z0-9.:\[\]-]{1,200}$", host):
+            z.writestr("opspulse/config.example.env",
+                       "# 复制为 config.env（或设为环境变量）。令牌在控制台“AI 接入”新建，不要提交到代码仓库。\n"
+                       "MONITOR_URL=https://%s\nMONITOR_TOKEN=opk_xxxxxxxxxxxx_xxxxxxxx\n" % host)
+    return buf.getvalue()
+
+
+def start_scan_job(kind, server, aid):
+    """Start a security scan in the background. Returns (True, job) or (False, reason)."""
+    job = kind if kind in ("exposure", "kev", "db", "node") else "%s:%s" % (kind, aid)
+    with SEC_LOCK:
+        if job in SEC_JOBS:
+            return False, "这项扫描正在进行"
+        if len(SEC_JOBS) >= 4:
+            return False, "同时进行的扫描较多，请稍后"
+        SEC_JOBS.add(job)
+
+    def work():
+        try:
+            if kind == "kev":
+                secscan.refresh_kev(force=True)
+            elif kind == "db":
+                secscan.update_db()
+            elif kind == "node":
+                secscan.node_status(refresh=True)
+            else:
+                secscan.scan(server, kind)
+        except Exception as e:
+            print("security scan error:", e, flush=True)
+        finally:
+            with SEC_LOCK:
+                SEC_JOBS.discard(job)
+    threading.Thread(target=work, daemon=True).start()
+    return True, job
+
+
+def agent_scan(kind, server, aid):
+    if server is not None and (not server["enabled"] or (kind in ("lynis", "vuln") and server["conn_type"] not in ("ssh", "local"))):
+        return False, "深度审计和漏洞扫描仅支持已启用的 Linux 服务器"
+    return start_scan_job(kind, server, aid)
+
+
+agentapi.register(config=apply_config, scan=agent_scan)
+
+
+def watchdog():
+    """Every minute: notify if the collector has stopped producing data (it cannot report itself)."""
+    n = 0
+    while True:
+        time.sleep(60)
+        n += 1
+        if n % 60 == 1:
+            terminal.cleanup_logs()
+            try:
+                uploads.cleanup()
+            except Exception as e:
+                print("upload cleanup error:", e, flush=True)
+        try:
+            alerts.watchdog_check()
+        except Exception as e:
+            print("watchdog error:", e, flush=True)
+
+
+def main():
+    global SECRET
+    mdb.init_db()
+    bootstrap_admin()
+    conn = mdb.connect()
+    try:
+        ai.reset_stale(conn)
+        uploads.reset_stale(conn)
+        agentapi.reset_stale(conn)
+    finally:
+        conn.close()
+    SECRET = load_secret()
+    t = threading.Thread(target=watchdog, daemon=True)
+    t.start()
+    host = os.environ.get("MONITOR_BIND", "127.0.0.1")
+    server = ThreadedHTTPServer((host, PORT), Handler)
+    print("webapp listening on %s:%d" % (host, PORT), flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

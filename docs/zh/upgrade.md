@@ -1,0 +1,100 @@
+# OpsPulse 升级、备份与恢复
+
+适用于标准版 1.6、千台版 1.7、五千台版 2.0。升级保留数据库、账号、设置、密钥和许可证；数据库在新版本首次启动时自动扩展，不需要手动改库。
+
+## 1. 升级路径
+
+| 从 | 到 | 方式 |
+|---|---|---|
+| 1.x（1.5 及更早） | 标准版 1.6 | 原地升级 |
+| 标准版 1.6 | 千台版 1.7 | 原地升级（加 `--line 1000`） |
+| 千台版 1.7 | 五千台版 2.0 | 原地升级（加 `--line 5000`），之后按需部署采集节点（[安装部署](installation.md) 第 6 节） |
+
+同一产品线内的小版本（如 1.6.7 → 1.6.8）直接升级。
+
+## 2. 升级前
+
+1. 备份数据库和主密钥（在线、一致；路径按你的安装目录修改）：
+
+   ```bash
+   python3 - <<'PY'
+   import sqlite3
+   src = sqlite3.connect("/opt/opspulse/monitor.db")
+   dst = sqlite3.connect("/root/opspulse-before-upgrade.db")
+   src.backup(dst); dst.close(); src.close(); print("ok")
+   PY
+   cp -p /opt/opspulse/vault.key /root/opspulse-before-upgrade.vault.key
+   chmod 600 /root/opspulse-before-upgrade.*
+   ```
+
+2. 确认没有正在进行的安全扫描：`ps -eo pid,etimes,args | grep -E "trivy|lynis|oscap" | grep -v grep` 没有输出。
+
+## 3. 一键升级
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --upgrade                 # 同一产品线升级到最新版本
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --upgrade --line 1000     # 升级到千台版
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --upgrade --dry-run       # 只预览
+```
+
+- 自动找到安装目录；第二套平台加 `--instance <名称>`；指定版本加 `--ref <标签或提交>`。
+- 当前代码备份到 `<安装目录>/backups/code-<时间>.tar.gz`（保留最近 5 份），复制新代码，只重启本实例的服务，然后检查 `/api/version`。
+- 结束时打印一行回退命令，请原样记下。
+- 同时按新模板重写 Nginx 站点（原文件自动备份）：加 `--reconfigure-web --domain <域名>`。
+
+升级后检查：
+
+```bash
+systemctl is-active opspulse-webapp opspulse-collector
+curl -s https://<域名>/api/version
+journalctl -u opspulse-webapp -u opspulse-collector --since "-10 min" --no-pager | grep -ci traceback
+```
+
+## 4. 用离线发布包升级
+
+服务器不能访问 GitHub 时，把发布包、`.sha256` 和 `get.sh` 传到服务器同一目录（取得方式见 [安装部署](installation.md) 2.3 节）：
+
+```bash
+sudo bash get.sh --package opspulse-standard-<版本>.tar.gz --upgrade --dry-run    # 只应有“备份 / 复制代码 / 重启服务”
+sudo bash get.sh --package opspulse-standard-<版本>.tar.gz --upgrade
+```
+
+## 5. 回退
+
+```bash
+tar -xzf <安装目录>/backups/code-<时间>.tar.gz -C <安装目录>
+systemctl restart opspulse-webapp opspulse-collector
+```
+
+- 新版本增加的表和字段旧版本会忽略，一般只回退代码即可，数据保留。
+- 需要回到升级前的数据状态时，停止两个服务，用第 2 步的备份覆盖 `monitor.db`（`vault.key` 保持不变），再启动。
+- 从 1.6.3（1.7.3 / 2.0.2）及以后回退到更早的版本，必须同时恢复升级前的数据库：这些版本首次启动时会用 `vault.key` 加密库中的密钥，更早的版本读不出来。
+
+## 6. 备份与迁移
+
+- 需要备份：安装目录下的 `monitor.db`（数据库）、`vault.key`（1.6.3 起，数据库中已加密密钥的主密钥，必须与数据库一起备份；丢失后云密钥等需重新填写）、`secret.key`（会话签名密钥；丢失只会让所有人重新登录）和 `/etc/opspulse/`（含 SSH 监控密钥路径配置、证书）。监控密钥在 `/root/.ssh/opspulse_ed25519*`。
+- 迁移到新服务器：在新服务器上用同一域名执行安装，停止两个服务，把上述文件复制过去覆盖，再启动服务。许可证保存在数据库中，随数据库迁移；许可证绑定安装，换到新服务器前请先在旧服务器“系统设置 → 许可证”点“释放”，把释放码和新服务器的激活请求码一起发给供应商换发（见 [许可证](licensing.md)）。
+- 数据库为 SQLite（WAL 模式），在线备份用 `sqlite3 monitor.db ".backup /root/monitor-$(date +%Y%m%d).db"`。
+
+
+## 7. 忘记密码 / 二次验证
+
+在服务器上进入安装目录，加载环境变量后执行（第二套把 `/etc/opspulse` 换成 `/etc/opspulse-<名称>`）：
+
+```bash
+cd <安装目录> && set -a && . /etc/opspulse/monitor.env && set +a
+python3 tools/mfa_reset.py --status                 # 所有账号的角色和二次验证状态（只读）
+python3 tools/password_reset.py <账号>              # 交互输入新密码（不显示、不留在命令历史）
+python3 tools/password_reset.py <账号> --temp       # 生成随机临时密码并只显示一次；登录后立即在“个人设置”中修改
+python3 tools/mfa_reset.py <账号>                    # 手机和恢复码都丢失时，清除该账号的二次验证
+```
+
+还有其他管理员时，优先在控制台“账号管理”里重置。重设密码会让该账号的其他会话下线；两个工具的操作都写入操作日志。
+
+## 8. 证书续期
+
+证书由 acme.sh 每天检查并自动续期。需要手动重签时：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --renew-cert --domain <域名>
+```

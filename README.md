@@ -1,0 +1,54 @@
+# OpsPulse
+
+**Self-hosted operations monitoring: servers, network and facility devices, databases, cloud resources and websites, with security checks, an AI assistant, big screens and a digital twin.**
+
+Developer: [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md)
+
+- No agent on monitored systems: collection over SSH, SNMP, Redfish, Modbus, HTTP and more;
+- Python 3.6+ standard library only on the server; one command to install;
+- Three product lines — Standard (about 200 objects), Scale 1000 and Scale 5000 (several sites, warm standby) — with one licence and in-place upgrades.
+
+## One-command installation
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash
+```
+
+Answer the questions for the domain and e-mail, or give them directly:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- \
+     --domain monitor.example.com --email admin@example.com [--line standard|1000|5000]
+```
+
+Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; without access to GitHub use a release package (`--package`). Then open `https://<domain>`, sign in with the initial password from `/etc/opspulse/initial-admin.txt` and enrol MFA.
+
+## Product lines
+
+| Branch | Line | Monitored objects |
+|---|---|---|
+| `main` / `release/1.6` | Standard 1.6 | up to about 200 |
+| `scale-1000` | Scale 1000 · 1.7 | up to 1,000 |
+| `scale-5000` | Scale 5000 · 2.0 | 1,000–5,000, collector nodes per site, warm standby |
+
+## Documents
+
+| Document | English | 中文 |
+|---|---|---|
+| Overview (features, editions, lines, sizing) | [overview](docs/en/overview.md) | [overview](docs/zh/overview.md) |
+| Installation | [installation](docs/en/installation.md) | [installation](docs/zh/installation.md) |
+| Upgrade, backup and recovery | [upgrade](docs/en/upgrade.md) | [upgrade](docs/zh/upgrade.md) |
+| User guide | [user-guide](docs/en/user-guide.md) | [user-guide](docs/zh/user-guide.md) |
+| AI integration | [ai-integration](docs/en/ai-integration.md) | [ai-integration](docs/zh/ai-integration.md) |
+| Licensing | [licensing](docs/en/licensing.md) | [licensing](docs/zh/licensing.md) |
+| Security and privacy | [security-privacy](docs/en/security-privacy.md) | [security-privacy](docs/zh/security-privacy.md) |
+| Support | [support](docs/en/support.md) | [support](docs/zh/support.md) |
+| Architecture | [architecture](docs/en/architecture.md) | [architecture](docs/zh/architecture.md) |
+| Release notes | [CHANGELOG.md](CHANGELOG.md) | |
+| Reporting vulnerabilities | [SECURITY.md](SECURITY.md) | |
+
+## Licence
+
+OpsPulse is commercial software with source available for review. The Free edition monitors up to 5 objects per installation with every feature; more objects need a Professional or Enterprise licence. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+© 2026 Kai Fu (Lyibai.com). OpsPulse is developed by Lyibai.com.

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>OpsPulse · 数字孪生</title>
+<link rel="stylesheet" href="/static/twinx/fonts.css" />
+<link rel="stylesheet" href="/static/twinx/branch_room.css" />
+<link rel="stylesheet" href="/static/twinx/theme.css" />
+<script src="/static/twinx/boot.js"></script>
+</head>
+<body class="font-body text-txt">
+<div class="relative h-screen w-screen overflow-hidden flex flex-col">
+
+  <!-- ============ 顶栏 ============ -->
+  <header class="relative z-30 h-[54px] shrink-0 flex items-center gap-4 px-4 border-b border-line bg-ink2/90">
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="relative h-8 w-8 grid place-items-center shrink-0">
+        <div class="absolute inset-0 rounded-[3px] border border-cy/60 rotate-45"></div>
+        <div class="absolute inset-[7px] rounded-[1px] bg-cy/80"></div>
+      </div>
+      <div class="min-w-0">
+        <h1 class="text-[15px] font-medium tracking-[.06em] leading-tight truncate"><span id="hdrName" data-i18n-skip></span> <span class="text-mut font-light">/</span> 机房数字孪生 <span class="text-mut font-light">·</span> <span id="hdrSub" data-i18n-skip></span></h1>
+        <p class="text-[10px] tracking-[.3em] text-mut/80 leading-tight">BRANCH ROOM DIGITAL TWIN · SMALL FACILITY 3D</p>
+      </div>
+    </div>
+
+    <div class="hidden md:flex items-center gap-1.5 ml-3 text-[11px] shrink-0">
+      <span class="h-1.5 w-1.5 rounded-full bg-ok pulse"></span>
+      <span class="text-ok/90 tracking-wider">机房运行中</span>
+      <span class="mx-1 h-3 w-px bg-line"></span>
+      <span class="text-mut">采集</span><span class="num text-cy">3s</span>
+      <span class="mx-1 h-3 w-px bg-line"></span>
+      <span class="text-mut">设备</span><span class="num text-cy" id="hdrDevN">10</span>
+    </div>
+
+    <div class="ml-auto flex items-center gap-4 shrink-0">
+      <div class="hidden xl:flex items-center gap-3 text-[11px] text-mut">
+        <span>室内 <span class="num text-txt" id="hdrTemp">24.6℃</span></span>
+        <span>上联 <span class="num text-ok" id="hdrWan">正常</span></span>
+        <span>UPS <span class="num text-txt" id="hdrUps">42%</span></span>
+      </div>
+      <div class="h-6 w-px bg-line hidden xl:block"></div>
+      <button id="langBtn" class="rounded-[2px] border border-line2 px-2 py-[5px] text-[10px] tracking-widest text-mut transition-colors hover:text-cy hover:border-cy" title="Switch language / 切换语言">EN</button>
+      <div class="flex items-center gap-1.5 rounded-[2px] border border-ok/40 bg-ok/10 px-2 py-[3px]">
+        <span class="h-1.5 w-1.5 rounded-full bg-ok pulse"></span>
+        <span class="text-[10.5px] tracking-wider text-ok">整体运行正常</span>
+      </div>
+      <div class="text-right leading-none">
+        <div id="clock" class="num text-[17px] text-cy2 tracking-wider">00:00:00</div>
+        <div id="dateline" class="text-[10px] text-mut tracking-widest mt-0.5">2026-12-10 星期四</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============ 主体 ============ -->
+  <main class="relative flex-1 min-h-0 flex">
+
+    <!-- 左侧面板 -->
+    <aside class="hidden md:flex w-[238px] xl:w-[258px] shrink-0 flex-col gap-2 p-2.5 overflow-hidden">
+      <section class="panel corner relative rounded-[3px] p-3 flex-1 min-h-0 flex flex-col">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">资源导航</h2>
+          <span class="num text-[10px] text-mut/70" id="navCount">10 DEVICES</span>
+        </div>
+        <div class="mt-1.5 flex-1 min-h-0 overflow-y-auto scroll-none flex flex-col" id="navList"></div>
+        <div class="mt-2 pt-2 border-t border-line/60 grid grid-cols-3 gap-1 text-center">
+          <div><div class="num text-[13px] text-cy" id="navRack">12/42</div><div class="text-[9px] text-mut">U 占用</div></div>
+          <div><div class="num text-[13px] text-ok" id="navSrv">4/4</div><div class="text-[9px] text-mut">服务器</div></div>
+          <div><div class="num text-[13px] text-txt" id="navTerm">6</div><div class="text-[9px] text-mut">无线终端</div></div>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">空间参数</h2>
+          <span class="num text-[10px] text-mut/70">ROOM</span>
+        </div>
+        <div class="mt-2 grid grid-cols-3 gap-2 text-center">
+          <div><div class="num text-[14px] text-txt" id="dimW">4.5</div><div class="text-[9px] text-mut">长 m</div></div>
+          <div><div class="num text-[14px] text-txt" id="dimD">3.6</div><div class="text-[9px] text-mut">宽 m</div></div>
+          <div><div class="num text-[14px] text-txt" id="dimH">2.8</div><div class="text-[9px] text-mut">层高 m</div></div>
+        </div>
+        <div class="mt-2.5 pt-2 border-t border-line/60 flex flex-col gap-[5px] text-[10px] text-mut">
+          <div class="flex justify-between"><span>机柜</span><span class="num text-txt" id="roomRacks">1 台 · 42U</span></div>
+          <div class="flex justify-between"><span>上联专线</span><span class="num text-txt" id="roomBw">100 Mbps</span></div>
+          <div class="flex justify-between"><span>到集团时延</span><span class="num text-ok" id="navLat">186 ms</span></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 3D 舞台 -->
+    <section class="relative flex-1 min-w-0">
+      <div id="stage" class="absolute inset-0"></div>
+      <div id="labels" class="absolute inset-0 overflow-hidden pointer-events-none"></div>
+      <div class="absolute inset-0 pointer-events-none" style="background:radial-gradient(ellipse at 50% 44%, transparent 44%, rgba(3,7,12,.78) 100%)"></div>
+      <div class="absolute inset-x-0 top-0 h-16 pointer-events-none" style="background:linear-gradient(180deg, rgba(5,10,17,.85), transparent)"></div>
+      <div class="absolute inset-x-0 bottom-0 h-16 pointer-events-none" style="background:linear-gradient(0deg, rgba(5,10,17,.85), transparent)"></div>
+
+      <!-- 视角切换 -->
+      <div class="absolute left-3 top-3 z-20 flex flex-col gap-1.5">
+        <div class="panel rounded-[3px] p-1 flex items-center gap-1 flex-wrap max-w-[460px]">
+          <button class="btn-view on rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest" data-view="overview">机房全景</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="rack">机柜特写</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="wan">上联链路</button>
+          <button class="btn-view rounded-[2px] border border-line2 px-2.5 py-[5px] text-[11px] tracking-widest text-mut" data-view="env">环境视图</button>
+        </div>
+        <div class="panel rounded-[3px] px-2 py-[5px] text-[10px] text-mut flex items-center gap-2 max-w-[460px]">
+          <span class="num text-cy2 truncate" id="hint">拖拽旋转 · 滚轮缩放 · 点击设备查看详情</span>
+        </div>
+      </div>
+
+      <!-- 图例 -->
+      <div class="absolute left-3 bottom-3 z-20 panel rounded-[3px] px-2.5 py-2 flex items-center gap-3 text-[10px] text-mut">
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-ok inline-block"></i>正常</span>
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-warn inline-block"></i>注意</span>
+        <span class="flex items-center gap-1"><i class="h-1.5 w-1.5 rounded-full bg-err inline-block"></i>异常</span>
+        <span class="w-px h-3 bg-line"></span>
+        <span class="num" id="camInfo">CAM · ROOM OVERVIEW</span>
+      </div>
+
+      <!-- 信息卡 -->
+      <div id="infoCard" class="absolute z-30 w-[252px] rounded-[3px] panel corner p-0 opacity-0 pointer-events-none" style="transform:translateY(6px)">
+        <div class="flex items-center justify-between px-2.5 py-1.5 border-b border-line/70">
+          <div class="flex items-baseline gap-1.5 min-w-0">
+            <span class="num text-[14px] font-bold text-cy truncate" id="icTitle">—</span>
+            <span class="text-[10px] text-mut truncate" id="icSub">—</span>
+          </div>
+          <span class="text-[10px] px-1.5 py-[1px] rounded-[2px] shrink-0 ml-1" id="icStatus">正常</span>
+        </div>
+        <div class="px-2.5 pt-1.5 pb-1 text-[10.5px] text-txt/90 truncate" id="icName">—</div>
+        <div class="px-2.5 pb-1.5 grid grid-cols-3 gap-x-2 gap-y-1.5 text-[10.5px]" id="icGrid"></div>
+        <div class="px-2.5 pb-2">
+          <div class="bar"><i id="icBar" class="bg-cy" style="width:0%"></i></div>
+          <div class="mt-1 flex justify-between text-[9.5px] text-mut"><span id="icNote">运行正常</span><span class="num" id="icUpd">—</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧面板 -->
+    <aside class="hidden lg:flex w-[286px] xl:w-[318px] shrink-0 flex-col gap-2 p-2.5 overflow-hidden">
+      <section class="panel corner relative rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">机房总览</h2>
+          <span class="num text-[10px] text-mut/70">OVERVIEW</span>
+        </div>
+        <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+          <div>
+            <div class="text-[10px] text-mut">机柜 U 位占用</div>
+            <div class="num text-[16px] text-cy leading-tight"><span id="kU">12</span><span class="text-[9px] text-mut ml-0.5" id="kUTot">/ 42 U</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">服务器在线</div>
+            <div class="num text-[16px] text-ok leading-tight"><span id="kSrv">4</span><span class="text-[9px] text-mut ml-0.5" id="kSrvTot">/ 4 台</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">交换机端口利用率</div>
+            <div class="num text-[16px] text-txt leading-tight"><span id="kPort">18</span><span class="text-[9px] text-mut ml-0.5">%</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">AP 在线终端</div>
+            <div class="num text-[16px] text-txt leading-tight"><span id="kTerm">6</span><span class="text-[9px] text-mut ml-0.5">台</span></div>
+          </div>
+        </div>
+        <div class="mt-2">
+          <div class="bar"><i id="bU" class="bg-cy" style="width:28.6%"></i></div>
+          <div class="flex justify-between text-[9px] text-mut mt-1">
+            <span id="rackSumL">R01 · 42U 标准机柜</span><span class="num" id="rackSumR">4 服务器 / 2 交换机 / 1 配线架</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">上联链路</h2>
+          <span class="num text-[10px] text-ok" id="wanState">专线正常</span>
+        </div>
+        <div class="mt-2 flex flex-col gap-[6px]">
+          <div>
+            <div class="flex justify-between text-[10px] text-mut"><span>上行 分公司 → 集团</span><span class="num text-cy" id="wanUp">12.4 Mbps</span></div>
+            <div class="bar mt-[3px]"><i id="bUp" class="bg-cy" style="width:12%"></i></div>
+          </div>
+          <div>
+            <div class="flex justify-between text-[10px] text-mut"><span>下行 集团 → 分公司</span><span class="num text-cy2" id="wanDown">38.6 Mbps</span></div>
+            <div class="bar mt-[3px]"><i id="bDown" class="bg-cy2" style="width:38%"></i></div>
+          </div>
+        </div>
+        <div class="mt-2 pt-2 border-t border-line/60 grid grid-cols-3 gap-1 text-center">
+          <div><div class="num text-[12.5px] text-txt"><span id="wanLat">186</span><span class="text-[9px] text-mut ml-0.5">ms</span></div><div class="text-[9px] text-mut">到集团时延</div></div>
+          <div><div class="num text-[12.5px] text-ok"><span id="wanLoss">0.0</span><span class="text-[9px] text-mut ml-0.5">%</span></div><div class="text-[9px] text-mut">丢包率</div></div>
+          <div><div class="num text-[12.5px] text-txt" id="wanSla">99.96<span class="text-[9px] text-mut ml-0.5">%</span></div><div class="text-[9px] text-mut">本月可用</div></div>
+        </div>
+        <div class="mt-2 pt-2 border-t border-line/60">
+          <div class="flex items-baseline justify-between">
+            <span class="text-[10px] text-mut">上联流量 · 近 2 分钟</span>
+            <span class="num text-[10px] text-cy" id="sparkNow">38.6 Mbps</span>
+          </div>
+          <svg viewBox="0 0 260 34" preserveAspectRatio="none" class="w-full h-[34px] mt-1">
+            <defs>
+              <linearGradient id="gspark" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#22d3ee" stop-opacity=".32"/>
+                <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <polygon id="sparkFill" fill="url(#gspark)" points=""/>
+            <polyline id="sparkLine" fill="none" stroke="#22d3ee" stroke-width="1.4" points=""/>
+          </svg>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">环境与供电</h2>
+          <span class="num text-[10px] text-mut/70">ENV · POWER</span>
+        </div>
+        <div class="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">
+          <div>
+            <div class="text-[10px] text-mut">机房温度</div>
+            <div class="num text-[15px] text-txt leading-tight"><span id="envTemp">24.6</span><span class="text-[9px] text-mut ml-0.5">℃</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">相对湿度</div>
+            <div class="num text-[15px] text-txt leading-tight"><span id="envHum">48</span><span class="text-[9px] text-mut ml-0.5">%</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">UPS 负载</div>
+            <div class="num text-[15px] text-warn leading-tight"><span id="upsLoad">42</span><span class="text-[9px] text-mut ml-0.5">%</span></div>
+          </div>
+          <div>
+            <div class="text-[10px] text-mut">剩余续航</div>
+            <div class="num text-[15px] text-txt leading-tight"><span id="upsRun">26</span><span class="text-[9px] text-mut ml-0.5">min</span></div>
+          </div>
+        </div>
+        <div class="mt-2 flex flex-col gap-[5px]">
+          <div class="bar"><i id="bTemp" class="bg-cy" style="width:62%"></i></div>
+          <div class="bar"><i id="bUps" class="bg-warn" style="width:42%"></i></div>
+        </div>
+      </section>
+
+      <section class="panel rounded-[3px] p-3 flex-1 min-h-0 flex flex-col">
+        <div class="flex items-baseline justify-between">
+          <h2 class="panel-title">实时告警</h2>
+          <span class="num text-[10px] text-warn/90" id="alarmCount">6 条</span>
+        </div>
+        <div class="mt-1.5 flex-1 min-h-0 overflow-y-auto scroll-none flex flex-col divide-y divide-line/40" id="alarmList"></div>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<script src="/static/three-bundle.js"></script>
+<script type="module" src="/static/twinx/branch_room.js"></script>
+</body>
+</html>

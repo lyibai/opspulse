@@ -1,0 +1,461 @@
+{
+ "id": "shenzhen-ops",
+ "sort": 4,
+ "layout": "branch_room",
+ "name_zh": "深圳运营中心",
+ "name_en": "Shenzhen Operations Center",
+ "subtitle_zh": "8F · 网络间",
+ "subtitle_en": "8F · Network Room",
+ "location": {
+  "city_zh": "深圳",
+  "city_en": "Shenzhen",
+  "country": "China",
+  "tz": "Asia/Shanghai",
+  "floor": "8F",
+  "area_m2": 22.0
+ },
+ "dims": {
+  "w": 5.0,
+  "d": 4.0,
+  "h": 2.8,
+  "racks": 1,
+  "u_total": 42
+ },
+ "kpi": [
+  {
+   "key": "u",
+   "label_zh": "U 位占用",
+   "label_en": "U Usage",
+   "value": 14,
+   "unit": "/42",
+   "tone": "cy"
+  },
+  {
+   "key": "srv",
+   "label_zh": "服务器在线",
+   "label_en": "Servers Online",
+   "value": 4,
+   "unit": "/4",
+   "tone": "ok"
+  },
+  {
+   "key": "lat",
+   "label_zh": "到集团时延",
+   "label_en": "HQ Latency",
+   "value": 6,
+   "unit": "ms",
+   "tone": "ok"
+  },
+  {
+   "key": "term",
+   "label_zh": "AP 在线终端",
+   "label_en": "AP Clients",
+   "value": 12,
+   "unit": "",
+   "tone": "cy"
+  }
+ ],
+ "nav": [
+  {
+   "group_zh": "概览",
+   "group_en": "OVERVIEW",
+   "view": "overview",
+   "items": [
+    {
+     "key": "overview",
+     "label_zh": "机房全景",
+     "label_en": "Room Overview",
+     "sub": "ROOM · 5×4×2.8",
+     "view": "overview"
+    }
+   ]
+  },
+  {
+   "group_zh": "机柜设备",
+   "group_en": "RACK R01",
+   "view": "rack",
+   "items": [
+    {
+     "key": "rack",
+     "label_zh": "R01 · 42U 机柜",
+     "label_en": "R01 · 42U Rack",
+     "sub": "14U / 42U"
+    },
+    {
+     "key": "srv1",
+     "label_zh": "SZ-SRV-01",
+     "label_en": "SZ-SRV-01",
+     "sub_zh": "呼叫平台",
+     "sub_en": "Contact Center"
+    },
+    {
+     "key": "srv2",
+     "label_zh": "SZ-SRV-02",
+     "label_en": "SZ-SRV-02",
+     "sub_zh": "文件服务",
+     "sub_en": "File Service"
+    },
+    {
+     "key": "srv3",
+     "label_zh": "SZ-SRV-03",
+     "label_en": "SZ-SRV-03",
+     "sub_zh": "备份归档",
+     "sub_en": "Backup Archive"
+    },
+    {
+     "key": "srv4",
+     "label_zh": "SZ-SRV-04",
+     "label_en": "SZ-SRV-04",
+     "sub_zh": "监控 NVR",
+     "sub_en": "NVR Monitoring"
+    },
+    {
+     "key": "sw2",
+     "label_zh": "CORE-SW-02",
+     "label_en": "CORE-SW-02",
+     "sub_zh": "堆叠备 · 上联集团",
+     "sub_en": "Stack Backup · Uplink HQ"
+    },
+    {
+     "key": "sw1",
+     "label_zh": "CORE-SW-01",
+     "label_en": "CORE-SW-01",
+     "sub_zh": "堆叠主 · 上联",
+     "sub_en": "Stack Master · Uplink"
+    }
+   ]
+  },
+  {
+   "group_zh": "网络与上联",
+   "group_en": "NETWORK",
+   "view": "wan",
+   "items": [
+    {
+     "key": "odf",
+     "label_zh": "ODF-01",
+     "label_en": "ODF-01",
+     "sub_zh": "光端盒",
+     "sub_en": "ODF"
+    },
+    {
+     "key": "wan",
+     "label_zh": "上联集团专线",
+     "label_en": "Uplink to HQ",
+     "sub_zh": "MPLS VPN · 500 Mbps",
+     "sub_en": "MPLS VPN · 500 Mbps"
+    }
+   ]
+  },
+  {
+   "group_zh": "环境设施",
+   "group_en": "FACILITY",
+   "view": "env",
+   "items": [
+    {
+     "key": "ups",
+     "label_zh": "UPS-01",
+     "label_en": "UPS-01",
+     "sub_zh": "塔式 UPS",
+     "sub_en": "Tower UPS"
+    },
+    {
+     "key": "ac",
+     "label_zh": "AC-01",
+     "label_en": "AC-01",
+     "sub_zh": "壁挂空调",
+     "sub_en": "Wall AC"
+    },
+    {
+     "key": "ap",
+     "label_zh": "AP-01",
+     "label_en": "AP-01",
+     "sub_zh": "无线接入点",
+     "sub_en": "Wireless AP"
+    }
+   ]
+  }
+ ],
+ "devices": [
+  {
+   "key": "rack",
+   "kind": "rack",
+   "id": "R01",
+   "role_zh": "42U 标准机柜",
+   "role_en": "42U Standard Rack",
+   "model": "600×900×2000 · 42U",
+   "status": "ok",
+   "u_total": 42,
+   "metrics": {
+    "u_used": 14,
+    "power_kw": 1.8,
+    "temp": 23.9
+   }
+  },
+  {
+   "key": "srv1",
+   "kind": "server",
+   "id": "SZ-SRV-01",
+   "role_zh": "呼叫平台",
+   "role_en": "Contact Center",
+   "model": "R450 · 12C/32G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 11,
+   "h": 2,
+   "metrics": {
+    "cpu": 46,
+    "mem": 58,
+    "up": "76 天 03 时",
+    "ip": "10.36.2.11"
+   }
+  },
+  {
+   "key": "srv2",
+   "kind": "server",
+   "id": "SZ-SRV-02",
+   "role_zh": "文件服务",
+   "role_en": "File Service",
+   "model": "R350 · 8C/16G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 13,
+   "h": 2,
+   "metrics": {
+    "cpu": 29,
+    "mem": 47,
+    "up": "164 天 09 时",
+    "ip": "10.36.2.12"
+   }
+  },
+  {
+   "key": "srv3",
+   "kind": "server",
+   "id": "SZ-SRV-03",
+   "role_zh": "备份归档",
+   "role_en": "Backup Archive",
+   "model": "R450 · 8C/32G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 15,
+   "h": 2,
+   "metrics": {
+    "cpu": 54,
+    "mem": 61,
+    "up": "251 天 01 时",
+    "ip": "10.36.2.13"
+   }
+  },
+  {
+   "key": "srv4",
+   "kind": "server",
+   "id": "SZ-SRV-04",
+   "role_zh": "监控 NVR",
+   "role_en": "NVR Monitoring",
+   "model": "R350 · 4C/16G",
+   "status": "ok",
+   "rack": "rack",
+   "u": 17,
+   "h": 2,
+   "metrics": {
+    "cpu": 40,
+    "mem": 60,
+    "up": "164 天 07 时",
+    "ip": "10.36.2.14"
+   }
+  },
+  {
+   "key": "sw1",
+   "kind": "switch",
+   "id": "CORE-SW-01",
+   "role_zh": "堆叠主 · 上联",
+   "role_en": "Stack Master · Uplink",
+   "model": "S5735 · 24GE",
+   "status": "ok",
+   "rack": "rack",
+   "u": 31,
+   "h": 1,
+   "metrics": {
+    "util": 24,
+    "ports": "8 / 24"
+   }
+  },
+  {
+   "key": "sw2",
+   "kind": "switch",
+   "id": "CORE-SW-02",
+   "role_zh": "堆叠备 · 上联集团",
+   "role_en": "Stack Backup · Uplink HQ",
+   "model": "S5735 · 24GE + 4SFP",
+   "status": "ok",
+   "rack": "rack",
+   "u": 30,
+   "h": 1,
+   "metrics": {
+    "util": 15,
+    "ports": "12 / 24"
+   }
+  },
+  {
+   "key": "odf",
+   "kind": "odf",
+   "id": "ODF-01",
+   "role_zh": "光端盒",
+   "role_en": "ODF",
+   "model": "12 芯单模",
+   "status": "ok",
+   "metrics": {
+    "rx": "-9.2 dBm",
+    "tx": "-2.4 dBm"
+   }
+  },
+  {
+   "key": "ups",
+   "kind": "ups",
+   "id": "UPS-01",
+   "role_zh": "塔式 UPS",
+   "role_en": "Tower UPS",
+   "model": "3kVA · 在线式",
+   "status": "ok",
+   "metrics": {
+    "load": 36,
+    "run": 28,
+    "vin": 220
+   }
+  },
+  {
+   "key": "ac",
+   "kind": "ac",
+   "id": "AC-01",
+   "role_zh": "壁挂空调",
+   "role_en": "Wall AC",
+   "model": "2.5kW · 单冷",
+   "status": "ok",
+   "metrics": {
+    "set_t": 23,
+    "ret_t": 23.9,
+    "load": 48
+   }
+  },
+  {
+   "key": "ap",
+   "kind": "ap",
+   "id": "AP-01",
+   "role_zh": "无线接入点",
+   "role_en": "Wireless AP",
+   "model": "Wi-Fi 6 · 吸顶",
+   "status": "ok",
+   "metrics": {
+    "clients": 12,
+    "ch": "5G · CH 44",
+    "rssi": -56
+   }
+  },
+  {
+   "key": "wan",
+   "kind": "wan",
+   "id": "WAN-HQ",
+   "role_zh": "集团总部 · WAN",
+   "role_en": "Group HQ · WAN",
+   "model": "MPLS VPN · 500 Mbps",
+   "status": "ok",
+   "metrics": {
+    "up": 12.4,
+    "down": 32.6,
+    "lat": 6,
+    "loss": 0.0
+   },
+   "bw": "500 Mbps"
+  }
+ ],
+ "alarms": [
+  {
+   "level": "info",
+   "src": "SZ-SRV-01",
+   "zone_zh": "呼叫平台",
+   "zone_en": "Contact Center",
+   "msg_zh": "会话并发 128，CPU 46%，运行平稳",
+   "msg_en": "128 concurrent sessions — CPU 46%, steady",
+   "ago_s": 96
+  },
+  {
+   "level": "info",
+   "src": "ODF-01",
+   "zone_zh": "上联专线",
+   "zone_en": "Uplink",
+   "msg_zh": "到集团时延 6 ms，抖动 0.4 ms",
+   "msg_en": "HQ latency 6 ms — jitter 0.4 ms",
+   "ago_s": 244
+  }
+ ],
+ "views": [
+  {
+   "key": "overview",
+   "label_zh": "机房全景",
+   "label_en": "Room Overview",
+   "cam": {
+    "pos": [
+     8,
+     5.5,
+     8.5
+    ],
+    "target": [
+     0,
+     1.2,
+     0
+    ]
+   }
+  },
+  {
+   "key": "rack",
+   "label_zh": "机柜特写",
+   "label_en": "Rack Close-up",
+   "cam": {
+    "pos": [
+     1.1,
+     1.6,
+     2.0
+    ],
+    "target": [
+     -0.8,
+     1.0,
+     -1.2
+    ]
+   }
+  },
+  {
+   "key": "wan",
+   "label_zh": "上联链路",
+   "label_en": "Uplink",
+   "cam": {
+    "pos": [
+     5.4,
+     4.2,
+     3.4
+    ],
+    "target": [
+     2.2,
+     2.4,
+     -1.4
+    ]
+   }
+  },
+  {
+   "key": "env",
+   "label_zh": "环境视图",
+   "label_en": "Environment",
+   "cam": {
+    "pos": [
+     4.4,
+     2.2,
+     4.6
+    ],
+    "target": [
+     0,
+     1.5,
+     0
+    ]
+   }
+  }
+ ],
+ "schema_version": "1.1"
+}

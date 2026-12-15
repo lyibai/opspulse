@@ -1,0 +1,54 @@
+# OpsPulse
+
+**自托管的运维监控平台：服务器、网络与机房设备、数据库、云资源、网站，安全检查，AI 助手，监控大屏与数字孪生。**
+
+开发者：[Lyibai.com](https://lyibai.com) · [English](README.md)
+
+- 被监控端不安装客户端：SSH、SNMP、Redfish、Modbus、HTTP 等方式采集；
+- 后端只用 Python 3.6+ 标准库，一条命令部署；
+- 标准版（约 200 个对象）、千台版（1000 个）、五千台版（5000 个、多站点、热备）三条产品线，同一许可证，可原地升级。
+
+## 一键部署
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash
+```
+
+按提示输入域名和邮箱即可。也可以直接写参数：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- \
+     --domain monitor.example.com --email admin@example.com [--line standard|1000|5000]
+```
+
+升级加 `--upgrade`，卸载加 `--uninstall`，预览加 `--dry-run`；服务器不能访问 GitHub 时用离线发布包（`--package`）。安装完成后打开 `https://<域名>`，用 `/etc/opspulse/initial-admin.txt` 中的初始密码登录并绑定二次验证。
+
+## 产品线
+
+| 分支 | 产品线 | 适用规模 |
+|---|---|---|
+| `main` / `release/1.6` | 标准版 1.6 | 约 200 个监控对象以内 |
+| `scale-1000` | 千台版 1.7 | 1000 个以内 |
+| `scale-5000` | 五千台版 2.0 | 1000–5000 个，多站点采集节点、热备 |
+
+## 文档
+
+| 文档 | 中文 | English |
+|---|---|---|
+| 产品介绍（功能、版本、产品线、规格） | [overview](docs/zh/overview.md) | [overview](docs/en/overview.md) |
+| 安装部署 | [installation](docs/zh/installation.md) | [installation](docs/en/installation.md) |
+| 升级、备份与恢复 | [upgrade](docs/zh/upgrade.md) | [upgrade](docs/en/upgrade.md) |
+| 使用说明 | [user-guide](docs/zh/user-guide.md) | [user-guide](docs/en/user-guide.md) |
+| AI 接入 | [ai-integration](docs/zh/ai-integration.md) | [ai-integration](docs/en/ai-integration.md) |
+| 许可证 | [licensing](docs/zh/licensing.md) | [licensing](docs/en/licensing.md) |
+| 安全与隐私 | [security-privacy](docs/zh/security-privacy.md) | [security-privacy](docs/en/security-privacy.md) |
+| 技术支持 | [support](docs/zh/support.md) | [support](docs/en/support.md) |
+| 架构说明 | [architecture](docs/zh/architecture.md) | [architecture](docs/en/architecture.md) |
+| 版本说明 | [CHANGELOG.md](CHANGELOG.md) | |
+| 漏洞报告 | [SECURITY.md](SECURITY.md) | |
+
+## 授权
+
+OpsPulse 为商业软件，源代码公开可查阅。免费版每套最多 5 个监控对象、全部功能可用；更多对象需购买专业版或企业版许可证。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+© 2026 Kai Fu (Lyibai.com)。OpsPulse 由 Lyibai.com 开发。
