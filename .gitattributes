@@ -9,3 +9,7 @@
 # 发布包与一键下载只含安装需要的文件
 tests/ export-ignore
 dist/ export-ignore
+
+# 内部开发标准与检查脚本不进入安装包
+CONTRIBUTING.md export-ignore
+tools/check_text.py export-ignore

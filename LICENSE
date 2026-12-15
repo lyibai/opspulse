@@ -1,7 +1,5 @@
 OpsPulse Commercial Licence / OpsPulse 商业许可协议
 Version 1.1 — 07/12/2026
-DRAFT — to be reviewed by a qualified Australian lawyer before it is offered to customers.
-草稿 —— 对客户使用前须由具备资质的澳大利亚律师审阅。
 
 Copyright (c) 2026 Kai Fu (Lyibai.com). All rights reserved.
 Developed by Lyibai.com — https://lyibai.com
@@ -53,7 +51,7 @@ ENGLISH
    The Software is provided "as is", without warranty of any kind beyond the guarantees that cannot be excluded under
    the Australian Consumer Law. Where the law allows the Licensor's liability to be limited, it is limited, at the
    Licensor's option, to supplying the Software again or paying the cost of having it supplied again, and in any case
-   to the fees paid for the Licence File in the twelve (12) months before the claim [cap to be confirmed by a lawyer].
+   to the fees paid for the Licence File in the twelve (12) months before the claim.
    The Licensor is not liable for indirect or consequential loss, including loss caused by alerts that are missed or
    delayed. Monitoring software supports, but does not replace, your own operational procedures.
 
@@ -103,8 +101,8 @@ ENGLISH
 
 8. 保证与责任
    除依《澳大利亚消费者法》不可排除的保证外，本软件按“现状”提供，不作任何保证。在法律允许限制责任的范围内，许可方的责任以
-   （由许可方选择）重新提供本软件或支付重新提供的费用为限，且无论如何不超过索赔前十二（12）个月内为许可证文件支付的费用
-   [责任上限待律师确认]。许可方不对间接或后果性损失负责，包括告警遗漏或延迟造成的损失。监控软件用于辅助而非取代你自己的运维流程。
+   （由许可方选择）重新提供本软件或支付重新提供的费用为限，且无论如何不超过索赔前十二（12）个月内为许可证文件支付的费用。
+   许可方不对间接或后果性损失负责，包括告警遗漏或延迟造成的损失。监控软件用于辅助而非取代你自己的运维流程。
 
 9. 终止
    违反本许可即自动终止。终止后须停止使用付费功能，并删除违约取得的副本。第 6、8、11 条在终止后继续有效。
