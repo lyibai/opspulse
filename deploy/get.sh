@@ -25,7 +25,7 @@
 # =====================================================================================================================
 set -Eeuo pipefail
 
-LINE="release/1.6"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
+LINE="scale-5000"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
 REPO="${OPSPULSE_REPO:-lyibai/opspulse}"
 REF=""
 PKG=""

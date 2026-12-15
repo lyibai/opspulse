@@ -58,6 +58,20 @@ function kpis(){
     <div class="kpi"><div class="label">告警</div><div class="value"><span class="an-err">${crit}</span><small> 严重</small> · <span class="an-warn">${warn}</span><small> 警告</small></div><div class="dim" style="font-size:11.5px">维护期间的告警不计入</div></div>
     <div class="kpi"><div class="label">CPU 最高峰值</div><div class="value">${peak ? peak.v.toFixed(1) + '%' : '—'}</div><div class="dim" style="font-size:11.5px">${peak ? esc(peak.name) : ''}</div></div></div>`;
 }
+/* 2.0: 200 rows per page (the CSV export still contains every row) */
+const AN_PAGE = 200;
+function pageRows(list){
+  const pages = Math.max(1, Math.ceil(list.length / AN_PAGE));
+  A.page = Math.min(A.page || 0, pages - 1);
+  return list.slice(A.page * AN_PAGE, (A.page + 1) * AN_PAGE);
+}
+function pagerHtml(n){
+  const pages = Math.ceil(n / AN_PAGE);
+  if(pages <= 1) return '';
+  return `<nav class="pager" aria-label="分页"><button type="button" class="btn sm ghost" data-anpg="${A.page - 1}" ${A.page ? '' : 'disabled'}>‹ 上一页</button>
+    <span class="pager-txt"><b>${A.page * AN_PAGE + 1}–${Math.min(n, (A.page + 1) * AN_PAGE)}</b> / ${n}</span>
+    <button type="button" class="btn sm ghost" data-anpg="${A.page + 1}" ${A.page < pages - 1 ? '' : 'disabled'}>下一页 ›</button></nav>`;
+}
 function render(){
   const body = A.el.querySelector('#anBody'), d = A.data;
   if(!d){ body.innerHTML = '<div class="empty">加载中…</div>'; return; }
@@ -70,8 +84,8 @@ function render(){
         ${groups.length ? `<select class="input" id="anGroup" style="width:auto"><option value="">全部分组</option>${groups.map(g => `<option ${g === A.group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
         <button class="btn" type="button" id="anCsv">导出 CSV</button></div></div>
     <div class="panel"><div class="tbl-wrap"><table class="tbl an-tbl"><thead><tr>${cols.map(c => `<th data-k="${c[0]}" class="${c[0] === 'name' || c[0] === 'group' ? '' : 'num'} sortable" aria-sort="${c[0] === sk ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c[1])}${c[0] === sk ? (sd > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${list.length ? list.map(r => `<tr data-id="${esc(String(r.id))}" tabindex="0" title="查看这段时间的趋势">${cols.map(c => cell(r, c[0])).join('')}</tr>`).join('')
-        : `<tr><td colspan="${cols.length}" class="empty">没有符合条件的对象</td></tr>`}</tbody></table></div></div>
+      <tbody>${list.length ? pageRows(list).map(r => `<tr data-id="${esc(String(r.id))}" tabindex="0" title="查看这段时间的趋势">${cols.map(c => cell(r, c[0])).join('')}</tr>`).join('')
+        : `<tr><td colspan="${cols.length}" class="empty">没有符合条件的对象</td></tr>`}</tbody></table></div></div>${pagerHtml(list.length)}
     <p class="dim" style="font-size:12px;margin-top:10px"><span>${esc(A.period ? A.period.label || '' : '')}</span> · <span>${M.fmtPt(d.from, 86400)} 至 ${M.fmtPt(Math.min(d.to, M.nowSec()), 3600)}</span><br>
       <span>${d.to - d.from > 92 * 86400 ? '可用率 = 采集 / 检查成功的次数占比；平均值和峰值来自日汇总。点击一行查看同一时间范围的趋势图。' : '可用率 = 采集 / 检查成功的次数占比；平均值和峰值来自小时汇总。点击一行查看同一时间范围的趋势图。'}</span></p></div>`;
 }
@@ -115,17 +129,18 @@ M.views.analysis = {
       el.innerHTML = `<div class="section-head" style="margin-bottom:14px"><div id="anPeriod"></div></div><div id="anBody"></div>`;
       A.picker = M.PERIOD.picker(el.querySelector('#anPeriod'), {value: M.PERIOD.defaults(), onChange: (st, r) => load(r)});
       el.addEventListener('click', e => {
-        const t = e.target.closest('#anTabs button'); if(t){ A.tab = t.dataset.t; render(); return; }
+        const pg = e.target.closest('[data-anpg]'); if(pg && !pg.disabled){ A.page = +pg.dataset.anpg; render(); return; }
+        const t = e.target.closest('#anTabs button'); if(t){ A.tab = t.dataset.t; A.page = 0; render(); return; }
         const th = e.target.closest('th[data-k]');
-        if(th){ const k = th.dataset.k, cur = A.sort[A.tab]; A.sort[A.tab] = [k, cur[0] === k ? -cur[1] : (k === 'av' || k === 'name' || k === 'group' ? 1 : -1)]; render(); return; }
+        if(th){ const k = th.dataset.k, cur = A.sort[A.tab]; A.sort[A.tab] = [k, cur[0] === k ? -cur[1] : (k === 'av' || k === 'name' || k === 'group' ? 1 : -1)]; A.page = 0; render(); return; }
         if(e.target.closest('#anCsv')){ csv(); return; }
         const tr = e.target.closest('tr[data-id]');
         if(tr){ const r = (A.data[A.tab] || []).find(x => String(x.id) === tr.dataset.id);
           M.openTrend(tr.dataset.id, A.tab === 'sites' ? 'ms' : 'cpu', tr, A.picker.get(), A.tab === 'sites' ? 'w' : 's', r ? r.name : ''); }
       });
       el.addEventListener('keydown', e => { if(e.key === 'Enter' && e.target.matches('tr[data-id]')) e.target.click(); });
-      el.addEventListener('input', e => { if(e.target.id === 'anQ'){ A.q = e.target.value; const pos = e.target.selectionStart; render(); const q = A.el.querySelector('#anQ'); q.focus(); q.setSelectionRange(pos, pos); } });
-      el.addEventListener('change', e => { if(e.target.id === 'anGroup'){ A.group = e.target.value; render(); } });
+      el.addEventListener('input', e => { if(e.target.id === 'anQ'){ A.q = e.target.value; A.page = 0; const pos = e.target.selectionStart; render(); const q = A.el.querySelector('#anQ'); q.focus(); q.setSelectionRange(pos, pos); } });
+      el.addEventListener('change', e => { if(e.target.id === 'anGroup'){ A.group = e.target.value; A.page = 0; render(); } });
     }
     load(A.picker.range());
   },

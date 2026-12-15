@@ -34,7 +34,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "1.6.9"
+VERSION = "2.0.8"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -118,6 +118,8 @@ def init_db():
         c.execute("ALTER TABLE servers ADD COLUMN snmp TEXT NOT NULL DEFAULT ''")
     if "watch" not in cols:                                    # v2.4: services / containers that must stay running
         c.execute("ALTER TABLE servers ADD COLUMN watch TEXT NOT NULL DEFAULT '{}'")
+    if "parent" not in cols:                                   # 1.7.0: upstream object (alert suppression)
+        c.execute("ALTER TABLE servers ADD COLUMN parent TEXT NOT NULL DEFAULT ''")
     c.execute("""CREATE TABLE IF NOT EXISTS webauthn_credentials (
         id TEXT PRIMARY KEY, username TEXT NOT NULL, public_key TEXT NOT NULL, alg INTEGER NOT NULL,
         sign_count INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', transports TEXT NOT NULL DEFAULT '',
@@ -257,6 +259,11 @@ def init_db():
     rollup.ensure_schema(conn)
     import twin                                   # 1.6.0: digital twin
     twin.ensure_schema(conn)
+    try:                                                       # 2.0: collector nodes
+        import nodes
+        nodes.ensure_schema(c)
+    except Exception as e:
+        print("nodes schema:", e, flush=True)
     try:
         migrate_secrets(conn)                     # 1.6.3: encrypt secrets saved by earlier versions
     except vault.VaultError as e:
@@ -474,9 +481,29 @@ def clean_server(data, existing_id=None):
     s["note"] = note
     s["enabled"] = 1 if data.get("enabled", True) in (True, 1, "1", "true") else 0
     s["notify"] = 1 if data.get("notify", True) in (True, 1, "1", "true") else 0
+    s["parent"] = str(data.get("parent") or "").strip()[:64]      # 1.7.0: checked against the list by check_parent
+    s["node"] = str(data.get("node") or "").strip()[:32]          # 2.0: collector node, checked by nodes.check_node
     s["snmp"] = (clean_snmp(data.get("snmp"), data.get("_old_snmp")) if ct == "snmp"
                  else clean_device(data.get("snmp"), data.get("_old_snmp")) if ct == "device" else "")
     return s
+
+
+def check_parent(conn, sid, parent):
+    """1.7.0: the upstream object must exist, must not be the object itself and must not lead back to it."""
+    if not parent:
+        return ""
+    if parent == sid:
+        raise ValidationError("上游设备不能是它自己")
+    rows = {r[0]: r[1] for r in conn.execute("SELECT id, parent FROM servers")}
+    if parent not in rows:
+        raise ValidationError("上游设备不存在：%s" % parent)
+    seen, cur = set(), parent
+    while cur and cur not in seen:
+        if cur == sid:
+            raise ValidationError("上游设备形成了循环（%s 最终又依赖回 %s）" % (parent, sid))
+        seen.add(cur)
+        cur = rows.get(cur) or ""
+    return parent
 
 
 def _snmp_seal(v):

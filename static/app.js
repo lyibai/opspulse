@@ -13,6 +13,7 @@ const $ = id => document.getElementById(id);
 
 /* ============================== 1 配置 ============================== */
 const REFRESH_MS = 30000;
+let latestBuild = '';
 const COLLECT_INTERVAL = 300;
 const STALE_AFTER = 3 * COLLECT_INTERVAL;
 const GAP = 3 * COLLECT_INTERVAL;
@@ -626,8 +627,13 @@ async function refresh(force){
   if(refreshing) return;
   refreshing = true;
   try{
-    const [lat, st] = await Promise.all([api('/api/latest'), api('/api/sites').catch(e=>{ if(e instanceof AuthError) throw e; return null; })]);
-    latestCache = lat || {};
+    const [lat, st] = await Promise.all([api('/api/latest?since=' + encodeURIComponent(force || !latestBuild ? '0' : latestBuild)),
+      api('/api/sites').catch(e=>{ if(e instanceof AuthError) throw e; return null; })]);
+    if(lat && typeof lat.build === 'string' && lat.items){          // 2.0: only the objects that changed
+      if(lat.full) latestCache = lat.items;
+      else { Object.assign(latestCache, lat.items); (lat.removed || []).forEach(id=>{ delete latestCache[id]; }); }
+      latestBuild = lat.build;
+    } else latestCache = lat || {};
     if(st) sitesCache = st.sites || [];
     const snapTs = Math.max(0, ...Object.values(latestCache).map(s=>s.ts||0));
     const cacheOld = !histFetchedAt || nowSec()-histFetchedAt > FULL_RELOAD_AFTER;
@@ -923,8 +929,33 @@ function tileHtml(x){
   return `<div class="tile-head"><span class="dot ${st.dot}"></span><b>${esc(s.name)}</b><span class="badges">${badges}</span></div>${body}<div class="tile-foot">${foot}</div>`;
 }
 
+/* 1.7.0: lists of many objects are paged (PAGE_SIZE per page) so the overview stays responsive with 1,000+ objects */
+const PAGE_SIZE = 200;
+const pages = {srv: 0, spark: 0};
+function pageOf(key, list){
+  const n = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  if(pages[key] >= n) pages[key] = n - 1;
+  return list.slice(pages[key] * PAGE_SIZE, (pages[key] + 1) * PAGE_SIZE);
+}
+function renderPager(hostId, key, total){
+  const host = $(hostId); if(!host) return;
+  const n = Math.ceil(total / PAGE_SIZE);
+  host.hidden = n <= 1;
+  if(n <= 1){ setHtml(host, ''); return; }
+  const p = pages[key], from = p * PAGE_SIZE + 1, to = Math.min(total, (p + 1) * PAGE_SIZE);
+  setHtml(host, `<button type="button" class="btn sm ghost" data-page="${p - 1}" ${p ? '' : 'disabled'}>‹ 上一页</button>
+    <span class="pager-txt"><b>${from}–${to}</b> / ${total}</span>
+    <button type="button" class="btn sm ghost" data-page="${p + 1}" ${p < n - 1 ? '' : 'disabled'}>下一页 ›</button>`);
+  if(!host.__wired){ host.__wired = true; host.addEventListener('click', e=>{
+    const b = e.target.closest('[data-page]'); if(!b || b.disabled) return;
+    pages[key] = Math.max(0, parseInt(b.dataset.page, 10) || 0); renderOverview();
+    host.scrollIntoView({block: 'nearest'});
+  }); }
+}
 function renderServers(all){
-  const shown = all.filter(matchesFilter);
+  const matched = all.filter(matchesFilter);
+  const shown = pageOf('srv', matched);
+  renderPager('srvPager', 'srv', matched.length);
   $('srvTiles').hidden = srvView !== 'tiles';
   $('srvTable').hidden = srvView !== 'table';
   if(srvView === 'tiles'){
@@ -967,7 +998,7 @@ function renderServers(all){
 }
 
 function initOverviewControls(){
-  $('srvSearch').addEventListener('input', e=>{ srvQuery = e.target.value.trim(); renderOverview(); });
+  $('srvSearch').addEventListener('input', e=>{ srvQuery = e.target.value.trim(); pages.srv = pages.spark = 0; renderOverview(); });
   $('ovBar').addEventListener('click', e=>{
     if(!e.target.closest('#ovClear')) return;
     $('srvGroup').value = ''; $('srvGroup').dispatchEvent(new Event('change'));
@@ -975,9 +1006,9 @@ function initOverviewControls(){
   $('srvGroup').addEventListener('change', e=>{
     srvGroup = e.target.value;
     try{ localStorage.setItem('monitor_group', srvGroup); }catch(err){}
-    groupNote(); renderOverview();
+    pages.srv = pages.spark = 0; groupNote(); renderOverview();
   });
-  $('srvFilter').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return; srvFilter=b.dataset.filter;
+  $('srvFilter').addEventListener('click', e=>{ const b=e.target.closest('button'); if(!b) return; srvFilter=b.dataset.filter; pages.srv = 0;
     $('srvFilter').querySelectorAll('button').forEach(x=>x.classList.toggle('active', x===b)); renderOverview(); });
   const setView = v=>{ srvView = v; try{ localStorage.setItem('mon.view', v); }catch(e){}
     $('srvView').querySelectorAll('button').forEach(x=>x.classList.toggle('active', x.dataset.view===v)); renderOverview(); };
@@ -1006,7 +1037,9 @@ function initOverviewControls(){
 
 function renderSparks(ids){
   const host = $('sparks');
-  const list = ids.filter(id=>(histCache[id]||[]).length >= 2);
+  const all = ids.filter(id=>(histCache[id]||[]).length >= 2);
+  const list = pageOf('spark', all);
+  renderPager('sparkPager', 'spark', all.length);
   if(!list.length){ resetHtml(host, '<div class="panel panel-pad empty">暂无历史数据</div>'); host.dataset.sig=''; sparkState.clear(); return; }
   const sig = list.join(',');
   if(host.dataset.sig !== sig || list.some(id=>!sparkState.has(id))){
