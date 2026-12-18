@@ -512,6 +512,33 @@ function route(){
 }
 window.addEventListener('hashchange', route);
 
+/* 手机底部导航：向下滚动自动收起，向上滚动或回到顶部 / 页底时出现，让内容铺满屏幕 */
+(function(){
+  const bar = $('tabbar'); if(!bar) return;
+  const mq = window.matchMedia('(max-width:900px)');
+  let last = window.pageYOffset || 0, queued = false, hidden = false;
+  const show = on=>{
+    if(on === hidden) return;
+    hidden = on;
+    document.body.classList.toggle('tab-hidden', on);
+  };
+  const update = ()=>{
+    queued = false;
+    if(!mq.matches || document.body.classList.contains('ai-typing') || document.body.classList.contains('ai-list-open')
+       || document.body.classList.contains('nav-open')){ show(false); last = window.pageYOffset || 0; return; }
+    const y = Math.max(0, window.pageYOffset || 0);
+    const dy = y - last;
+    last = y;
+    if(y < 48){ show(false); return; }                                   // 顶部：始终出现
+    if(document.documentElement.scrollHeight - y - window.innerHeight < 60){ show(false); return; }
+    if(dy > 6) show(true);
+    else if(dy < -6) show(false);
+  };
+  window.addEventListener('scroll', ()=>{ if(!queued){ queued = true; requestAnimationFrame(update); } }, {passive:true});
+  window.addEventListener('resize', ()=>{ last = window.pageYOffset || 0; show(false); }, {passive:true});
+  window.addEventListener('hashchange', ()=>{ last = 0; show(false); });
+})();
+
 /* =========================== 4 弹层与提示 =========================== */
 /* 弹层栈：抽屉 / 通用弹窗 / 趋势弹窗。打开时背景不可聚焦，Esc 关闭最上层，关闭后焦点归还 */
 const layers = [];
