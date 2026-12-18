@@ -1216,13 +1216,10 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .voice-tts .ai-speak{display:inline-flex}
 .ai-mic.rec{color:var(--err);background:var(--panel3);animation:aiMicPulse 1s infinite}
 @keyframes aiMicPulse{50%{opacity:.5}}
-.ai-voice-toggle{width:26px;height:26px;flex-shrink:0;border-radius:7px;border:1px solid var(--border2);background:transparent;color:var(--muted);cursor:pointer;align-items:center;justify-content:center}
+.ai-head .ai-voice-toggle{width:32px;height:32px;flex-shrink:0;border-radius:8px}
 .ai-voice-toggle:hover,.ai-voice-toggle.on{color:var(--accent);border-color:var(--accent)}
 .ai-foot{display:flex;align-items:center;gap:8px;padding:0 12px 8px}
 .ai-foot .ai-note{flex:1;min-width:0;padding:0}
-.ai-msg.bot{position:relative}
-.ai-speak{margin-left:6px;align-self:flex-end;width:28px;height:28px;flex-shrink:0;border-radius:8px;border:1px solid var(--border2);background:transparent;color:var(--muted);cursor:pointer;align-items:center;justify-content:center}
+.ai-msg.bot .bubble{position:relative;padding-right:42px}
+.ai-speak{position:absolute;top:6px;right:6px;width:28px;height:28px;flex-shrink:0;border-radius:8px;border:1px solid var(--border2);background:var(--panel2);color:var(--muted);cursor:pointer;align-items:center;justify-content:center}
 .ai-speak:hover,.ai-speak.on{color:var(--accent);border-color:var(--accent)}
-.ai-input .ai-mic,.ai-input .ai-voice-toggle{width:34px;height:34px;border:0;background:transparent;color:var(--muted);border-radius:8px;cursor:pointer;place-items:center}
-.ai-input .ai-mic.rec{color:var(--err);background:var(--panel3)}
-.ai-input .ai-voice-toggle.on{color:var(--accent)}
