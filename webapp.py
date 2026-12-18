@@ -1267,9 +1267,12 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         if path == "/api/admin/support/bundle":              # 2.3: 获取支持（日志打包下载）
+            days = int(q["days"]) if re.match(r"^\d{1,2}$", q.get("days") or "") else 3
             conn = mdb.connect()
             try:
-                name, blob = diag.bundle(conn, q.get("note", ""), u["username"])
+                name, blob = diag.bundle(conn, q.get("note", ""), u["username"],
+                                         with_metrics=q.get("metrics", "") in ("1", "true", "yes"),
+                                         days=days)
             finally:
                 conn.close()
             self.audit(u, "support_bundle", "", "%s（%.1f MB）" % (name, len(blob) / 1048576.0))
@@ -2251,12 +2254,13 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 try:
-                    st = upgrade.rollback(conn, u["username"], data.get("backup"))
+                    st = upgrade.rollback(conn, u["username"], data.get("backup"), data.get("db_backup", ""))
                 except upgrade.UpgradeError as e:
                     raise HttpError(400, str(e))
             finally:
                 conn.close()
-            self.audit(u, "upgrade_rollback", str(data.get("backup") or ""), "恢复代码备份并重启")
+            self.audit(u, "upgrade_rollback", str(data.get("backup") or ""),
+                       "恢复代码备份并重启" + ("，同时恢复数据库 %s" % data.get("db_backup") if data.get("db_backup") else ""))
             return self.send(200, {"ok": True, "status": st, "message": "回滚已开始，服务将重启"})
         if path == "/api/admin/upgrade/settings":
             conn = mdb.connect()
@@ -2270,6 +2274,18 @@ class Handler(BaseHTTPRequestHandler):
             self.audit(u, "upgrade_settings", "",
                        "允许未签名包=%s，在线检查=%s" % (cfg.get("allow_unsigned"), cfg.get("online_enabled")))
             return self.send(200, {"ok": True, "settings": cfg})
+        if path == "/api/admin/upgrade/online":
+            conn = mdb.connect()
+            try:
+                try:
+                    out = upgrade.download_online(conn)
+                except upgrade.UpgradeError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "upgrade_online_download", out["package"],
+                       "版本 %s，%d 个文件" % (out["manifest"].get("version", "?"), out["file_count"]))
+            return self.send(200, out)
         raise HttpError(404, "not found")
 
     def api_admin_post(self, u, path, data):

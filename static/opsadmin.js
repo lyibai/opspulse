@@ -32,14 +32,16 @@ function size(n){
   return n + ' B';
 }
 
-/* 敏感操作确认：有二次验证时输验证码，否则输控制台密码 */
-function verifyDialog(title, text, okLabel, onOk){
+/* 敏感操作确认：有二次验证时输验证码，否则输控制台密码；extra 可插入额外表单 */
+function verifyDialog(title, text, okLabel, onOk, extra){
   const html = `<p style="margin:0 0 10px">${text}</p>
+    ${extra && extra.html ? extra.html : ''}
     ${M.ME.mfa ? '' : '<div class="field"><label for="ops_pw">控制台密码</label><input class="input" id="ops_pw" type="password" autocomplete="current-password"></div>'}
     ${M.stepUpHtml()}
     <div class="form-err" id="ops_err"></div>`;
   const d = M.dialog({title, html, buttons:[{label:'取消'}, {label:okLabel || '确认', cls:'primary', onClick: async (dd, btn)=>{
     const body = {};
+    if(extra && extra.collect) Object.assign(body, extra.collect(dd.body));
     if(!M.ME.mfa){
       const p = dd.body.querySelector('#ops_pw'); body.password = p ? p.value : '';
     }
@@ -202,9 +204,39 @@ function pollUpgrade(){
 }
 
 async function onlineCheck(){
-  const r = await guard(()=>M.Mon.api('/api/admin/upgrade/check'));
-  if(!r) return;
-  M.toast(r.message || (r.enabled ? '在线检查已启用' : '在线检查未启用'));
+  const box = OPS.el.querySelector('#upg_result');
+  const btn = OPS.el.querySelector('#upg_check');
+  btn.disabled = true;
+  try{
+    const r = await M.Mon.api('/api/admin/upgrade/check');
+    if(!r.enabled){
+      box.innerHTML = `<div class="callout warn" style="margin-top:10px">${esc(r.message || '在线升级未启用')}</div>`;
+      return;
+    }
+    if(!r.newer){
+      box.innerHTML = `<div class="callout ok" style="margin-top:10px">${esc(r.message)}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="callout info" style="margin-top:10px">
+      <b>${esc(r.message)}</b>（当前 ${esc(r.current)}）<div class="hint" style="white-space:pre-wrap">${esc(r.notes||'')}</div>
+      <button class="btn sm primary" type="button" id="upg_online_dl" style="margin-top:8px">下载并校验</button></div>`;
+    box.querySelector('#upg_online_dl').addEventListener('click', e=>downloadOnline(e.currentTarget));
+  }catch(e){
+    if(!authFail(e)) box.innerHTML = `<div class="callout warn" style="margin-top:10px">${esc(e.message)}</div>`;
+  }finally{ btn.disabled = false; }
+}
+
+async function downloadOnline(btn){
+  btn.disabled = true;
+  try{
+    const r = await M.Mon.api('/api/admin/upgrade/online', {});
+    M.toast('在线升级包已下载并通过校验');
+    await loadUpgrade(true);
+    OPS.el.querySelector('#upg_result').innerHTML =
+      `<div class="callout ok" style="margin-top:10px">已下载 ${esc(r.package)}（版本 ${esc((r.manifest||{}).version||'')}），可以应用升级。</div>`;
+  }catch(e){
+    if(!authFail(e)) M.toast(e.message, 'err');
+  }finally{ btn.disabled = false; }
 }
 
 async function saveUpgradeSettings(btn){
@@ -223,12 +255,20 @@ async function showUpgradeLog(){
 }
 
 function rollbackTo(name){
+  const dbs = ((OPS.s||{}).backups||[]).filter(b=>/^db-/.test(b.name));
+  const extra = {
+    html: `<div class="field"><label for="rb_db">同时恢复数据库（可选）</label>
+      <select class="input" id="rb_db"><option value="">不恢复，只回退代码</option>
+        ${dbs.map(b=>`<option value="${esc(b.name)}">${esc(b.name)} · ${esc(M.fmtDate(b.mtime))}</option>`).join('')}
+      </select><span class="hint">恢复前会自动把当前数据库再备份一份（db-before-rollback）</span></div>`,
+    collect: bd => ({db_backup: (bd.querySelector('#rb_db')||{}).value || ''}),
+  };
   verifyDialog('回滚', `将用代码备份 <span class="mono">${esc(name)}</span> 覆盖当前代码并重启服务。确定继续？`, '回滚', async body=>{
     body.backup = name;
     const r = await M.Mon.api('/api/admin/upgrade/rollback', body);
     M.toast(r.message || '回滚已开始');
     pollUpgrade();
-  });
+  }, extra);
 }
 
 /* ============================== 获取支持 ============================== */
@@ -243,6 +283,7 @@ function supportHtml(){
       </ul>
       <div class="field"><label for="sup_note">问题描述（可选，会写进包里）</label>
         <textarea class="input" id="sup_note" rows="3" maxlength="2000" placeholder="例如：今天 10:20 开始总览打不开，重启服务后恢复"></textarea></div>
+      <label class="check"><input type="checkbox" id="sup_metrics"> 包含指标趋势（最近 3 天，按小时聚合的 CPU / 内存 / 磁盘 / 负载 CSV）</label>
       <button class="btn primary" type="button" id="sup_dl">打包下载支持包</button>
       <span class="hint">生成后浏览器直接下载 zip；发送前可以自己解压确认内容</span>
     </div></div>`;
@@ -254,9 +295,11 @@ function paintSupport(){
   box.innerHTML = supportHtml();
   box.querySelector('#sup_dl').addEventListener('click', async e=>{
     const note = box.querySelector('#sup_note').value.trim();
+    const withMetrics = box.querySelector('#sup_metrics').checked;
     e.currentTarget.disabled = true;
     try{
-      const r = await fetch('/api/admin/support/bundle?note=' + encodeURIComponent(note), {credentials:'same-origin'});
+      const r = await fetch('/api/admin/support/bundle?note=' + encodeURIComponent(note) +
+        (withMetrics ? '&metrics=1&days=3' : ''), {credentials:'same-origin'});
       if(!r.ok){
         let msg = 'HTTP ' + r.status;
         try{ msg = (await r.json()).error || msg; }catch(err){}

@@ -14,6 +14,7 @@
 
 Compatibility: Python 3.6+ standard library only.
 """
+import csv
 import io
 import json
 import os
@@ -193,7 +194,46 @@ def _db_size(path):
     return out
 
 
-def bundle(conn, note="", actor=""):
+def _metrics_csv(conn, days=3):
+    """把最近几天的快照聚合成按小时一行的 CSV（只用于看趋势，不含告警与工单内容）。"""
+    since = int(time.time()) - max(1, min(int(days), 30)) * 86400
+    names = {}
+    try:
+        for r in conn.execute("SELECT id, name FROM servers"):
+            names[r["id"]] = r["name"]
+    except Exception:
+        pass
+    buckets = {}
+    try:
+        rows = conn.execute("SELECT server_id, ts, data FROM snapshots WHERE ok=1 AND ts>=? "
+                            "ORDER BY ts LIMIT 80000", (since,))
+        for r in rows:
+            try:
+                d = json.loads(r["data"] or "{}")
+            except (ValueError, TypeError):
+                continue
+            key = (r["server_id"], int(r["ts"]) // 3600 * 3600)
+            acc = buckets.setdefault(key, {})
+            for k in ("cpu_pct", "mem_pct", "disk_pct", "load1"):
+                v = d.get(k)
+                if isinstance(v, (int, float)):
+                    acc.setdefault(k, []).append(float(v))
+    except Exception:
+        return ""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["server_id", "server_name", "hour", "cpu_pct", "mem_pct", "disk_pct", "load1"])
+    for (sid, hour) in sorted(buckets, key=lambda x: (x[0], x[1])):
+        acc = buckets[(sid, hour)]
+        def avg(k):
+            vals = acc.get(k) or []
+            return "%.1f" % (sum(vals) / len(vals)) if vals else ""
+        w.writerow([sid, names.get(sid, ""), time.strftime("%Y-%m-%d %H:00", time.localtime(hour)),
+                    avg("cpu_pct"), avg("mem_pct"), avg("disk_pct"), avg("load1")])
+    return buf.getvalue()
+
+
+def bundle(conn, note="", actor="", with_metrics=False, days=3):
     """生成支持包，返回 (文件名, zip 字节)。"""
     import platform
     import sys
@@ -216,6 +256,7 @@ def bundle(conn, note="", actor=""):
         "services": _service_states(units),
         "requested_by": actor,
         "note": str(note or "")[:2000],
+        "metrics_included": bool(with_metrics),
         "env_flags": {k: v for k, v in os.environ.items()
                       if k.startswith("MONITOR_") and not SECRET_KEY.search(k)},
     }
@@ -233,7 +274,8 @@ def bundle(conn, note="", actor=""):
 这个压缩包由控制台“系统设置 → 获取支持”生成，用于把排障信息交给厂商或运维支持。
 包含：版本与运行环境、服务状态、最近日志、错误摘要、设置（敏感项已替换为 ***）、
       监控对象清单（不含账号口令）、账号名单（不含密码）、数据库结构与各表行数。
-不包含：服务器指标历史、告警正文、工单内容、文件上传内容、任何明文密码 / 令牌 / 密钥。
+      勾选“包含指标趋势”时，另有 data/metrics-hourly.csv（最近 3 天按小时聚合的 CPU / 内存 / 磁盘 / 负载）。
+不包含：服务器指标原始明细、告警正文、工单内容、文件上传内容、任何明文密码 / 令牌 / 密钥。
 
 如果环境对主机名、IP 或对象名称敏感，请在发送前自行确认，或只发送其中的 errors.txt
 和 logs/ 目录。厂商仅用这些信息定位问题，不会用于其他用途。
@@ -252,6 +294,8 @@ def bundle(conn, note="", actor=""):
             z.writestr("logs/journal.log", journal)
         for name, blob in _log_files(base):
             z.writestr("logs/" + name, blob)
+        if with_metrics:
+            z.writestr("data/metrics-hourly.csv", _metrics_csv(conn, days) or "（没有可用的指标数据）\n")
     name = "monitor-support-%s-%s.zip" % (re.sub(r"[^A-Za-z0-9.-]", "", meta["hostname"])[:40] or "host",
                                           time.strftime("%Y%m%d-%H%M%S"))
     return name, buf.getvalue()
