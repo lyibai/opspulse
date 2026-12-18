@@ -1,0 +1,256 @@
+#!/bin/sh
+# 服务器监控 Agent · Linux / FreeBSD / OpenBSD / macOS 安装脚本
+#
+# 在线安装（推荐）：
+#   curl -fsSL https://监控平台地址/agent/install.sh | sh -s -- --server https://监控平台地址 --token 接入令牌
+# 平台拉取模式（Agent 监听 9100，平台每 5 分钟来取）：
+#   curl -fsSL https://监控平台地址/agent/install.sh | sh -s -- --server https://监控平台地址 --token 接入令牌 --mode pull
+# 离线安装：
+#   tar xzf offline.tar.gz && cd monitor-agent && sh agent-install.sh --server https://监控平台地址 --token 接入令牌 --offline-dir .
+#
+# 其他参数：
+#   --interval 秒        上报周期，默认 300
+#   --pull-port 端口     拉取模式监听端口，默认 9100
+#   --dir 目录           配置文件目录，默认 /etc/monitor-agent
+#   --user 账号          以该账号运行服务（默认 root，普通账号采集到的指标会少一些）
+#   --python 路径        指定 python3（默认自动查找 3.6 及以上）
+#   --insecure           不校验平台 HTTPS 证书（自签证书时临时使用）
+#   --ca-file 文件       用指定 CA 校验平台证书
+#   --no-service         只安装和注册，不装开机服务
+#   --uninstall          停止并删除 Agent（保留配置；加 --purge 一并删除）
+#
+# 脚本只用 POSIX sh 和系统自带命令，不经过 shell 执行远端内容，不会记录令牌。
+
+set -eu
+
+SERVER=""
+TOKEN=""
+MODE="push"
+INTERVAL=""
+PULL_PORT="9100"
+CONF_DIR="/etc/monitor-agent"
+RUN_USER=""
+PYTHON=""
+INSECURE="0"
+CA_FILE=""
+NO_SERVICE="0"
+UNINSTALL="0"
+PURGE="0"
+OFFLINE_DIR=""
+SOURCE=""
+
+PROGRAM_DIR="/usr/local/lib/monitor-agent"
+STATE_DIR="/var/lib/monitor-agent"
+
+say() { printf '%s\n' "$*"; }
+err() { printf '错误：%s\n' "$*" >&2; }
+die() { err "$*"; exit 1; }
+
+usage() {
+  sed -n '2,30p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || say "用法见脚本开头说明"
+}
+
+need_value() {
+  [ $# -ge 2 ] && [ -n "$2" ] || die "$1 需要参数"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) need_value "$@"; SERVER="$2"; shift 2 ;;
+    --server=*) SERVER="${1#*=}"; shift ;;
+    --token) need_value "$@"; TOKEN="$2"; shift 2 ;;
+    --token=*) TOKEN="${1#*=}"; shift ;;
+    --mode) need_value "$@"; MODE="$2"; shift 2 ;;
+    --interval) need_value "$@"; INTERVAL="$2"; shift 2 ;;
+    --pull-port|--port) need_value "$@"; PULL_PORT="$2"; shift 2 ;;
+    --dir) need_value "$@"; CONF_DIR="$2"; shift 2 ;;
+    --user) need_value "$@"; RUN_USER="$2"; shift 2 ;;
+    --python) need_value "$@"; PYTHON="$2"; shift 2 ;;
+    --ca-file) need_value "$@"; CA_FILE="$2"; shift 2 ;;
+    --offline-dir) need_value "$@"; OFFLINE_DIR="$2"; shift 2 ;;
+    --source) need_value "$@"; SOURCE="$2"; shift 2 ;;
+    --insecure) INSECURE="1"; shift ;;
+    --no-service) NO_SERVICE="1"; shift ;;
+    --uninstall) UNINSTALL="1"; shift ;;
+    --purge) PURGE="1"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "不认识的参数：$1（用 --help 查看用法）" ;;
+  esac
+done
+
+SERVER="${SERVER%/}"
+CONFIG="$CONF_DIR/agent.json"
+
+find_python() {
+  if [ -n "$PYTHON" ]; then
+    [ -x "$PYTHON" ] || die "指定的 Python 不可执行：$PYTHON"
+    printf '%s' "$PYTHON"
+    return
+  fi
+  for c in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3.7 python3.6; do
+    p=$(command -v "$c" 2>/dev/null || true)
+    [ -n "$p" ] || continue
+    if "$p" -c 'import sys; assert sys.version_info[:2] >= (3, 6)' >/dev/null 2>&1; then
+      printf '%s' "$p"
+      return
+    fi
+  done
+  return 1
+}
+
+uninstall_agent() {
+  PY=$(find_python 2>/dev/null || true)
+  if [ -x "$PROGRAM_DIR/monitor_agent.py" ] && [ -n "$PY" ]; then
+    "$PY" "$PROGRAM_DIR/monitor_agent.py" --config "$CONFIG" uninstall-service >/dev/null 2>&1 || true
+    "$PY" "$PROGRAM_DIR/monitor_agent.py" uninstall-service >/dev/null 2>&1 || true
+  fi
+  if [ -f /etc/systemd/system/monitor-agent.service ]; then
+    systemctl stop monitor-agent >/dev/null 2>&1 || true
+    systemctl disable monitor-agent >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/monitor-agent.service
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [ -f /etc/init.d/monitor-agent ] && command -v rc-service >/dev/null 2>&1; then
+    rc-service monitor-agent stop >/dev/null 2>&1 || true
+    rc-update del monitor-agent default >/dev/null 2>&1 || true
+    rm -f /etc/init.d/monitor-agent
+  fi
+  if [ -f /usr/local/etc/rc.d/monitor_agent ] && command -v service >/dev/null 2>&1; then
+    service monitor_agent stop >/dev/null 2>&1 || true
+    sysrc monitor_agent_enable=NO >/dev/null 2>&1 || true
+    rm -f /usr/local/etc/rc.d/monitor_agent
+  fi
+  if [ -f /Library/LaunchDaemons/com.monitor.agent.plist ]; then
+    launchctl unload /Library/LaunchDaemons/com.monitor.agent.plist >/dev/null 2>&1 || true
+    rm -f /Library/LaunchDaemons/com.monitor.agent.plist
+  fi
+  if [ "$PURGE" = "1" ]; then
+    rm -rf "$PROGRAM_DIR" "$CONF_DIR" "$STATE_DIR"
+    rm -f /usr/local/bin/monitor-agent /var/log/monitor-agent.log
+    say "已卸载监控 Agent，并删除配置与本地暂存。"
+  else
+    rm -rf "$PROGRAM_DIR"
+    rm -f /usr/local/bin/monitor-agent
+    say "已卸载监控 Agent，配置 $CONFIG 和本地暂存 $STATE_DIR 保留（重新安装后可直接复用）。"
+    say "如需彻底删除：sh $0 --uninstall --purge"
+  fi
+}
+
+[ "$(id -u)" = "0" ] || die "需要 root 权限安装（sudo sh $0 ...）"
+
+if [ "$UNINSTALL" = "1" ]; then
+  uninstall_agent
+  exit 0
+fi
+
+[ -n "$SERVER" ] || die "请用 --server 指定监控平台地址，如 https://monitor.example.com"
+case "$SERVER" in
+  http://*|https://*) ;;
+  *) die "--server 需要以 http:// 或 https:// 开头" ;;
+esac
+[ -n "$TOKEN" ] || die "请用 --token 指定接入令牌（在控制台“监控 Agent”页生成）"
+case "$MODE" in push|pull) ;; *) die "--mode 只能是 push 或 pull" ;; esac
+
+PY=$(find_python) || die "没有找到 Python 3.6 及以上。请先安装 python3（Debian/Ubuntu: apt install python3；CentOS: yum install python3；FreeBSD: pkg install python3），或用 --python 指定路径"
+say "使用 Python：$PY（$("$PY" -c 'import platform; print(platform.python_version())')）"
+
+TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+SRC="$TMP/monitor_agent.py"
+
+if [ -n "$OFFLINE_DIR" ]; then
+  [ -f "$OFFLINE_DIR/monitor_agent.py" ] || die "离线目录里没有 monitor_agent.py：$OFFLINE_DIR"
+  cp "$OFFLINE_DIR/monitor_agent.py" "$SRC"
+else
+  [ -n "$SOURCE" ] || SOURCE="$SERVER/agent/monitor_agent.py"
+  say "下载 Agent：$SOURCE"
+  if command -v curl >/dev/null 2>&1; then
+    if [ "$INSECURE" = "1" ]; then
+      curl -fsSkL "$SOURCE" -o "$SRC"
+    else
+      curl -fsSL "$SOURCE" -o "$SRC"
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if [ "$INSECURE" = "1" ]; then
+      wget --no-check-certificate -qO "$SRC" "$SOURCE"
+    else
+      wget -qO "$SRC" "$SOURCE"
+    fi
+  else
+    die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
+  fi
+fi
+grep -q "MONITOR_AGENT" "$SRC" 2>/dev/null || grep -q "服务器监控 Agent" "$SRC" 2>/dev/null || die "下载的文件不像是 Agent 程序，请检查平台地址"
+"$PY" -m py_compile "$SRC" || die "Agent 程序无法运行（Python 版本过低或文件损坏）"
+
+mkdir -p "$PROGRAM_DIR" "$CONF_DIR" "$STATE_DIR" /var/log
+cp "$SRC" "$PROGRAM_DIR/monitor_agent.py"
+chmod 755 "$PROGRAM_DIR/monitor_agent.py"
+chmod 700 "$CONF_DIR" "$STATE_DIR"
+
+if [ "$MODE" = "pull" ] && [ -n "$RUN_USER" ] && [ "$RUN_USER" != "root" ] && [ "$PULL_PORT" -lt 1024 ] 2>/dev/null; then
+  die "用普通账号运行时拉取端口不能小于 1024"
+fi
+
+if [ -z "$RUN_USER" ]; then
+  RUN_USER="root"
+else
+  if ! id "$RUN_USER" >/dev/null 2>&1; then
+    say "创建运行账号：$RUN_USER"
+    if command -v useradd >/dev/null 2>&1; then
+      useradd -r -s /usr/sbin/nologin -d "$STATE_DIR" "$RUN_USER" 2>/dev/null || \
+        useradd -r -s /sbin/nologin -d "$STATE_DIR" "$RUN_USER"
+    elif command -v adduser >/dev/null 2>&1; then
+      adduser -S -H -s /sbin/nologin "$RUN_USER"
+    elif command -v pw >/dev/null 2>&1; then
+      pw useradd "$RUN_USER" -s /usr/sbin/nologin -d "$STATE_DIR" -c "Monitor Agent"
+    else
+      die "无法创建账号 $RUN_USER，请手动创建或改用 root 运行"
+    fi
+  fi
+  chown -R "$RUN_USER" "$CONF_DIR" "$STATE_DIR" 2>/dev/null || true
+fi
+
+# 方便手工排错：monitor-agent status
+cat > /usr/local/bin/monitor-agent <<EOF
+#!/bin/sh
+exec "$PY" "$PROGRAM_DIR/monitor_agent.py" --config "$CONFIG" "\$@"
+EOF
+chmod 755 /usr/local/bin/monitor-agent
+
+set -- --server "$SERVER" --token "$TOKEN" --mode "$MODE" --pull-port "$PULL_PORT"
+[ -n "$INTERVAL" ] && set -- "$@" --interval "$INTERVAL"
+[ -n "$CA_FILE" ] && set -- "$@" --ca-file "$CA_FILE"
+[ "$INSECURE" = "1" ] && set -- "$@" --insecure
+[ "$NO_SERVICE" = "1" ] && set -- "$@" --no-service
+[ "$RUN_USER" != "root" ] && set -- "$@" --user "$RUN_USER"
+
+say "注册到监控平台…"
+if ! "$PY" "$PROGRAM_DIR/monitor_agent.py" --config "$CONFIG" enroll "$@"; then
+  err "接入失败，请检查："
+  err "  1) 令牌是否已过期、已吊销或已用完（控制台“监控 Agent”页重新生成）"
+  err "  2) 服务器能否访问 ${SERVER}（curl -I ${SERVER}/api/version）"
+  err "  3) 系统时间是否准确（令牌有效期依赖时间）"
+  exit 1
+fi
+
+if [ "$RUN_USER" != "root" ]; then
+  chown "$RUN_USER" "$CONFIG" 2>/dev/null || true
+  chown -R "$RUN_USER" "$STATE_DIR" 2>/dev/null || true
+fi
+
+if [ "$MODE" = "pull" ]; then
+  say ""
+  say "拉取模式：Agent 在 ${PULL_PORT} 端口提供只读接口，请确认防火墙允许监控平台访问该端口。"
+  say "接口使用 Bearer 密钥，建议只在可信网络 / VPN 内使用，或在配置里设置 tls_cert / tls_key 启用 HTTPS。"
+fi
+say ""
+say "完成。常用命令："
+say "  monitor-agent status      查看配置与最近上报"
+say "  monitor-agent once --push 立即上报一次"
+say "  monitor-agent discover    查看识别到的应用和数据库"
+if [ -f /var/log/monitor-agent.log ]; then
+  say "  日志：/var/log/monitor-agent.log"
+elif command -v journalctl >/dev/null 2>&1; then
+  say "  日志：journalctl -u monitor-agent -n 100 --no-pager"
+fi
