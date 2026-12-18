@@ -80,6 +80,10 @@ TOOL_OUT_MAX = 8000           # characters of one tool result sent to the model
 CMD_OUT_MAX = 16 * 1024       # bytes kept from an approved command
 WRITE_TIMEOUT = 120
 TRANSCRIPT_BUDGET = 60000     # characters sent per request; older tool outputs are elided first
+# 2.22.8: a question about the monitored environment gets a fresh overview even when the page sent no context
+DATA_Q = re.compile(r"(服务器|主机|告警|监控|磁盘|内存|CPU|负载|网站|证书|数据库|应用|服务|端口|容器|巡检|运行状况|可用性"
+                    r"|server|host|alert|monitor|disk|memory|cpu|load|website|site|certificate|database|application"
+                    r"|service|port|container|health|uptime)", re.I)
 MAX_RUNNING = 4
 STEPUP_TTL = 600              # approvals within 10 minutes of a successful step-up skip re-verification
 
@@ -1695,6 +1699,9 @@ Tools: list_servers, server_status, alert_history, list_sites, security_baseline
 a command on a server.{config_rule}
 Rules:
 - Base every statement on tool results; never claim a command ran or a fix worked unless a tool result shows it.
+- For any question about the monitored environment (servers, alerts, websites, disks, databases, configuration),
+  call the matching tool before answering. If a tool returns no rows, say which tool you called and what it returned;
+  never say there is no data without a tool result.
 - Prefer read-only inspection. Diagnose first, then propose.
 - {write_rule}
 - Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, iptables -F, userdel, crontab -r ...) unless the
@@ -2046,7 +2053,10 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, s
         if len(stash) != before:
             save_stash(conn, chat_id, stash)
         content = message
-        data = context_data(ctx, user_scope(username, role)) if ctx else None
+        scope_now = user_scope(username, role)
+        data = context_data(ctx, scope_now) if ctx else None
+        if data is None and DATA_Q.search(message):
+            data = context_data("overview", scope_now)
         if data is not None:
             content = message + "\n\n[Page data, JSON]\n" + _clip(data, 24000)
         if isinstance(form, dict) and form:

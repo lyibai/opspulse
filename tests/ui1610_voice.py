@@ -36,6 +36,7 @@ PW = "Pass-admin-12345"
 # 浏览器语音能力由测试注入，避免依赖真实麦克风和语音服务
 SPEECH_STUB = """
 Object.defineProperty(window, 'speechSynthesis', {configurable: true, value: {
+  getVoices(){ return []; },
   speak(u){ window.__spoken = (window.__spoken || []).concat(u.text); window.__last = u;
     setTimeout(()=>{ if(u.onend) u.onend(); }, 250); },
   cancel(){ const u = window.__last; if(u && u.onend) u.onend(); }
@@ -115,7 +116,10 @@ async def run():
         ok = await wait(pg, "!document.querySelector('.ai-msg.bot .ai-speak').classList.contains('on')")
         check("V6 the speaking state clears when playback ends", ok)
 
+        before = await pg.evaluate("(window.__spoken || []).length")
         await pg.click("#aiAutoToggle")
+        check("V7 turning auto-read on reads the current answer at once",
+              await pg.evaluate("(window.__spoken || []).length > %d" % before))
         check("V7 auto-read is remembered", await pg.evaluate(
             "localStorage.getItem('mon_ai_autospeak') === '1' && /自动朗读：开/.test(document.querySelector('#aiAutoToggle').getAttribute('aria-label'))"))
         await pg.click("#aiAutoToggle")

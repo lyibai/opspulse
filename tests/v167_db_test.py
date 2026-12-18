@@ -142,14 +142,41 @@ def main():
     down = server("t-down", "redis", port=1)
     ok, data, err = snmp_probe.collect_device(down)
     check("refused connection -> collection fails with the reason", not ok and "无法连接" in (err or ""), (ok, err))
+    import socket
+    ls = socket.socket()
+    ls.bind(("127.0.0.1", 0))
+    ls.listen(5)
     tcp_ok = server("t-tcp", "redis", port=1)
     sn2 = mdb.snmp_of(tcp_ok)
-    sn2["tcp"] = [13306]                                 # some other port that answers
+    sn2["tcp"] = [ls.getsockname()[1]]                   # some other port that answers
     tcp_ok["snmp"] = mdb.clean_device(sn2)
     ok, data, err = snmp_probe.collect_device(tcp_ok)
+    ls.close()
     check("host reachable but database down -> one crit db alert",
           ok and [a["lv"] for a in alerts.device_alerts(data) if a["key"] == "db"] == ["crit"]
           and not any(a["key"].startswith("tpl:") for a in alerts.device_alerts(data)), (ok, err, data and alerts.device_alerts(data)))
+
+    import db_poll
+    class FakeMy(object):
+        def __init__(self, host, port, user, password, database, tls, timeout):
+            self.tls = tls
+            self.conn_ms = 1
+            self.version = "8.0"
+            if not tls:
+                raise db_poll.DbError("Authentication requires secure connection.")
+        def query(self, q):
+            return []
+        def close(self):
+            pass
+    real = db_poll.CLIENTS["mysql"]
+    db_poll.CLIENTS["mysql"] = FakeMy
+    try:
+        res = db_poll.db_values({"host": "h", "db": {"proto": "mysql", "host": "h", "port": 3306, "user": "u", "password": "p", "tls": False},
+                                 "db_items": [{"key": "up", "parse": "meta", "expr": "up"}]})
+    finally:
+        db_poll.CLIENTS["mysql"] = real
+    check("db: a MySQL server that requires TLS is retried with TLS automatically",
+          res["_db"]["ok"] and res["_db"].get("tls_auto") and res["up"] == 1, res)
 
     # AI assistant: database monitors through add_server
     import ai
@@ -225,6 +252,22 @@ def main():
     win = appdiscover.suggest({"id": "w1", "conn_type": "windows", "host": "10.1.1.8"},
                               {"ports": [{"addr": "0.0.0.0:1433", "proc": "sqlservr.exe"}]}, [])
     check("discover: Windows SQL Server (client on a Linux probe)", win and win[0]["engine"] == "sqlserver" and win[0]["probe"] == "", win)
+    multi = appdiscover.suggest({"id": "web10", "conn_type": "ssh", "host": "10.1.1.10"},
+                                {"ports": [{"addr": "0.0.0.0:3306", "proc": "mysqld"},
+                                           {"addr": "0.0.0.0:3307", "proc": "mysqld"},
+                                           {"addr": "0.0.0.0:6379", "proc": "docker-proxy"}]}, [])
+    check("discover: every database instance on its own port (same engine included)",
+          len([x for x in multi if x["kind"] == "db" and x["engine"] == "mysql"]) == 2, multi)
+    check("discover: docker-proxy on a database port is recognised", any(x.get("engine") == "redis" and x["port"] == 6379 for x in multi), multi)
+    import collector
+    raw = ("@@BEGIN@@\n@@KV@@\nKV|cpus|2\n@@PORTS@@\n"
+           "State Recv-Q Send-Q Local Address:Port Peer Address:PortProcess\n"
+           "LISTEN 0 4096 127.0.0.1:3306 0.0.0.0:* users:((\"mysqld\",pid=1,fd=20))\n"
+           "tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:((\"nginx\",pid=2,fd=6))\n"
+           "@@END@@")
+    cp = collector.parse_remote(raw)
+    check("collector: listening ports keep the address and process name (both ss layouts)",
+          cp and [(x["addr"], x["proc"]) for x in cp["ports"]] == [("127.0.0.1:3306", "mysqld"), ("0.0.0.0:80", "nginx")], cp and cp.get("ports"))
 
     # network devices: SNMP configured over SSH with the administrator's account
     import netcli
