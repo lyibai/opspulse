@@ -38,8 +38,12 @@ PROC_APP = {"nginx": ("nginx.service", "Nginx"), "httpd": ("httpd.service", "Apa
             "php-fpm": ("php-fpm.service", "PHP-FPM"), "haproxy": ("haproxy.service", "HAProxy"),
             "caddy": ("caddy.service", "Caddy"), "traefik": ("traefik.service", "Traefik"),
             "rabbitmq-server": ("rabbitmq-server.service", "RabbitMQ"), "kafka": ("kafka.service", "Kafka"),
-            "tomcat": ("tomcat.service", "Tomcat"), "keepalived": ("keepalived.service", "Keepalived")}
+            "tomcat": ("tomcat.service", "Tomcat"), "keepalived": ("keepalived.service", "Keepalived"),
+            "varnishd": ("varnish.service", "Varnish"), "squid": ("squid.service", "Squid"),
+            "postfix": ("postfix.service", "Postfix"), "dovecot": ("dovecot.service", "Dovecot"),
+            "vsftpd": ("vsftpd.service", "vsftpd"), "jenkins": ("jenkins.service", "Jenkins")}
 WEB_PROCS = ("nginx", "httpd", "apache2", "caddy", "traefik", "haproxy", "w3wp", "system")
+WEB_PORTS = {80: "http", 443: "https", 8000: "http", 8080: "http", 8443: "https", 8888: "http"}
 RE_PROC = re.compile(r'\(\("([^"]+)"')
 
 
@@ -75,12 +79,17 @@ def suggest(server, data, servers, sites=()):
                 have_db.add(("127.0.0.1", int(db.get("port") or 0)))
     out, seen = [], set()
     services = [str(x).lower() for x in data.get("services") or []]
-    for p in data.get("ports") or []:
+    # a port usually has an IPv4 and an IPv6 listener; look at the public one first so a dual-stack database is not
+    # reported as local-only just because 127.0.0.1 came first.
+    ports = sorted(data.get("ports") or [], key=lambda x: _local_only(x.get("addr")))
+    for p in ports:
         port, proc = _port_of(p.get("addr")), _procname(p.get("proc"))
         if not port:
             continue
         app = PROC_APP.get(proc) or (PROC_APP.get("php-fpm") if proc.startswith("php-fpm") else None)
         eng = PROC_DB.get(proc) or (JAVA_PORT_DB.get(port) if proc in ("java", "") else None)
+        if proc == "beam.smp" and port not in (8091, 8092, 11210, 11211):
+            eng = None                              # Erlang: RabbitMQ, not only Couchbase
         if not eng and not app:                     # docker-proxy / hidden process: fall back to the well-known DB port
             eng = PORT_DB.get(port)
         if proc == "mysqld" and any(x.startswith("mariadb") for x in services):
@@ -103,9 +112,12 @@ def suggest(server, data, servers, sites=()):
             if unit not in watched["services"] and server.get("conn_type") != "windows":
                 out.append({"kind": "svc", "name": unit, "label": app[1], "port": port,
                             "text": "%s 服务（%s）" % (app[1], unit)})
-        if port in (80, 443) and proc in WEB_PROCS + ("",) and not _local_only(p.get("addr")) and ("site", port) not in seen:
+        if (port in WEB_PORTS and proc in WEB_PROCS + ("", "java", "node", "python", "python3", "dotnet")
+                and not _local_only(p.get("addr")) and ("site", port) not in seen):
             seen.add(("site", port))
-            url = "%s://%s/" % ("https" if port == 443 else "http", host)
+            sch = WEB_PORTS[port]
+            web_host = host if port in (80, 443) else "%s:%d" % (host, port)
+            url = "%s://%s/" % (sch, web_host)
             if not any(str(x.get("url") or "").rstrip("/") == url.rstrip("/") for x in sites):
                 out.append({"kind": "site", "url": url, "port": port, "text": "网站 %s" % url})
     for c in data.get("containers") or []:
