@@ -1245,8 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
             data = customize.skill_zip()
             return self.send(200, data, "application/zip", cache="no-cache", headers={
                 "Content-Disposition": 'attachment; filename="twin-screen-designer.zip"'})
-        if path == "/api/admin/discover/networks":           # 2.25: 本机网段，用于扫描预填
-            return self.send(200, {"subnets": netdiscover.local_subnets()})
+        if path.startswith("/api/admin/discover/"):          # 2.25/2.26: 内网扫描
+            return self.discover_admin_get(u, path, q)
         if path.startswith("/api/admin/agent"):
             return self.agent_admin_get(u, path)
         if path.startswith("/api/admin/hostagent"):          # 1.7: installed agents and access tokens
@@ -3592,11 +3592,82 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, {"servers": servers, "public_key": mdb.public_key(), "last_cycle": int(last_cycle or 0),
                                "thr_defaults": {k: acfg["defaults"][k] for k in alerts.METRIC_KEYS}})
 
+    def discover_admin_get(self, u, path, q):
+        """2.25/2.26: 扫描历史、对比、配置、变更与任务进度。"""
+        if path == "/api/admin/discover/networks":
+            return self.send(200, {"subnets": netdiscover.local_subnets()})
+        conn = mdb.connect()
+        try:
+            netdiscover.ensure_schema(conn)
+            if path == "/api/admin/discover/history":
+                return self.send(200, {"scans": netdiscover.list_scans(conn, int(q.get("limit") or 20))})
+            m = re.match(r"^/api/admin/discover/history/([0-9a-f]{16})(/diff|/export\.csv)?$", path)
+            if m:
+                sid, tail = m.group(1), m.group(2) or ""
+                if tail == "/diff":
+                    return self.send(200, netdiscover.scan_diff(conn, sid, str(q.get("against") or "")))
+                scan = netdiscover.get_scan(conn, sid)
+                if tail == "/export.csv":
+                    return self.send(200, netdiscover.scan_csv(scan), "text/csv; charset=utf-8", cache="no-cache",
+                                     headers={"Content-Disposition": 'attachment; filename="discovery-%s.csv"' % sid})
+                return self.send(200, scan)
+            if path == "/api/admin/discover/profiles":
+                return self.send(200, {"profiles": netdiscover.list_profiles(conn)})
+            if path == "/api/admin/discover/changes":
+                return self.send(200, {"changes": netdiscover.list_changes(conn, int(q.get("limit") or 50),
+                                                                           q.get("unseen") in ("1", "true")),
+                                       "unseen": netdiscover.changes_summary(conn)})
+            m = re.match(r"^/api/admin/discover/jobs/([0-9a-f]{12})$", path)
+            if m:
+                return self.send(200, netdiscover.get_job(m.group(1)))
+        finally:
+            conn.close()
+        raise HttpError(404, "接口不存在")
+
     def discover_admin_post(self, u, path, data):
         """2.25: 内网扫描与批量接入（先扫描识别，确认后再写入）。"""
         if u.get("role") != "admin":
             raise HttpError(403, "需要管理员权限")
         try:
+            if path == "/api/admin/discover/jobs":
+                j = netdiscover.start_job(data.get("cidr"), str(data.get("scope") or "standard"),
+                                          str(data.get("community") or ""), str(data.get("exclude") or ""),
+                                          u["username"])
+                return self.send(200, j)
+            m = re.match(r"^/api/admin/discover/jobs/([0-9a-f]{12})/cancel$", path)
+            if m:
+                return self.send(200, netdiscover.cancel_job(m.group(1)))
+            if path == "/api/admin/discover/profiles":
+                conn = mdb.connect()
+                try:
+                    netdiscover.ensure_schema(conn)
+                    pid = netdiscover.save_profile(conn, data, u["username"])
+                finally:
+                    conn.close()
+                self.audit(u, "discovery_profile", pid, {"name": data.get("name"), "cidr": data.get("cidr"),
+                                                         "interval": data.get("interval_hours"),
+                                                         "enabled": bool(data.get("enabled", True))})
+                return self.send(200, {"ok": True, "id": pid})
+            m = re.match(r"^/api/admin/discover/profiles/([0-9a-f]{12})/(delete|run)$", path)
+            if m:
+                conn = mdb.connect()
+                try:
+                    netdiscover.ensure_schema(conn)
+                    if m.group(2) == "delete":
+                        netdiscover.delete_profile(conn, m.group(1))
+                        self.audit(u, "discovery_profile_delete", m.group(1), {})
+                        return self.send(200, {"ok": True})
+                    return self.send(200, netdiscover.run_profile(conn, m.group(1), u["username"]))
+                finally:
+                    conn.close()
+            if path == "/api/admin/discover/changes/seen":
+                conn = mdb.connect()
+                try:
+                    netdiscover.ensure_schema(conn)
+                    netdiscover.mark_changes_seen(conn, data.get("ids"))
+                finally:
+                    conn.close()
+                return self.send(200, {"ok": True})
             if path.endswith("/scan"):
                 r = netdiscover.scan(data.get("cidr"), str(data.get("scope") or "standard"),
                                      str(data.get("community") or ""))
@@ -5678,11 +5749,13 @@ def main():
         ai.reset_stale(conn)
         uploads.reset_stale(conn)
         agentapi.reset_stale(conn)
+        netdiscover.ensure_schema(conn)
     finally:
         conn.close()
     SECRET = load_secret()
     t = threading.Thread(target=watchdog, daemon=True)
     t.start()
+    netdiscover.start_scheduler()
     host = os.environ.get("MONITOR_BIND", "127.0.0.1")
     server = ThreadedHTTPServer((host, PORT), Handler)
     print("webapp listening on %s:%d" % (host, PORT), flush=True)
