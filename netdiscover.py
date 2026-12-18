@@ -109,18 +109,31 @@ def parse_range(text):
 
 
 def local_subnets():
-    """平台所在服务器上的 IPv4 网段，用于页面预填。"""
+    """平台所在服务器上的 IPv4 网段，用于页面预填（跳过 docker / 容器 / 隧道等虚拟网卡）。"""
     out = []
+    virtual = ("docker", "br-", "veth", "virbr", "tun", "tap", "cni", "flannel", "cali", "tailscale", "wg", "lo")
     try:
         rc, txt, _ = mdb.run(["ip", "-4", "-o", "addr", "show"], timeout=5)
         if rc == 0:
             for line in txt.splitlines():
+                m = re.match(r"\d+:\s+([^:@\s]+)", line)
+                name = m.group(1) if m else ""
+                if name.startswith(virtual):
+                    continue
                 m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", line)
-                if m and not m.group(1).startswith("127."):
-                    try:
-                        out.append(str(ipaddress.ip_interface(m.group(1) + "/" + m.group(2)).network))
-                    except ValueError:
-                        pass
+                if not m:
+                    continue
+                ip, plen = m.group(1), int(m.group(2))
+                if ip.startswith("127.") or ip.startswith("169.254.") or plen >= 31:
+                    continue
+                if ip.startswith("100."):                 # CGNAT / Tailscale 常用段
+                    continue
+                try:
+                    net = (ipaddress.ip_network(ip + "/24", strict=False) if plen < 22
+                           else ipaddress.ip_interface(ip + "/" + str(plen)).network)
+                    out.append(str(net))
+                except ValueError:
+                    pass
     except Exception:
         pass
     if not out:
