@@ -31,7 +31,7 @@ M.views.screens = {
       el.innerHTML = (M.twinTabs ? M.twinTabs('screens') : '') + `
         <div class="section"><div class="section-head"><h2>IT 信息系统运行状态监控中心</h2>
           <span class="muted" style="font-size:12px">投到会议室 / 值班室大屏的监控画面；打开后按 F 全屏，窗口大小不同也会自动铺满</span>
-          <div class="tools admin-only-x"><button class="btn primary" type="button" id="scNew" hidden>＋ 新建大屏</button></div></div>
+          <div class="tools admin-only-x"><button class="btn" type="button" id="scAiNew" hidden>✦ AI 设计</button><button class="btn primary" type="button" id="scNew" hidden>＋ 新建大屏</button></div></div>
           <div class="sc-grid" id="scList"><div class="empty">加载中…</div></div></div>
         <div class="section" id="scShareSec" hidden><div class="section-head"><h2>分享链接</h2>
           <span class="muted" style="font-size:12px">不用登录就能打开大屏，适合长期挂在电视墙上；可设访问密码、有效期和多屏轮播</span>
@@ -40,6 +40,7 @@ M.views.screens = {
           <div class="callout" style="margin-top:12px">分享链接里看到的数据与创建它的管理员一致；为安全起见不显示采集错误详情、工单描述和值班电话（可单独允许显示值班电话）。
             地址后加 <code>?theme=glacier</code> 可固定色系（cyan / violet / emerald / amber / glacier），加 <code>?rotate=60</code> 可每 60 秒轮播。</div></div>`;
       el.querySelector('#scNew').addEventListener('click', newScreen);
+      el.querySelector('#scAiNew').addEventListener('click', ()=>aiDesign());
       el.querySelector('#scShareNew').addEventListener('click', ()=>shareForm(null));
       el.querySelector('#scList').addEventListener('click', onCard);
       el.querySelector('#scShares').addEventListener('click', onShare);
@@ -54,6 +55,7 @@ async function load(){
   const r = await guard(()=>M.api('/api/screens')); if(!r || !B.el) return;
   B.data = r;
   B.el.querySelector('#scNew').hidden = !r.can_edit;
+  B.el.querySelector('#scAiNew').hidden = !r.can_edit;
   B.el.querySelector('#scShareSec').hidden = !r.can_edit;
   renderList();
   if(r.can_edit){ const s = await guard(()=>M.api('/api/admin/screens/shares')); B.shares = (s && s.shares) || []; renderShares(); }
@@ -72,12 +74,14 @@ function renderList(){
     <div class="sc-act"><a class="btn sm primary" href="/screen/${esc(s.id)}" target="_blank" rel="noopener">打开</a>
       ${r.can_edit ? `<a class="btn sm" href="/screen/${esc(s.id)}?edit=1" target="_blank" rel="noopener">拖拽编辑</a>
       <button class="btn sm" type="button" data-copy="${esc(s.id)}">复制</button><button class="btn sm" type="button" data-share="${esc(s.id)}">分享</button>
-      <a class="btn sm" href="#/ai?q=${encodeURIComponent('请帮我调整大屏「' + s.name + '」（ID：' + s.id + '）。先用 get_screen 读取当前布局，再按下面的要求用 save_screen 提交完整布局：\n')}">AI 设计</a>
+      <button class="btn sm" type="button" data-ai="${esc(s.id)}">AI 设计</button>
       <button class="btn sm danger" type="button" data-del="${esc(s.id)}" data-name="${esc(s.name)}">删除</button>` : ''}</div></div>`).join('');
 }
 async function onCard(e){
   const b = e.target.closest('button'); if(!b) return;
-  if(b.dataset.copy){
+  if(b.dataset.ai){
+    aiDesign(b.dataset.ai, b);
+  }else if(b.dataset.copy){
     const src = B.data.screens.find(s => s.id === b.dataset.copy);
     const r = await guard(()=>M.api('/api/admin/screens', {copy_from:src.id, name:(src.name + ' 副本').slice(0, 40)}), b);
     if(r){ M.toast('已复制'); load(); }
@@ -101,6 +105,68 @@ function newScreen(){
       finally{ btn.disabled = false; }
     }}]});
   return d;
+}
+
+/* ---------------- AI 设计 ---------------- */
+async function aiDesign(sid, btn){
+  const r = await guard(()=>M.api('/api/admin/screens/ai-design'), btn);
+  if(!r) return;
+  const target = sid ? (B.data.screens || []).find(s => s.id === sid) : null;
+  if(sid && !target){ M.toast('大屏不存在，请刷新列表', 'err'); return; }
+  const currentTheme = target ? (target.cfg.theme || 'auto') : 'cyan';
+  const ai = r.ai || {}, can = !!(ai.enabled && ai.write && ai.config);
+  let notice = '将启动一个新的 AI 对话。AI 会读取组件目录并提交 save_screen 完整配置；只有经你人工审批后才会保存，此对话框不会直接生成或修改大屏。';
+  if(!ai.enabled) notice = 'AI 助手未启用或没有可用模型。请先在模型设置中添加、测试并启用模型；当前不会生成或保存大屏。';
+  else if(!ai.write) notice = '当前未允许 AI 写入。请在模型设置中开启写入能力后再发送；当前不会生成或保存大屏。';
+  else if(!ai.config) notice = '当前未允许 AI 修改平台配置，无法调用 save_screen。请在模型设置中开启“允许 AI 提出平台配置变更”；当前不会生成或保存大屏。';
+  const d = M.dialog({title:target ? 'AI 设计 · 修改大屏' : 'AI 设计 · 新建大屏', wide:true, ai:false, html:`
+    <div class="callout">${target ? `目标：只能修改「${esc(target.name)}」（ID：<code>${esc(target.id)}</code>），不得新建或改动其他大屏。` : '目标：新建一块大屏，不得覆盖、修改或删除其他大屏。'}</div>
+    <div class="callout ${can ? '' : 'warn'}">${esc(notice)} ${can ? '' : '<a class="btn sm" href="#/ai?settings=1" id="scAiSettings">⚙ 模型设置</a>'}</div>
+    <div class="field"><label>参考样式（默认全局总览）</label>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">${(r.templates || []).map(t=>`
+        <label class="panel" data-style-card="${esc(t.id)}" style="padding:8px;margin:0;cursor:pointer;border-color:${t.id === 'overview' ? 'var(--accent)' : 'var(--border)'}">
+          <span style="display:flex;align-items:center;gap:6px;margin-bottom:7px"><input type="radio" name="scAiStyle" value="${esc(t.id)}" ${t.id === 'overview' ? 'checked' : ''}> <b>${esc(t.name)}</b></span>
+          ${thumb(t.cfg)}</label>`).join('')}</div>
+      <span class="hint">缩略图只用于选择布局风格；发送时会附上所选 demo 经校验的完整 JSON。</span></div>
+    <div class="field"><label for="scAiPrompt">设计提示词（可编辑）</label>
+      <textarea class="input" id="scAiPrompt" rows="12" maxlength="2800">${esc(r.prompt || '')}</textarea>
+      <span class="hint">默认内容来自当前真实监控概况、分组、对象与网站清单，不包含账号、密码、令牌或密钥；请勿在补充需求中填写这些信息。</span></div>
+    <div class="field"><label for="scAiExtra">补充需求（可选）</label>
+      <textarea class="input" id="scAiExtra" rows="3" maxlength="500" placeholder="例如：突出核心数据库与官网，减少工单组件，标题为“华东运营中心”"></textarea></div>
+    <div class="field"><label for="scAiTheme">色系</label><select class="input" id="scAiTheme">${Object.entries(r.themes || {}).map(([k,n])=>
+      `<option value="${esc(k)}" ${k === currentTheme ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+    <div class="form-err" id="scAiErr"></div>`,
+    buttons:[{label:'取消'}, {label:'发送给 AI', cls:'primary', disabled:!can, onClick:async (dd, sendBtn)=>{
+      const body = dd.body, err = body.querySelector('#scAiErr');
+      const prompt = body.querySelector('#scAiPrompt').value.trim(), extra = body.querySelector('#scAiExtra').value.trim();
+      const theme = body.querySelector('#scAiTheme').value, selected = body.querySelector('input[name=scAiStyle]:checked');
+      const style = (r.templates || []).find(t => t.id === (selected ? selected.value : 'overview'));
+      if(!prompt){ err.textContent = '请填写设计提示词'; return; }
+      if(!style){ err.textContent = '请选择参考样式'; return; }
+      const goal = target ?
+        `请修改现有大屏「${target.name}」（ID：${target.id}）。只能使用 save_screen 更新这个 ID，先调用 get_screen 读取当前配置；保留当前名称，除非我另有要求。不得新建、覆盖、修改或删除任何其他大屏。` :
+        '请新建一块大屏。不得覆盖、修改或删除任何其他大屏，包括参考样式对应的内置 demo；save_screen 的 id 可留空由系统分配，或使用一个未占用的新 ID。';
+      const parts = [goal, prompt,
+        `请先调用 get_screens 获取组件目录与完整布局规则，再按规则设计并调用 save_screen 提交完整合法配置。保存必须等待我人工审批，不要声称在审批前已经保存。色系使用 ${(r.themes || {})[theme] || theme}（theme=${theme}）。`,
+        '只能依据上方真实监控清单和 inventory 上下文选择展示内容，不得编造数据；没有数据时保留正常空状态。'];
+      if(extra) parts.push('补充需求：' + extra);
+      const message = parts.join('\n\n') + `\n\n参考样式「${style.name}」的完整 JSON（仅作布局与视觉参考，不是可直接保存的目标配置）：\n` + JSON.stringify(style.cfg);
+      if(message.length > 4000){ err.textContent = `提示词与参考配置共 ${message.length} 字，超过 4000 字；请精简提示词或补充需求。`; return; }
+      sendBtn.disabled = true; err.textContent = '正在创建 AI 会话…';
+      try{
+        const x = await M.api('/api/ai/ask', {chat_id:'', message, ctx:'inventory', lang:(window.I18N && window.I18N.lang) || 'zh'});
+        dd.close(true); M.toast('已发送给 AI；大屏保存仍需人工审批');
+        location.hash = '#/ai?c=' + encodeURIComponent(x.chat_id);
+      }catch(e){
+        if(e instanceof M.AuthError){ dd.close(true); M.handleError(e); return; }
+        err.textContent = e.message;
+      }finally{ sendBtn.disabled = false; }
+    }}]});
+  const settings = d.body.querySelector('#scAiSettings');
+  if(settings) settings.addEventListener('click', ()=>d.close(true));
+  d.body.querySelectorAll('input[name=scAiStyle]').forEach(input=>input.addEventListener('change', ()=>{
+    d.body.querySelectorAll('[data-style-card]').forEach(card=>{ card.style.borderColor = card.dataset.styleCard === input.value ? 'var(--accent)' : 'var(--border)'; });
+  }));
 }
 
 /* ---------------- 分享链接 ---------------- */
