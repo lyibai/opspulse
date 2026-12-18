@@ -48,6 +48,8 @@ import tickets
 import groups as grp
 import history
 import appdiscover
+import customize
+import guide
 import hostagent
 import dbtemplates
 import snmp_probe
@@ -1145,6 +1147,8 @@ class Handler(BaseHTTPRequestHandler):
         if msg:
             raise HttpError(403, msg)
         sc = self.scope(u)
+        if path == "/api/guide":                            # 2.24: 使用说明（所有登录用户可看）
+            return self.send(200, guide.public())
         if path == "/api/me/identities":                    # v2.17
             conn = mdb.connect()
             try:
@@ -1332,6 +1336,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if u["role"] != "admin":
             return self.manager_get(u, sc, path, q)
+        if path == "/api/admin/custom/skill.zip":            # 2.24: 定制 skill 下载
+            data = customize.skill_zip()
+            return self.send(200, data, "application/zip", cache="no-cache", headers={
+                "Content-Disposition": 'attachment; filename="twin-screen-designer.zip"'})
         if path == "/api/admin/nodes":                                   # 2.0: collector nodes
             return self.nodes_admin(u, path)
         if path.startswith("/api/admin/agent"):
@@ -1679,7 +1687,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
         data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
-                                               path.startswith("/api/admin/screens") or path.startswith("/api/admin/twins")) and u["role"] == "admin" else MAX_BODY)
+                                               path.startswith("/api/admin/screens") or path.startswith("/api/admin/twins") or
+                                               path.startswith("/api/admin/custom")) and u["role"] == "admin" else MAX_BODY)
         msg = demo.post_denied(u["username"], path, data)               # 1.4.1: demo visitors
         if msg:
             raise HttpError(403, msg)
@@ -1739,6 +1748,8 @@ class Handler(BaseHTTPRequestHandler):
         msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
         if msg:
             raise HttpError(403, msg)
+        if path.startswith("/api/admin/custom"):                         # 2.24: 定制大屏与数字孪生
+            return self.custom_admin_post(u, path, data)
         if path.startswith("/api/admin/screens"):
             return self.screens_admin_post(u, path, data)
         if path.startswith("/api/admin/twins"):                          # 1.6.0: digital twin
@@ -1921,6 +1932,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/watch$", path)
         if m:
             return self.server_watch(u, m.group(1), data)
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/agent$", path)          # 2.24: 给已有对象接入 Agent
+        if m:
+            return self.server_agent(u, m.group(1), data)
         m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/(update|delete|test|deploy|trust-hostkey)$", path)
         if m:
             return self.server_action(u, m.group(1), m.group(2), data)
@@ -3680,7 +3694,9 @@ class Handler(BaseHTTPRequestHandler):
         except mdb.ValidationError as e:
             raise HttpError(400, str(e))
         if s["conn_type"] == "agent":
-            raise HttpError(400, "Agent 类型的监控对象由被监控服务器安装 Agent 后自动注册，不需要手动添加")
+            is_agent = True
+        else:
+            is_agent = False
         _, s["group_id"] = self.group_arg(u, data)
         password = str(data.get("password", ""))
         steps = []
@@ -3704,7 +3720,10 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         if not s["node"]:
             self.check_probe(s)
-        if s["node"]:                                                  # 2.0: the node reaches it, the central server may not
+        if is_agent:
+            steps.append({"step": "创建 Agent 接入对象", "ok": True,
+                          "message": "已创建；安装 Agent 后自动上线（不需要 SSH 账号）"})
+        elif s["node"]:                                                  # 2.0: the node reaches it, the central server may not
             steps.append({"step": "由采集节点 %s 采集" % s["node"], "ok": True,
                           "message": "中心服务器不直接连接；请把节点的监控公钥加到这台服务器（见 系统 → 采集节点）"})
         elif demo.DEMO:                                                # 1.4.1: nothing is contacted; the simulator fills in data
@@ -3747,10 +3766,22 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
         steps.append({"step": "保存并通知采集", "ok": True, "message": "已加入监控，约 10 秒后出现首次数据"})
+        agent_info = None
+        if is_agent:                                        # 2.24: 生成绑定这台对象的一次性安装命令
+            conn = mdb.connect()
+            try:
+                tok = hostagent.attach(conn, s, data.get("agent_mode"), data.get("pull_port"), u["username"])
+            finally:
+                conn.close()
+            agent_info = {"token": tok["token"], "mode": tok["mode"], "pull_port": tok["pull_port"],
+                          "commands": hostagent.commands_for(self.agent_base_url(), tok["token"],
+                                                             tok["mode"], tok["pull_port"])}
+            steps.append({"step": "生成 Agent 安装命令", "ok": True,
+                          "message": "安装命令只显示这一次，请复制到服务器上执行"})
         self.audit(u, "server_create", s["id"], dict({k: s[k] for k in ("name", "conn_type", "host", "port", "user", "jump")},
                                                      **({k: v for k, v in mdb.snmp_of(s).items() if k in ("probe", "template", "ping", "tcp", "snmp_on")}
                                                         if s["snmp"] else {})))
-        self.send(200, {"ok": True, "steps": steps})
+        self.send(200, {"ok": True, "steps": steps, "agent": agent_info})
 
     # ---- groups and delegated management (v2.13)
     def admin_servers(self, sc):
@@ -4305,6 +4336,74 @@ class Handler(BaseHTTPRequestHandler):
             self.audit(u, "server_delete", sid, {"remove_key": bool(data.get("remove_key")),
                                                  "purge_history": bool(data.get("purge_history"))})
             return self.send(200, {"ok": True, "steps": steps})
+
+    def server_agent(self, u, sid, data):
+        """2.24: 从一个已有的监控对象接入 Agent —— 生成绑定该对象的一次性命令，必要时用现有 SSH 直接推送安装。
+        安装成功前这台对象仍按原方式采集，不会因为推送失败而中断监控。"""
+        conn = mdb.connect()
+        try:
+            s = mdb.get_server(conn, sid)
+            if not s:
+                raise HttpError(404, "服务器不存在")
+            if s["conn_type"] in ("snmp", "device"):
+                raise HttpError(400, "网络设备、数据库等对象不能用 Agent 接入；请选择 Linux / Windows 服务器")
+            mode = "pull" if data.get("mode") == "pull" else "push"
+            port = data.get("pull_port") or 9100
+            tok = hostagent.attach(conn, s, mode, port, u["username"])
+        finally:
+            conn.close()
+        cmds = hostagent.commands_for(self.agent_base_url(), tok["token"], mode, port)
+        steps = [{"step": "生成一次性接入令牌", "ok": True,
+                  "message": "令牌只显示这一次，安装完成后自动作废"}]
+        if data.get("install"):
+            if s["conn_type"] != "ssh":
+                steps.append({"step": "自动推送安装", "ok": False,
+                              "message": "这台对象不是 Linux（SSH）类型，无法自动推送，请按下面的命令手动安装"})
+            else:
+                ok, msg, out = hostagent.push_install(s, self.agent_base_url(), tok["token"], mode, port)
+                steps.append({"step": "自动推送并安装 Agent", "ok": ok, "message": msg, "output": out})
+        ok = all(x.get("ok") for x in steps)
+        self.audit(u, "server_agent_attach", sid, {"mode": mode, "pull_port": port, "install": bool(data.get("install")), "ok": ok})
+        return self.send(200, {"ok": ok, "server_id": sid, "mode": mode, "pull_port": port,
+                               "token": tok["token"], "commands": cmds, "steps": steps})
+
+    # ---- 2.24 customization package
+    def custom_admin_post(self, u, path, data):
+        try:
+            if path == "/api/admin/custom/export":
+                ids = data.get("ids") if isinstance(data.get("ids"), list) else None
+                conn = mdb.connect()
+                try:
+                    pkg = customize.export_package(conn, ids, bool(data.get("screen", True)),
+                                                   bool(data.get("twin", True)), str(data.get("title") or "")[:60],
+                                                   str(data.get("theme") or "auto"), data.get("refresh") or 30,
+                                                   data.get("request") if isinstance(data.get("request"), dict) else {},
+                                                   u["username"])
+                finally:
+                    conn.close()
+                self.audit(u, "custom_export", "", {"servers": len(pkg["servers"]), "screens": len(pkg["screens"]),
+                                                    "twins": len(pkg["twins"])})
+                return self.send(200, {"ok": True, "package": pkg,
+                                       "filename": "opspulse-custom-%s.json" % time.strftime("%Y%m%d-%H%M")})
+            if path == "/api/admin/custom/preview":
+                conn = mdb.connect()
+                try:
+                    out = customize.preview(data.get("package"), conn)
+                finally:
+                    conn.close()
+                return self.send(200, out)
+            if path == "/api/admin/custom/apply":
+                conn = mdb.connect()
+                try:
+                    out = customize.apply(conn, data.get("package"), u["username"])
+                finally:
+                    conn.close()
+                self.audit(u, "custom_apply", "", {"screens": [x["id"] for x in out["screens"]],
+                                                   "twins": [x["id"] for x in out["twins"]]})
+                return self.send(200, out)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        raise HttpError(404, "not found")
 
     # ---- alert & notification settings
     def save_settings(self, u, data):
@@ -5239,6 +5338,22 @@ def apply_config(username, tool, args, secrets):
         if tool == "add_site":
             h.admin_post(u, "/api/admin/sites", {k: a[k] for k in ("name", "url", "keyword", "cert_warn", "cert_crit") if k in a})
             return True, "已添加网站检查：%s" % a.get("url")
+        if tool == "apply_customization":               # 2.24: AI 一次性生成大屏 + 数字孪生
+            want_screen = bool(a.get("screen", True))
+            want_twin = bool(a.get("twin", True))
+            if not want_screen and not want_twin:
+                want_screen = True
+            conn = mdb.connect()
+            try:
+                pkg = customize.export_package(conn, a.get("servers") if isinstance(a.get("servers"), list) else None,
+                                               want_screen, want_twin, str(a.get("title") or ""),
+                                               str(a.get("theme") or "auto"), a.get("refresh") or 30, {}, username)
+                res = customize.apply(conn, pkg, username)
+            finally:
+                conn.close()
+            return True, "已生成 %d 块大屏（%s）、%d 个数字孪生站点（%s）" % (
+                len(res["screens"]), "、".join(x["name"] for x in res["screens"]) or "无",
+                len(res["twins"]), "、".join(x["name"] for x in res["twins"]) or "无")
         if tool == "save_screen":                       # 1.4.0
             sid = str(a.get("id") or "")
             body = {k: a[k] for k in ("name", "title", "subtitle", "theme", "accent", "refresh", "ticker", "rows", "widgets") if k in a}

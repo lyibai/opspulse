@@ -38,7 +38,7 @@ const ROUTES = {
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  hostagent:{title:'监控 Agent',admin:true}, system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'},
+  hostagent:{title:'监控 Agent',admin:true}, system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'}, guide:{title:'使用说明'}, custom:{title:'定制服务'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -509,6 +509,7 @@ function route(){
   document.body.classList.remove('nav-open');
   document.body.dataset.page = r;
   if(r !== 'overview' && views[r]) views[r].enter($('view-'+r), new URLSearchParams(qs || ''));
+  applyFieldTips($('view-'+r));
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -589,6 +590,7 @@ function dialog(opt){
   const oldBody = $('dlgBody'), fresh = oldBody.cloneNode(false);    // 新的 body：不残留上一个弹窗的事件监听
   oldBody.replaceWith(fresh);
   $('dlgBody').innerHTML = opt.html || '';
+  applyFieldTips($('dlgBody'));
   const d = {
     body: $('dlgBody'),
     close(silent){
@@ -1930,6 +1932,109 @@ document.addEventListener('focusin', e=>{ const el=appNameOf(e.target); if(el &&
 document.addEventListener('focusout', e=>{ if(tipMode==='anchor' && e.target===tipEl) hideTip(); });
 document.addEventListener('click', e=>{ const el=appNameOf(e.target); if(el){ if(el.dataset.svc || el.dataset.ctr) return; if(lastPtr!=='mouse'){ showTip(el,'anchor'); placeAtElement(el); } return; } if(tipMode==='anchor') hideTip(); });
 document.addEventListener('scroll', ()=>{ if(!tipBox.hidden) hideTip(); }, {passive:true, capture:true});
+
+/* ============================== 11.6 使用说明与字段提示（2.24） ============================== */
+/* 字段提示：按标签文字匹配，所有表单和页面都生效，不需要逐个模板加属性 */
+const FIELD_TIPS = {
+  '显示名称': '在列表、告警、大屏里显示的名字，建议带上机房或用途，如“腾讯云-3 香港”。',
+  '服务器 ID': '对象的唯一标识，只能用小写字母、数字和连字符；创建后不能修改。',
+  '分组': '对象所属分组，决定哪些账号能看到它，也是大屏和数字孪生自动分区的依据。',
+  '采集方式': '平台用哪种方式取数据：能 SSH 用 Linux / Windows；不能给账号用监控 Agent；网络设备用 SNMP。',
+  '地址 / 域名': '目标服务器的 IP 或域名。选监控 Agent 时可以留空，由 Agent 注册时自动上报。',
+  '设备地址': 'UPS、打印机、NAS、BMC 等设备的 IP 或域名。',
+  'SSH 端口': '目标服务器 SSH 服务的端口，默认 22；改过端口或经端口映射时按实际填写。',
+  '登录账号': '平台登录目标服务器使用的账号，建议使用专用的只读监控账号。',
+  '跳板机': '目标服务器在内网时，填写能到达它的跳板机，格式为 账号@地址:端口。',
+  '备注': '只作说明用，会显示在监控对象列表里。',
+  '只读团体字（community）': 'SNMP v2c 的只读团体字，相当于查询密码；请设为只读并限制来源 IP。',
+  '厂商': '选择厂商后会套用对应的 SNMP 指标。',
+  '采集位置': '设备在内网时，选同网段已监控的 Linux 服务器做探针，由它代为查询。',
+  '检测位置': 'Ping、TCP、HTTP 等检测从平台发起，还是从内网探针发起。',
+  '监控模板': '决定采集哪些指标和默认阈值，选好后还可以逐项微调。',
+  '拉取端口': '仅“平台拉取”方式使用：Agent 在本机监听这个端口，平台每 5 分钟来取一次。',
+};
+function tipFor(label){
+  const t = String(label || '').replace(/[：:*＊\s]+$/g, '').trim();
+  if(!t || t.length > 24) return '';
+  if(FIELD_TIPS[t]) return FIELD_TIPS[t];
+  if(/警告|阈值/.test(t)) return '达到该值时产生警告级告警；留空表示沿用默认值。';
+  if(/严重|紧急/.test(t)) return '达到该值时产生严重级告警，并立即通知。';
+  if(/端口$/.test(t)) return '服务监听的端口，按实际情况填写。';
+  if(/周期|间隔/.test(t)) return '每隔多久采集或刷新一次；数值越小越实时，负载也越高。';
+  if(/保留/.test(t)) return '超过这个天数的历史数据会被自动清理。';
+  return '';
+}
+function applyFieldTips(root){
+  if(!root || !root.querySelectorAll) return;
+  root.querySelectorAll('label').forEach(l=>{
+    if(l.dataset.tip || l.querySelector('input[type=checkbox],input[type=radio]')) return;
+    const tip = tipFor(l.textContent);
+    if(tip) l.dataset.tip = tip;
+  });
+}
+const fieldTipOf = e => (e.target && e.target.closest) ? e.target.closest('[data-tip]') : null;
+function showFieldTip(el){
+  tipEl = el; tipMode = 'field';
+  tipBox.innerHTML = `<div class="tip-desc">${esc(el.dataset.tip)}</div>`;
+  tipBox.hidden = false;
+  el.setAttribute('aria-describedby', 'appTip');
+}
+document.addEventListener('pointerover', e=>{
+  if(e.pointerType !== 'mouse') return;
+  const el = fieldTipOf(e);
+  if(!el || el === tipEl || appNameOf(e.target)) return;
+  showFieldTip(el); placeAtPointer(e.clientX, e.clientY);
+});
+document.addEventListener('pointermove', e=>{ if(e.pointerType === 'mouse' && tipMode === 'field' && !tipBox.hidden) placeAtPointer(e.clientX, e.clientY); });
+document.addEventListener('pointerout', e=>{
+  if(e.pointerType !== 'mouse' || tipMode !== 'field') return;
+  const el = fieldTipOf(e);
+  if(el && el === tipEl && !el.contains(e.relatedTarget)) hideTip();
+});
+document.addEventListener('focusin', e=>{
+  if(tipMode === 'field') return;
+  const el = fieldTipOf(e);
+  if(el && !appNameOf(e.target)){ showFieldTip(el); placeAtElement(el); }
+});
+document.addEventListener('focusout', e=>{ if(tipMode === 'field' && e.target === tipEl) hideTip(); });
+
+/* 使用说明页面：内容来自 /api/guide，支持搜索 */
+let guideCache = null;
+function guideBodyHtml(s){
+  const paras = String(s.body || '').split(/\n\n+/).map(p=>`<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+  const steps = (s.steps && s.steps.length) ? `<ol class="guide-steps">${s.steps.map(x=>`<li>${esc(x)}</li>`).join('')}</ol>` : '';
+  return paras + steps;
+}
+function renderGuideList(box, q){
+  const kw = String(q || '').trim().toLowerCase();
+  const secs = (guideCache ? guideCache.sections : []).filter(s=>!kw ||
+    (s.title + ' ' + s.summary + ' ' + (s.tags || []).join(' ') + ' ' + s.body).toLowerCase().includes(kw));
+  if(!secs.length){ box.innerHTML = '<div class="callout">没有找到相关说明，换个关键词试试，或直接问 AI 助手。</div>'; return; }
+  const groups = (guideCache ? guideCache.groups : []).filter(g=>secs.some(s=>s.group === g));
+  box.innerHTML = groups.map(g=>`<div class="guide-group"><div class="guide-group-t">${esc(g)}</div>` +
+    secs.filter(s=>s.group === g).map(s=>`<details class="guide-sec" ${kw ? 'open' : ''}>
+      <summary><b>${esc(s.title)}</b><span class="sub">${esc(s.summary || '')}</span></summary>
+      <div class="guide-body">${guideBodyHtml(s)}</div></details>`).join('') + '</div>').join('');
+}
+views.guide = {
+  async enter(el){
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `<div class="section-head"><h2>使用说明</h2><span class="badge muted">按功能搜索；每一行配置把鼠标放上去也有说明</span></div>
+        <div class="field"><input class="input" id="guideQ" type="search" placeholder="搜索：Agent、告警通知、大屏分享、定制、数据库…" autocomplete="off"></div>
+        <div id="guideList" class="guide-list"><div class="callout">正在加载使用说明…</div></div>`;
+      el.querySelector('#guideQ').addEventListener('input', e=>renderGuideList(el.querySelector('#guideList'), e.target.value));
+    }
+    const box = el.querySelector('#guideList');
+    try{
+      if(!guideCache) guideCache = await api('/api/guide');
+      renderGuideList(box, el.querySelector('#guideQ').value);
+    }catch(e){
+      if(e instanceof AuthError) return handleError(e);
+      box.innerHTML = `<div class="form-err">${esc(e.message)}</div>`;
+    }
+  }
+};
 
 /* ============================== 12 启动 ============================== */
 window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, views,
