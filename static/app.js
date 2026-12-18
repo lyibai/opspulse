@@ -508,7 +508,7 @@ function route(){
   document.body.classList.remove('nav-open');
   document.body.dataset.page = r;
   if(r !== 'overview' && views[r]) views[r].enter($('view-'+r), new URLSearchParams(qs || ''));
-  applyFieldTips($('view-'+r));
+  if(window.applyFieldTips) window.applyFieldTips($('view-'+r));
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
@@ -589,7 +589,7 @@ function dialog(opt){
   const oldBody = $('dlgBody'), fresh = oldBody.cloneNode(false);    // 新的 body：不残留上一个弹窗的事件监听
   oldBody.replaceWith(fresh);
   $('dlgBody').innerHTML = opt.html || '';
-  applyFieldTips($('dlgBody'));
+  if(window.applyFieldTips) window.applyFieldTips($('dlgBody'));
   const d = {
     body: $('dlgBody'),
     close(silent){
@@ -1991,6 +1991,7 @@ document.addEventListener('focusin', e=>{
   if(el && !appNameOf(e.target)){ showFieldTip(el); placeAtElement(el); }
 });
 document.addEventListener('focusout', e=>{ if(tipMode === 'field' && e.target === tipEl) hideTip(); });
+window.applyFieldTips = applyFieldTips;
 
 /* 使用说明页面：内容来自 /api/guide，支持搜索 */
 let guideCache = null;
@@ -2032,6 +2033,7 @@ views.guide = {
 
 /* ============================== 12 启动 ============================== */
 window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, views,
+              applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,
               passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
