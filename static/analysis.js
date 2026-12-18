@@ -69,7 +69,7 @@ function render(){
       <div class="tools"><input class="input" id="anQ" placeholder="搜索名称" value="${esc(A.q)}" style="width:180px">
         ${groups.length ? `<select class="input" id="anGroup" style="width:auto"><option value="">全部分组</option>${groups.map(g => `<option ${g === A.group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
         <button class="btn" type="button" id="anCsv">导出 CSV</button></div></div>
-    <div class="panel"><div class="tbl-wrap"><table class="tbl an-tbl"><thead><tr>${cols.map(c => `<th data-k="${c[0]}" class="${c[0] === 'name' || c[0] === 'group' ? '' : 'num'} sortable" aria-sort="${c[0] === sk ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c[1])}${c[0] === sk ? (sd > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('')}</tr></thead>
+    <div class="panel"><div class="table-wrap"><table class="tbl an-tbl"><thead><tr>${cols.map(c => `<th data-k="${c[0]}" class="${c[0] === 'name' || c[0] === 'group' ? '' : 'num'} sortable" aria-sort="${c[0] === sk ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c[1])}${c[0] === sk ? (sd > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('')}</tr></thead>
       <tbody>${list.length ? list.map(r => `<tr data-id="${esc(String(r.id))}" tabindex="0" title="查看这段时间的趋势">${cols.map(c => cell(r, c[0])).join('')}</tr>`).join('')
         : `<tr><td colspan="${cols.length}" class="empty">没有符合条件的对象</td></tr>`}</tbody></table></div></div>
     <p class="dim" style="font-size:12px;margin-top:10px"><span>${esc(A.period ? A.period.label || '' : '')}</span> · <span>${M.fmtPt(d.from, 86400)} 至 ${M.fmtPt(Math.min(d.to, M.nowSec()), 3600)}</span><br>

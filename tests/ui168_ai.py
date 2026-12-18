@@ -7,7 +7,9 @@
   MFA  sign-in enrolment: the recovery codes must be acknowledged; right afterwards new codes need only the password;
        the codes dialog does not close on Esc; "验证器和恢复码都用不了？" notifies the administrators, who see a badge
   M    mobile: the bottom bar hides while scrolling down and returns at the top; the AI page has no page title bar,
-       fills the screen above the bottom bar and grows when the composer is focused; its hint is a page element
+       fills the screen above the bottom bar and grows when the composer is focused; its hint is a page element;
+       every page fits the phone width (no sideways scrolling), portrait and landscape; a long answer (table, code,
+       URL) stays inside it
 
   python3 tests/ui168_ai.py [--shots DIR]
 """
@@ -295,6 +297,41 @@ async def run():
         await mp.evaluate("window.scrollTo(0, 0)")
         await mp.wait_for_timeout(450)
         check("M6 back at the top it returns", await mp.evaluate("!document.body.classList.contains('tab-hidden')"))
+        bad = []
+        for r in ("overview", "servers", "groups", "settings", "users", "audit", "account", "sites", "security",
+                  "history", "uploads", "agent", "templates", "system", "screens", "twin", "tickets", "analysis", "cloud"):
+            await mp.goto(BASE + "/#/" + r)
+            await mp.wait_for_timeout(650)
+            q = await mp.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, vw: visualViewport.width})")
+            if q["sw"] > q["vw"] + 2 or q["iw"] > q["vw"] + 2:
+                bad.append((r, q))
+        check("M7 every page fits the phone width (no sideways scrolling)", not bad, bad[:4])
+        queue([{"content": "| 服务器 | 数值 |\n|---|---|\n| 一台名字非常长的生产服务器用于检查换行 | 1234567890 |\n\n```\n"
+                           + "x" * 300 + "\n```\n\nhttps://example.com/" + "a" * 120}])
+        await mp.goto(BASE + "/#/ai")
+        await mp.wait_for_timeout(800)
+        await mp.click(".ai-head [data-new]")
+        await mp.fill("#aiText", "给我一个表格")
+        await mp.click("#aiSend")
+        ok = await wait(mp, "!!document.querySelector('.ai-md table')")
+        m8 = await mp.evaluate("""() => {
+          const md = document.querySelector('.ai-md'), b = md && md.getBoundingClientRect();
+          const tw = document.querySelector('.ai-md .table-wrap');
+          return {right: b && Math.round(b.right), sw: document.documentElement.scrollWidth, vw: visualViewport.width,
+                  box: tw ? [tw.clientWidth, tw.scrollWidth] : null, code: !!document.querySelector('.ai-md .ai-code')};
+        }""")
+        check("M8 an answer with a table, a long code block and a long URL stays inside the phone width",
+              ok and m8["right"] <= m8["vw"] and m8["sw"] <= m8["vw"] + 2 and m8["box"] and m8["code"], m8)
+        badl = []
+        await mp.set_viewport_size({"width": 844, "height": 390})
+        for r in ("overview", "servers", "analysis", "system", "ai"):
+            await mp.goto(BASE + "/#/" + r)
+            await mp.wait_for_timeout(650)
+            q = await mp.evaluate("({sw: document.documentElement.scrollWidth, iw: innerWidth, vw: visualViewport.width})")
+            if q["sw"] > q["vw"] + 2 or q["iw"] > q["vw"] + 2:
+                badl.append((r, q))
+        check("M9 the same pages also fit a phone turned sideways", not badl, badl[:3])
+        await mp.set_viewport_size({"width": 390, "height": 844})
         await mctx.close()
 
         check("no page errors", not errs, errs[:3])
