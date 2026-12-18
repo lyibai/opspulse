@@ -226,6 +226,7 @@ class MySQL(object):
         hint = {1045: "（账号或密码不正确，或该账号不允许从监控服务器 / 探针的地址登录）",
                 1130: "（数据库不允许这个来源 IP 连接，请检查账号的 host 与防火墙）",
                 1044: "（账号没有访问该库的权限，监控账号只需要 PROCESS、REPLICATION CLIENT）",
+                2061: "（认证要求安全连接：请勾选“使用 TLS / HTTPS”，或让服务器提供 RSA 公钥）",
                 3159: "（服务器要求 TLS，请勾选“使用 TLS / HTTPS”）"}.get(code)
         return "MySQL 错误 %d：%s%s" % (code, text, hint or "")
 
@@ -705,7 +706,7 @@ def db_values(params):
         # MySQL 8 with caching_sha2_password may require TLS unless the server publishes an RSA key. Retry once.
         low = msg.lower()
         if (db.get("proto") in ("mysql", "mariadb") and not want_tls
-                and ("secure connection" in low or "requires secure" in low or "3159" in low)):
+                and ("secure connection" in low or "requires secure" in low or "3159" in low or "2061" in low)):
             try:
                 c = connect(True)
                 meta["tls_auto"] = True
@@ -748,6 +749,9 @@ def db_values(params):
                 out[it["key"]] = {"error": str(e)[:200] or type(e).__name__}
     finally:
         c.close()
+    bad = [k for k, v in out.items() if k != "_db" and isinstance(v, dict) and v.get("error")]
+    if bad and len(bad) == len([k for k in out if k != "_db"]):
+        meta["error"] = "数据库已连接，但监控项查询全部失败：%s" % out[bad[0]]["error"]
     return out
 
 
