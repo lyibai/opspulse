@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -1836,7 +1837,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/agent$", path)          # 2.24: 给已有对象接入 Agent
         if m:
             return self.server_agent(u, m.group(1), data)
-        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/(update|delete|test|deploy|trust-hostkey)$", path)
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/(update|delete|test|deploy|trust-hostkey|sqlite-scan)$", path)
         if m:
             return self.server_action(u, m.group(1), m.group(2), data)
         if path == "/api/admin/snmp-autoconf":                         # 1.6.7 configure SNMP over SSH
@@ -3721,6 +3722,24 @@ class Handler(BaseHTTPRequestHandler):
                                                    "sources": c["sources"], "probe": c["probe"], "ok": ok, "message": msg})
         return self.send(200, {"ok": ok, "message": msg, "output": out})
 
+    def scan_sqlite_files(self, s):
+        """2.27: run the read-only SQLite file scan on an SSH / local host; returns [{path,size,tables,...}]."""
+        script = appdiscover.SQLITE_SCAN_PY.encode("utf-8")
+        if s["conn_type"] == "local":
+            rc, out, err = mdb.run([sys.executable, "-"], timeout=45, input=script)
+        else:
+            rc, out, err = mdb.run(mdb.ssh_cmd(s, "python3 -"), timeout=45, input=script)
+        if rc != 0:
+            raise HttpError(400, "扫描 SQLite 文件失败：" + (err or out or "").strip()[:200])
+        lines = [x for x in (out or "").strip().splitlines() if x.strip()]
+        if not lines:
+            return []
+        try:
+            data = json.loads(lines[-1])
+        except ValueError:
+            raise HttpError(500, "扫描结果无法解析")
+        return data if isinstance(data, list) else []
+
     def server_discover(self, sc, sid):
         """1.6.7: databases / web servers / services / containers found on a host, to monitor them separately."""
         conn = mdb.connect()
@@ -4195,6 +4214,18 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = mdb.trust_host_key(s)
             self.audit(u, "server_trust_hostkey", sid, {"ok": ok, "message": msg})
             return self.send(200, {"ok": ok, "message": msg})
+        if action == "sqlite-scan":                     # 2.27: file databases have no port, scan the host instead
+            if s["conn_type"] not in ("ssh", "local"):
+                raise HttpError(400, "当前采集方式无法读取服务器文件，请用 Linux（SSH）或本机对象扫描")
+            files = self.scan_sqlite_files(s)
+            conn = mdb.connect()
+            try:
+                servers = mdb.list_servers(conn)
+            finally:
+                conn.close()
+            items = appdiscover.sqlite_items(s, files, servers)
+            self.audit(u, "server_sqlite_scan", sid, {"found": len(files), "suggested": len(items)})
+            return self.send(200, {"ok": True, "files": files, "items": items})
         if action == "delete":
             steps = []
             if data.get("remove_key") and s["conn_type"] in mdb.SSH_TYPES:
