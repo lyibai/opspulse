@@ -87,11 +87,11 @@ who 2>/dev/null | head -20
 echo "@@LAST@@"
 last -n 8 2>/dev/null
 echo "@@SERVICES@@"
-systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60
+systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -200
 echo "@@DOCKER@@"
-docker ps --format '{{.Names}}|{{.Status}}|{{.Ports}}' 2>/dev/null | head -30
+docker ps --format '{{.Names}}|{{.Status}}|{{.Ports}}' 2>/dev/null | head -100
 echo "@@PORTS@@"
-ss -tlnp 2>/dev/null | head -40
+ss -tlnp 2>/dev/null | head -200
 echo "@@TOP@@"
 ps -eo pid,comm,pcpu,pmem --sort=-pcpu --no-headers 2>/dev/null | head -8
 echo "@@END@@"
@@ -186,14 +186,14 @@ def parse_remote(text):
 
     data["users"] = [{"raw": l} for l in sections.get("users", []) if l.strip()][:20]
     data["last_logins"] = [l for l in sections.get("last", []) if l.strip()][:8]
-    data["services"] = [l.split()[0] for l in sections.get("services", []) if l.split()][:60]
+    data["services"] = [l.split()[0] for l in sections.get("services", []) if l.split()][:200]
 
     containers = []
     for l in sections.get("docker", []):
         p = l.split("|")
         if len(p) >= 2:
             containers.append({"name": p[0], "status": p[1], "ports": p[2] if len(p) > 2 else ""})
-    data["containers"] = containers[:30]
+    data["containers"] = containers[:100]
 
     ports = []
     for l in sections.get("ports", [])[1:]:
@@ -207,7 +207,7 @@ def parse_remote(text):
             continue
         m = re.search(r'users:\(\("([^"]+)"', l)
         ports.append({"addr": p[ai], "proc": m.group(1) if m else ""})
-    data["ports"] = ports[:30]
+    data["ports"] = ports[:200]
 
     top = []
     for l in sections.get("top", []):
@@ -286,10 +286,10 @@ $o.ifs=@($n | Select-Object -First 8 | ForEach-Object { $_.Name })
 $o.ip=(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
 $names=@{}; foreach($p in $pr){ $names[[int]$p.Id]=$p.ProcessName }
 $o.top=@($pr | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 | ForEach-Object { [ordered]@{pid=$_.Id; name=$_.ProcessName; ws=[double]$_.WorkingSet64; cpu_s=[math]::Round([double]$_.CPU,1)} })
-$o.services=@(Get-Service | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 120 | ForEach-Object { $_.Name })
+$o.services=@(Get-Service | Where-Object { $_.Status -eq 'Running' } | Select-Object -First 200 | ForEach-Object { $_.Name })
 $o.stopped_auto=@(Get-CimInstance Win32_Service -Filter "StartMode='Auto' AND State<>'Running'" | Select-Object -First 30 | ForEach-Object { $_.Name })
 $o.users=@((quser 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim() })
-$o.ports=@(Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | Select-Object -First 40 | ForEach-Object { [ordered]@{a=($_.LocalAddress + ':' + $_.LocalPort); p=$names[[int]$_.OwningProcess]} })
+$o.ports=@(Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | Select-Object -First 200 | ForEach-Object { [ordered]@{a=($_.LocalAddress + ':' + $_.LocalPort); p=$names[[int]$_.OwningProcess]} })
 $o.reboot=[bool]((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
 $o.sshd=[string](Get-Service sshd).Status
 $w=[ordered]@{}
@@ -348,10 +348,10 @@ def parse_windows(out, server):
     if w.get("rx") is not None and w.get("tx") is not None:
         data["net_rx_bytes"], data["net_tx_bytes"] = int(w["rx"]), int(w["tx"])
         data["net_ifaces"] = lst(w.get("ifs"))[:8]
-    data["services"] = lst(w.get("services"))[:120]
+    data["services"] = lst(w.get("services"))[:200]
     data["stopped_auto"] = lst(w.get("stopped_auto"))[:30]
     data["users"] = [{"raw": u} for u in lst(w.get("users")) if u][:20]
-    data["ports"] = [{"addr": p.get("a"), "proc": p.get("p") or ""} for p in lst(w.get("ports"))][:40]
+    data["ports"] = [{"addr": p.get("a"), "proc": p.get("p") or ""} for p in lst(w.get("ports"))][:200]
     memtot = tot * 1024 or 1
     data["top_procs"] = [{"pid": str(p.get("pid")), "name": p.get("name"), "cpu": "%ss" % p.get("cpu_s"),
                           "mem": "%.1f" % (float(p.get("ws") or 0) / memtot * 100)} for p in lst(w.get("top"))]

@@ -259,6 +259,19 @@ def main():
     check("discover: every database instance on its own port (same engine included)",
           len([x for x in multi if x["kind"] == "db" and x["engine"] == "mysql"]) == 2, multi)
     check("discover: docker-proxy on a database port is recognised", any(x.get("engine") == "redis" and x["port"] == 6379 for x in multi), multi)
+    dual = appdiscover.suggest({"id": "db11", "conn_type": "ssh", "host": "10.1.1.11"},
+                               {"ports": [{"addr": "127.0.0.1:5432", "proc": "postgres"},
+                                          {"addr": "0.0.0.0:5432", "proc": "postgres"}]}, [])
+    check("discover: a dual-stack database is not reported as local-only",
+          len(dual) == 1 and not dual[0]["local_only"] and dual[0]["host"] == "10.1.1.11", dual)
+    beam = appdiscover.suggest({"id": "mq12", "conn_type": "ssh", "host": "10.1.1.12"},
+                               {"ports": [{"addr": "0.0.0.0:25672", "proc": "beam.smp"}]}, [])
+    check("discover: an Erlang process outside Couchbase ports is not called Couchbase",
+          not any(x.get("engine") == "couchbase" for x in beam), beam)
+    web = appdiscover.suggest({"id": "web13", "conn_type": "ssh", "host": "10.1.1.13"},
+                              {"ports": [{"addr": "0.0.0.0:8080", "proc": "nginx"}]}, [])
+    check("discover: a web server on 8080 gets a website check",
+          any(x["kind"] == "site" and x["url"] == "http://10.1.1.13:8080/" for x in web), web)
     import collector
     raw = ("@@BEGIN@@\n@@KV@@\nKV|cpus|2\n@@PORTS@@\n"
            "State Recv-Q Send-Q Local Address:Port Peer Address:PortProcess\n"

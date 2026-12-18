@@ -3,6 +3,17 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.12 · Scale 1000 1.7.12 · Scale 5000 2.0.11 — 18/12/2026
+
+- AI assistant data: every question without page context now carries a small server / site inventory; data questions carry a live overview (including disks). `list_servers` is brief, `server_status` accepts a display name, and `alert_history` / `security_baseline` / `run_command` resolve names too. Larger tool results and safer argument parsing.
+  AI 助手数据：没有页面上下文的问题会带服务器/网站清单；数据类问题带实时概览（含磁盘）。`list_servers` 改为精简列表，`server_status` 支持服务器名称，`alert_history`、`security_baseline`、`run_command` 也会解析名称；放宽工具结果长度并兼容对象形式的参数。
+- Database: when connected but every query fails, the connection status now says why; MySQL 2061 / TLS hints; auto TLS retry also matches 2061.
+  数据库：连接成功但所有查询失败时显示具体原因；补充 MySQL 2061 / TLS 提示；自动 TLS 重试也匹配 2061。
+- Discovery: listening ports and running services are no longer cut at 30 / 60 (now 200), Docker containers at 100; dual-stack databases are not marked local-only; an Erlang process is no longer always called Couchbase; web servers on 8000/8080/8443/8888 get a website check.
+  应用发现：监听端口与服务不再截断在 30 / 60 条（改为 200），容器 100 条；双栈数据库不再误判为只监听本机；Erlang 进程不再一律识别为 Couchbase；8000/8080/8443/8888 上的 Web 服务也会给出网站检查建议。
+- Database form: selecting no engine no longer throws; the port falls back to the engine default.
+  数据库表单：未选择类型时不再报脚本错误；端口为空时回退到引擎默认值。
+
 ## Standard 1.6.11 · Scale 1000 1.7.11 · Scale 5000 2.0.10 — 18/12/2026
 
 - AI assistant: the read-aloud control moved to the chat header and reads the current answer immediately; longer replies are read in chunks with a voice that matches the interface language, and playback failures show a clear message. Data questions without page context get a live overview, and the assistant is told to call the matching tool before saying there is no data.
