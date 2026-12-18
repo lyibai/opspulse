@@ -4150,7 +4150,9 @@ class Handler(BaseHTTPRequestHandler):
                                                    bool(data.get("twin", True)), str(data.get("title") or "")[:60],
                                                    str(data.get("theme") or "auto"), data.get("refresh") or 30,
                                                    data.get("request") if isinstance(data.get("request"), dict) else {},
-                                                   u["username"])
+                                                   u["username"],
+                                                   screen_ids=data.get("screen_ids") if isinstance(data.get("screen_ids"), list) else None,
+                                                   twin_ids=data.get("twin_ids") if isinstance(data.get("twin_ids"), list) else None)
                 finally:
                     conn.close()
                 self.audit(u, "custom_export", "", {"servers": len(pkg["servers"]), "screens": len(pkg["screens"]),

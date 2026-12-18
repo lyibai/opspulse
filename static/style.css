@@ -1279,3 +1279,8 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .custom-preview{border:1px dashed var(--border2);border-radius:8px;padding:10px;margin-top:8px}
 .custom-screen{display:grid;grid-template-columns:repeat(24,1fr);grid-auto-rows:8px;gap:1px;background:var(--panel2);border-radius:6px;padding:4px;min-height:160px}
 .custom-screen span{background:rgba(var(--brand-rgb),.28);border:1px solid rgba(var(--brand-rgb),.55);border-radius:3px;font-size:9px;overflow:hidden;color:var(--text2);padding:1px 2px}
+.cus-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 2px;border-bottom:1px solid var(--border)}
+.cus-row:last-child{border-bottom:0}
+.cus-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cus-flags{display:flex;gap:10px;flex-shrink:0;font-size:12px;color:var(--muted)}
+.cus-flags label{display:flex;align-items:center;gap:3px;cursor:pointer}
