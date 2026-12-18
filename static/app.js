@@ -494,6 +494,7 @@ const views = {};                       // admin.js 注册：views.servers = {en
 function route(){
   if($('shell').hidden) return;
   const [name, qs] = (location.hash.replace(/^#\/?/,'') || 'overview').split('?');
+  if(name === 'custom'){ location.hash = '#/system?tab=sysCustom'; return; }  // 旧入口并入系统设置
   let r = ROUTES[name] ? name : 'overview';
   if(ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) r = 'overview';
   Object.keys(ROUTES).forEach(k=>{ $('view-'+k).hidden = k !== r; });

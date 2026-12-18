@@ -1959,6 +1959,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/admin/screens/shares":
                 return self.send(200, {"shares": screens.list_shares(conn, self.public_base())})
+            if path == "/api/admin/screens/ai-design":
+                latest = screens.PROVIDERS["latest"](None)
+                sites = screens.PROVIDERS["sites"](None)
+                ctx = screens.design_context(conn, latest, sites)
+                cfg = ai.load_settings(conn)
+                return self.send(200, {"prompt": screens.design_prompt(ctx), "templates": screens.design_templates(),
+                                       "themes": screens.THEME_LABEL,
+                                       "ai": {"enabled": ai.available_for(cfg, u["role"]), "write": bool(cfg.get("write", True)),
+                                              "config": bool(cfg.get("config", True))}})
         finally:
             conn.close()
         raise HttpError(404, "not found")
