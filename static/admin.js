@@ -14,7 +14,7 @@ const M = window.Mon, esc = M.esc;
 
 function stepsHtml(steps){
   return `<div class="steps">${steps.map(s=>`<div class="step ${s.ok===true?'ok':s.ok===false?'fail':'run'}">
-    <span class="ic">${s.ok===true?'✓':s.ok===false?'✕':'…'}</span><span class="t"><b>${esc(s.step)}</b><span>${esc(s.message||'')}</span></span></div>`).join('')}</div>`;
+    <span class="ic">${s.ok===true?'✓':s.ok===false?'✕':'…'}</span><span class="t"><b>${esc(s.step)}</b><span>${esc(s.message||'')}</span>${s.output ? `<details class="dev-more"><summary>执行输出</summary><pre class="mono db-example">${esc(s.output)}</pre></details>` : ''}</span></div>`).join('')}</div>`;
 }
 /* 登录过期交给 app.js 处理（回到登录页）；其他错误就地提示，不影响页面顶部的数据刷新状态 */
 function authFail(e){ if(e instanceof M.AuthError){ M.handleError(e); return true; } return false; }
@@ -153,6 +153,7 @@ function renderServerTable(){
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
       <button class="btn sm" type="button" data-act="test">测试</button>
       <button class="btn sm" type="button" data-act="edit">编辑</button>
+      ${['ssh', 'windows', 'agent'].includes(s.conn_type) ? `<button class="btn sm" type="button" data-act="agent" title="安装监控 Agent，之后不需要给平台开 SSH 账号">${s.conn_type === 'agent' ? '重新接入' : '接入 Agent'}</button>` : ''}
       ${['ssh', 'windows', 'local', 'agent'].includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="discover" title="查找这台主机上的数据库、Web 服务、容器，单独加入监控">发现应用</button>' : ''}
       ${SSH_CT.includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="deploy">部署公钥</button><button class="btn sm" type="button" data-act="trust">信任指纹</button>' : ''}
       <button class="btn sm" type="button" data-act="toggle">${s.enabled ? '停用' : '启用'}</button>
@@ -176,6 +177,7 @@ async function onServerTableClick(e){
     b.textContent = '测试';
     if(r) M.toast(`${s.name}：${r.message}`, r.ok ? '' : 'err');
   }else if(act === 'edit') serverForm(s);
+  else if(act === 'agent') agentDialog(s);
   else if(act === 'discover'){
     const r = await guard(()=>M.api(`/api/admin/servers/${id}/discover`), b);
     if(!r) return;
@@ -249,8 +251,9 @@ function serverForm(s, pre){
         <label><input type="radio" name="f_ct" value="db" ${isDb ?'checked':''}> 数据库 / 缓存 / 中间件（MySQL、Oracle、Redis、MongoDB、ClickHouse 等 50 种）</label>
         ${s.conn_type === 'agent' ? `<label><input type="radio" name="f_ct" value="agent" checked> 监控 Agent（被监控服务器主动上报）</label>` : ''}
         ${M.isAdmin() || s.conn_type === 'local' ? `<label><input type="radio" name="f_ct" value="local" ${s.conn_type==='local'?'checked':''}> 本机（监控平台所在服务器）</label>` : ''}</div></div>
-      <div id="agentHint" class="callout" hidden>这台服务器通过安装监控 Agent 接入，不需要给平台开 SSH 账号。地址、登录账号由 Agent 自己上报，
-        这里只改显示名称、分组、告警开关和阈值；重新安装或吊销密钥请到“监控 Agent”页。</div>
+      <div id="agentHint" class="callout" hidden>保存后会生成一次性安装命令（也可勾选用现有 SSH 直接推送）。装好后由 Agent 主动上报，
+        平台不再登录这台服务器；适合不方便提供管理员或只读账号的服务器。地址可留空，由 Agent 注册时上报。
+        已经用 SSH 接入了的对象，也可以在列表里点“接入 Agent”直接推送安装。</div>
       <div id="winHint" class="callout" hidden>Windows Server 2019 及以上自带 OpenSSH Server（2016 需另装）。先按交接说明在 Windows 上开启 OpenSSH Server；
         自动部署公钥时，管理员账号写入 <span class="mono">C:\ProgramData\ssh\administrators_authorized_keys</span>，普通账号写入其用户目录下的 <span class="mono">.ssh\authorized_keys</span>。</div>
       <div id="snmpFields" hidden>
@@ -397,6 +400,8 @@ function serverForm(s, pre){
     q('#dbFields').hidden = ct !== 'db';
     q('#metricFields').hidden = !['ssh', 'windows', 'local', 'snmp', 'agent'].includes(ct);
     if(q('#agentHint')) q('#agentHint').hidden = ct !== 'agent';
+    const hostEl = q('#f_host');
+    if(hostEl) hostEl.placeholder = ct === 'agent' ? '可留空，由 Agent 注册时上报' : 'IP 或域名';
     body.querySelectorAll('#metricFields tr[data-m]').forEach(tr=>{ const m = SRV_METRICS.find(x=>x.k === tr.dataset.m); tr.hidden = !m.ct.includes(ct); });
     if(ct === 'db') loadDb();
     q('#winHint').hidden = ct !== 'windows';
@@ -576,7 +581,8 @@ function serverForm(s, pre){
       if(isNew){
         const r = await M.api('/api/admin/servers', v);
         if(q('#f_pw')) q('#f_pw').value = '';
-        q('#f_steps').innerHTML = stepsHtml(r.steps);
+        q('#f_steps').innerHTML = stepsHtml(r.steps) + (r.agent ? agentCommandHtml({commands:r.agent.commands}) : '');
+        if(r.agent) wireAgentCopy(q('#f_steps'));
         if(r.ok){ if(ov) await settleOverlap(ov.items, ov.choice); M.toast('已添加 ' + v.name); await loadServers(); M.refresh(); setTimeout(()=>M.refresh(), 12000);
           d.setButtons([{label:'完成', cls:'primary', onClick:dd=>dd.close()}]);
           if(['ssh', 'windows', 'local'].includes(v.conn_type)) discoverAfterAdd(d, q('#f_steps'), v.id); }
@@ -598,6 +604,59 @@ function serverForm(s, pre){
   const setMainButtons = ()=>d.setButtons([{label:'取消'}, {label: isNew ? '连接并添加' : '保存', cls:'primary', onClick:(dd,b)=>submit(b)}]);
   setMainButtons();
   q('#srvForm').addEventListener('submit', e=>{ e.preventDefault(); });
+}
+
+/* 2.24: 给已有监控对象接入 Agent（生成绑定对象的一次性命令，能用 SSH 时直接推送安装） */
+function agentCommandHtml(r){
+  const c = r.commands || {};
+  const block = (label, text, id)=>`<div class="field"><label>${label}</label>
+    <textarea class="input mono" id="${id}" rows="3" readonly>${esc(text || '')}</textarea>
+    <div class="btn-group"><button class="btn sm" type="button" data-copy="${id}">复制</button></div></div>`;
+  return `<div class="callout warn">安装令牌只显示这一次。Agent 注册成功后，这台对象自动改为 Agent 接入，名称、分组、阈值、历史数据都保留。</div>
+    ${block('Linux / macOS / BSD（用 root 执行）', c.linux, 'agCmdLinux')}
+    ${block('Windows（管理员 PowerShell）', c.windows, 'agCmdWin')}
+    ${block('离线安装（目标服务器不能上外网）', c.offline, 'agCmdOff')}`;
+}
+function wireAgentCopy(box){
+  box.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
+    const t = box.querySelector('#' + b.dataset.copy); if(t) copyText(t.value);
+  }));
+}
+function agentDialog(s){
+  const d = M.dialog({title:'接入监控 Agent：' + s.name, wide:true, html:`
+    <p style="font-size:13px">在被监控服务器上装一个小程序，由它本机采集后上报平台，之后平台不再登录这台服务器，
+      适合不方便提供管理员或只读账号的服务器。安装成功前，这台对象继续按原来的方式采集，不会中断。</p>
+    <div class="row2">
+      <div class="field"><label>上报方式</label><div class="radio-row">
+        <label><input type="radio" name="ag_mode" value="push" checked> 主动推送（服务器能访问平台，推荐）</label>
+        <label><input type="radio" name="ag_mode" value="pull"> 平台拉取（服务器不能外连，平台每 5 分钟来取）</label></div></div>
+      <div class="field"><label for="ag_port">拉取端口</label><input class="input" id="ag_port" type="number" min="1024" max="65535" value="9100">
+        <span class="hint">仅“平台拉取”方式使用，需允许平台访问这个端口</span></div>
+    </div>
+    ${s.conn_type === 'ssh' ? '<label class="check"><input type="checkbox" id="ag_install" checked> 用现有 SSH 连接自动上传并安装（推荐）</label>'
+      : '<div class="callout">这台对象不是 Linux（SSH）类型，无法自动推送；生成命令后请在服务器上手动执行。</div>'}
+    <div id="ag_out"></div>`,
+    buttons:[{label:'取消'}, {label:'生成并安装', cls:'primary', onClick:async (dd, btn)=>{
+      const mode = d.body.querySelector('input[name=ag_mode]:checked').value;
+      const port = +d.body.querySelector('#ag_port').value || 9100;
+      const chk = d.body.querySelector('#ag_install');
+      const install = !!(chk && chk.checked);
+      const box = d.body.querySelector('#ag_out');
+      btn.disabled = true;
+      box.innerHTML = stepsHtml([{step:'正在准备接入…', ok:null,
+        message: install ? '通过 SSH 上传并安装，通常需要 20~60 秒' : ''}]);
+      try{
+        const r = await M.api(`/api/admin/servers/${s.id}/agent`, {mode, pull_port:port, install});
+        box.innerHTML = stepsHtml(r.steps) + agentCommandHtml(r);
+        wireAgentCopy(box);
+        d.setButtons([{label:'完成', cls:'primary', onClick:cd=>{ cd.close(); loadServers(); M.refresh(); }}]);
+        loadServers();
+      }catch(e){
+        box.innerHTML = `<div class="form-err">${esc(e.message)}</div>`;
+        btn.disabled = false;
+      }
+    }}]});
+  return d;
 }
 
 /* 1.6.7: after a host is added, look at its first snapshot for databases / web servers / services / containers */
@@ -1995,3 +2054,147 @@ function haShowToken(tok, install){
   return d;
 }
 })();
+
+/* ============================ 2.24 定制服务：选择系统 → 导出 / 导入预览 ============================ */
+const C = {list: [], pkg: null, preview: null, loading: false};
+function downloadBlob(name, text, type){
+  const blob = new Blob([text], {type: type || 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 800);
+}
+function customScreenMini(sc){
+  return `<div class="custom-preview"><b>${esc(sc.name)}</b>
+    <div class="sub">${esc(sc.title || '')}${sc.subtitle ? ' · ' + esc(sc.subtitle) : ''} · ${sc.widgets.length} 个组件</div>
+    <div class="custom-screen" style="grid-template-rows:repeat(20,7px);margin-top:6px">
+      ${sc.widgets.map(w=>`<span style="grid-column:${w.x + 1} / span ${w.w};grid-row:${w.y + 1} / span ${w.h}">${esc(w.title || w.type)}</span>`).join('')}
+    </div></div>`;
+}
+function customPreviewHtml(p){
+  const scr = (p.screens || []).map(customScreenMini).join('');
+  const tw = (p.twins || []).map(t=>`<div class="custom-preview"><b>${esc(t.name)}</b>
+    <div class="sub">地面 ${t.w}×${t.h} 格 · ${t.rooms} 个区域 · ${t.racks} 个机柜 · ${t.rack_objects} 台机柜设备 · ${t.floor_objects} 台地面设备</div></div>`).join('');
+  const missing = (p.missing || []).length ? `<div class="callout warn">有 ${p.missing.length} 个对象在本系统里不存在，导入后将不会显示：${esc(p.missing.slice(0, 10).join('、'))}</div>` : '';
+  return `<div class="callout">定制包版本 ${esc(p.version || '')}，包含 ${(p.servers || []).length} 个对象、${(p.screens || []).length} 块大屏、${(p.twins || []).length} 个数字孪生站点。</div>
+    ${missing}${scr}${tw}`;
+}
+M.views.custom = {
+  async enter(el){
+    el.innerHTML = `<div class="section-head"><h2>定制服务</h2><span class="badge muted">不想自己排版时，把需求导出给我们生成</span></div>
+      <div class="callout">勾选要在监控中心展示的系统，分别选择“上大屏”和“做数字孪生”，导出定制包发给我们；
+        收到的定制包在下方导入，先预览确认，再应用到系统。也可以直接让 AI 助手一次性生成。</div>
+      <div class="custom-grid" style="margin-top:12px">
+        <div class="custom-card"><h3>1. 选择系统</h3>
+          <div class="field"><input class="input" id="cusQ" type="search" placeholder="按名称 / ID / 分组筛选" autocomplete="off"></div>
+          <div class="btn-group" style="margin:6px 0">
+            <button class="btn sm" type="button" id="cusAll">全选</button>
+            <button class="btn sm" type="button" id="cusNone">全不选</button>
+            <span class="hint" id="cusCount"></span></div>
+          <div class="custom-list" id="cusList"><div class="hint">正在加载监控对象…</div></div>
+        </div>
+        <div class="custom-card"><h3>2. 生成选项</h3>
+          <label class="check"><input type="checkbox" id="cusScreen" checked> 生成监控大屏</label>
+          <label class="check"><input type="checkbox" id="cusTwin" checked> 生成数字孪生</label>
+          <div class="field" style="margin-top:8px"><label for="cusTitle">大屏主标题</label>
+            <input class="input" id="cusTitle" placeholder="留空使用默认标题" data-tip="显示在大屏顶部，例如“XX 单位运行监控中心”。"></div>
+          <div class="row2">
+            <div class="field"><label for="cusTheme">主题</label><select class="input" id="cusTheme">
+              <option value="auto">跟随品牌与外观</option><option value="cyan">深空青蓝</option><option value="violet">赛博紫青</option>
+              <option value="emerald">矩阵绿</option><option value="amber">琥珀暖调</option><option value="glacier">冰川浅蓝</option></select></div>
+            <div class="field"><label for="cusRefresh">刷新秒数</label><input class="input" id="cusRefresh" type="number" min="10" max="600" value="30"></div>
+          </div>
+          <div class="field"><label for="cusContact">联系人 / 联系方式</label>
+            <input class="input" id="cusContact" placeholder="方便我们确认现场情况" data-tip="选填，会写进定制包，只有收到文件的人能看到。"></div>
+          <div class="field"><label for="cusNotes">补充说明</label>
+            <textarea class="input" id="cusNotes" rows="2" placeholder="例如电视分辨率、要突出的系统、机房机柜数量" data-tip="选填，例如现场屏幕分辨率、机柜数量、希望重点展示的系统。"></textarea></div>
+          <div class="btn-group" style="margin-top:10px">
+            <button class="btn primary" type="button" id="cusExport">导出定制包</button>
+            <button class="btn" type="button" id="cusAi">让 AI 生成</button>
+            <a class="btn sm" href="/api/admin/custom/skill.zip" download>下载定制 skill</a>
+          </div>
+          <div id="cusOut"></div>
+        </div>
+      </div>
+      <div class="custom-card" style="margin-top:12px"><h3>3. 导入定制包（先预览，再应用）</h3>
+        <div class="field"><label for="cusFile">选择定制包文件（.json）</label>
+          <input class="input" id="cusFile" type="file" accept=".json,application/json"></div>
+        <div class="btn-group"><button class="btn" type="button" id="cusApply" disabled>确认应用</button>
+          <span class="hint" id="cusMsg"></span></div>
+        <div id="cusPreview"></div>
+      </div>`;
+    const q = s => el.querySelector(s);
+    const render = ()=>{
+      const kw = q('#cusQ').value.trim().toLowerCase();
+      const rows = C.list.filter(s=>!kw || (s.name + ' ' + s.id + ' ' + (M.groupPath(s.group_id) || '')).toLowerCase().includes(kw));
+      q('#cusList').innerHTML = rows.length ? rows.map(s=>`<label><input type="checkbox" data-sid="${esc(s.id)}" checked>
+        <span><b>${esc(s.name)}</b> <span class="sub mono">${esc(s.id)}</span>${s.group_id ? ' <span class="sub">' + esc(M.groupPath(s.group_id)) + '</span>' : ''}</span></label>`).join('')
+        : '<div class="hint">没有匹配的对象</div>';
+      q('#cusCount').textContent = rows.length + ' 个对象';
+    };
+    try{
+      const r = await M.api('/api/admin/servers');
+      C.list = r.servers || [];
+    }catch(e){ if(authFail(e)) return; q('#cusList').innerHTML = `<div class="form-err">${esc(e.message)}</div>`; }
+    render();
+    applyFieldTips(el);
+    q('#cusQ').addEventListener('input', render);
+    q('#cusAll').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = true); });
+    q('#cusNone').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = false); });
+    q('#cusExport').addEventListener('click', async e=>{
+      const ids = [...el.querySelectorAll('#cusList input[data-sid]')].filter(x=>x.checked).map(x=>x.dataset.sid);
+      const out = q('#cusOut');
+      if(!ids.length){ out.innerHTML = '<div class="form-err">请至少选择一个系统</div>'; return; }
+      const screen = q('#cusScreen').checked, twin = q('#cusTwin').checked;
+      if(!screen && !twin){ out.innerHTML = '<div class="form-err">大屏和数字孪生至少选一项</div>'; return; }
+      e.currentTarget.disabled = true; out.innerHTML = '<div class="hint">正在生成定制包…</div>';
+      try{
+        const r = await M.api('/api/admin/custom/export', {ids, screen, twin, title: q('#cusTitle').value.trim(),
+          theme: q('#cusTheme').value, refresh: +q('#cusRefresh').value || 30,
+          request: {contact: q('#cusContact').value.trim(), notes: q('#cusNotes').value.trim()}});
+        downloadBlob(r.filename, JSON.stringify(r.package, null, 2));
+        out.innerHTML = `<div class="callout ok">已导出 ${r.package.screens.length} 块大屏、${r.package.twins.length} 个数字孪生站点。
+          文件可直接导入本系统预览，也可以发给定制方用 skill 进一步优化。</div>`;
+      }catch(err){ if(!authFail(err)) out.innerHTML = `<div class="form-err">${esc(err.message)}</div>`; }
+      finally{ e.currentTarget.disabled = false; }
+    });
+    q('#cusAi').addEventListener('click', ()=>{
+      const ids = [...el.querySelectorAll('#cusList input[data-sid]')].filter(x=>x.checked).map(x=>x.dataset.sid);
+      const prompt = '请用 apply_customization 为这些监控对象生成大屏' + (q('#cusTwin').checked ? '和数字孪生' : '') +
+        '：' + (ids.length ? ids.join('、') : '全部对象') + (q('#cusTitle').value.trim() ? '，标题用“' + q('#cusTitle').value.trim() + '”' : '') + '。';
+      M.dialog({title:'让 AI 助手一次性生成', html:`<p style="font-size:13px">打开 AI 助手，把下面这句话发给它即可；生成前会弹确认，确认后大屏和数字孪生会直接出现。</p>
+        <textarea class="input mono" id="cusPrompt" rows="4">${esc(prompt)}</textarea>
+        <div class="btn-group"><button class="btn sm" type="button" id="cusCopy">复制</button></div>`,
+        buttons:[{label:'关闭'}, {label:'打开 AI 助手', cls:'primary', onClick:d=>{ d.close(); location.hash = '#/ai'; }}]});
+      const cp = document.querySelector('#cusCopy');
+      if(cp) cp.addEventListener('click', ()=>copyText(document.querySelector('#cusPrompt').value));
+    });
+    q('#cusFile').addEventListener('change', async e=>{
+      const f = e.target.files && e.target.files[0]; if(!f) return;
+      const msg = q('#cusMsg'), box = q('#cusPreview');
+      msg.textContent = ''; box.innerHTML = ''; C.pkg = null; q('#cusApply').disabled = true;
+      try{
+        const text = await f.text();
+        C.pkg = JSON.parse(text);
+      }catch(err){ msg.textContent = '文件不是合法的 JSON'; return; }
+      box.innerHTML = '<div class="hint">正在校验并生成预览…</div>';
+      try{
+        const p = await M.api('/api/admin/custom/preview', {package: C.pkg});
+        C.preview = p;
+        box.innerHTML = customPreviewHtml(p);
+        q('#cusApply').disabled = false;
+        msg.textContent = '预览无误后点“确认应用”';
+      }catch(err){ if(!authFail(err)) box.innerHTML = `<div class="form-err">${esc(err.message)}</div>`; }
+    });
+    q('#cusApply').addEventListener('click', async e=>{
+      if(!C.pkg) return;
+      const msg = q('#cusMsg');
+      e.currentTarget.disabled = true; msg.textContent = '正在应用…';
+      try{
+        const r = await M.api('/api/admin/custom/apply', {package: C.pkg});
+        msg.innerHTML = `已创建 ${r.screens.length} 块大屏、${r.twins.length} 个数字孪生站点，可到“数字孪生 · 监控大屏”查看。`;
+        M.toast('定制内容已应用');
+      }catch(err){ if(!authFail(err)) msg.textContent = err.message; }
+      finally{ e.currentTarget.disabled = false; }
+    });
+  }
+};
