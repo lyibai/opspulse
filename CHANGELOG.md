@@ -3,6 +3,15 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.14 · Scale 1000 1.7.14 · Scale 5000 2.0.13 — 18/12/2026
+
+- Mobile: the bottom bar hides while scrolling down and returns when scrolling up, at the top or at the bottom of a page, so content uses the full screen; toasts and the floating assistant button follow it. The tab bar and content keep their normal place, so nothing jumps when it returns.
+  手机：底部栏向下滚动时自动收起，向上滚动、回到顶部或页底时出现，内容可用整屏；提示条和悬浮助手按钮跟随移动。底部栏与内容占位不变，回来时页面不跳动。
+- Mobile AI page: the page title bar is hidden, the chat is edge to edge and fills the screen above the bottom bar; focusing the composer hides the bottom bar and grows the chat, the visible-area height keeps the composer above the keyboard, the welcome block and quick questions are more compact.
+  手机 AI 页面：隐藏页面标题栏，对话铺满整屏并一直延伸到键盘上方的输入框；聚焦输入框时底部栏收起、对话随之变高；按可见区域高度排版，输入框始终在键盘上方；欢迎区和快捷问题更紧凑。
+- Mobile composer: on touch devices the hint is a page element instead of the native placeholder, so a browser / translation layer cannot replace it with a strange label; the ready state, voice input, attachment restore all keep it in sync.
+  手机输入框：触屏设备改用页面内的提示文字（不再依赖原生 placeholder），浏览器或翻译层不会把它换成奇怪的标签；发送、语音输入、附件还原等场景都会同步这一提示。
+
 ## Standard 1.6.13 · Scale 1000 1.7.13 · Scale 5000 2.0.12 — 18/12/2026
 
 - AI assistant: when the newest collection cycle failed, answers and the server list now fall back to the last successful snapshot instead of showing "no data", marked `stale` with the data age; a question that names a server gets the live overview even without page context; ids are matched case-insensitively.
