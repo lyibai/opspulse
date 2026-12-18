@@ -198,6 +198,12 @@ def main():
     check("N2 tool call without id / with object arguments repaired",
           st == "idle" and call["id"] and call["type"] == "function" and isinstance(call["function"]["arguments"], str)
           and tm["tool_call_id"] == call["id"] and last_ai(cid) == "共 1 台。", (st, call))
+    model.queue = [{"content": "共 1 台。"}]
+    cid = ai.start("admin", "admin", "sA", "zh", "", "巡检所有服务器", None, audit)
+    wait_status(cid, ("idle",))
+    um = [m for m in model.seen[-1][1] if m["role"] == "user"][-1]["content"]
+    check("N2b a data question without page context still gets the live overview",
+          "[Page data, JSON]" in um and "Server 1" in um, um[:300])
     set_cfg(max_steps=2)
     model.queue = [{"tool": "list_servers", "args": {}}, {"tool": "list_servers", "args": {}}, {"content": "做了两步，还差一步。"}]
     cid = ai.start("admin", "admin", "sA", "zh", "", "慢慢查", None, audit)

@@ -5189,7 +5189,7 @@ def device_settings(a, old, secrets):
         e = dbtemplates.engine(str(eng))
         if not e:
             raise mdb.ValidationError("未知的数据库类型：%s（可选：%s）" % (eng, ", ".join(x["id"] for x in dbtemplates.ENGINES)))
-        port = a.get("db_port", od.get("port") if od.get("engine") == eng else e.get("port") or 0)
+        port = a.get("db_port") or (od.get("port") if od.get("engine") == eng else 0) or e.get("port") or 0
         v["db"] = {"engine": e["id"], "proto": e["proto"], "port": port,
                    "user": a.get("db_user", od.get("user", "")), "password": secrets.get("db_password", ""),
                    "database": a.get("db_database", od.get("database", "")), "tls": a.get("db_tls", od.get("tls", bool(e.get("tls")))),
