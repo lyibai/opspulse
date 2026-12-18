@@ -1037,7 +1037,7 @@ function wireDiscover(root, s, items, closeParent){
   });
 }
 function discoverDialog(s, items){
-  const canScan = s.conn_type === 'ssh' || s.conn_type === 'local';
+  const canScan = (s.conn_type === 'ssh' || s.conn_type === 'local') && M.isAdmin();
   const d = M.dialog({title:'发现应用：' + s.name, html:`<p style="font-size:13px;margin-bottom:10px">根据最近一次采集的监听端口、运行中的服务和容器，以下内容还没有单独监控：</p>
     <div id="disc_tbl">${discoverHtml(items)}</div>
     ${canScan ? `<div class="btn-group" style="margin:8px 0"><button class="btn sm" type="button" id="disc_sqlite">扫描 SQLite 文件</button>
