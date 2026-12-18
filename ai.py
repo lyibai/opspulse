@@ -1147,12 +1147,21 @@ def _age(ts):
     return int(time.time() - ts) if ts else None
 
 
+def server_data(s):
+    """Latest values; when the newest cycle failed, the last successful snapshot (age makes the staleness visible)."""
+    if s.get("data"):
+        return s["data"], s.get("ts"), False
+    if isinstance(s.get("last_ok"), dict) and s["last_ok"].get("data"):
+        return s["last_ok"]["data"], s["last_ok"].get("ts"), True
+    return {}, s.get("ts"), False
+
+
 def compact_server(s, brief=False, overview=False):
-    d = s.get("data") or {}
+    d, dts, stale = server_data(s)
     keep = ("hostname", "os", "kernel", "uptime", "cpus", "cpu_pct", "cpu_iowait", "mem_pct", "mem_used", "mem_total",
             "swap_pct", "disk_pct", "load1", "load5", "load15", "tcp_est", "procs")
     out = {"id": s["id"], "name": s["name"], "conn_type": s.get("conn_type"), "online": bool(s.get("ok")),
-           "data_age_s": _age(s.get("ts")), "error": s.get("error") or "",
+           "data_age_s": _age(dts), "stale": stale, "error": s.get("error") or "",
            "metrics": {k: d[k] for k in keep if k in d},
            "alerts": [{"level": a.get("lv"), "msg": a.get("t")} for a in s.get("alerts") or []]}
     if brief:                                      # list view: details are one server_status call away
@@ -1180,7 +1189,8 @@ def server_by_ref(scope, ref):
     if s or not ref:
         return s
     low = ref.lower()
-    return next((x for x in latest.values() if (x.get("name") or "").strip().lower() == low), None)
+    return next((x for x in latest.values()
+                 if x["id"].lower() == low or (x.get("name") or "").strip().lower() == low), None)
 
 
 def _issue_brief(i, full=False):
@@ -1343,7 +1353,7 @@ def tool_data(name, args, scope=None):
         if not s:
             return {"error": "unknown server_id or name: %s" % args.get("server_id")}
         out = compact_server(s)
-        d = s.get("data") or {}
+        d, _, _ = server_data(s)
         for k in ("services", "containers", "top", "ports", "users", "net"):
             if k in d:
                 out[k] = d[k][:30] if isinstance(d[k], list) else d[k]
@@ -2091,8 +2101,11 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, s
         content = message
         scope_now = user_scope(username, role)
         data = context_data(ctx, scope_now) if ctx else None
-        if data is None:                             # no page context: give the model a small inventory / live overview
-            data = context_data("overview" if DATA_Q.search(message) else "inventory", scope_now)
+        if data is None:                             # no page context: always identify the objects; add metrics when asked
+            inv = context_data("inventory", scope_now) or {}
+            named = any(s.get("name") and str(s["name"]).lower() in message.lower()
+                        for s in inv.get("servers") or [])
+            data = context_data("overview", scope_now) if (DATA_Q.search(message) or named) else inv
         elif isinstance(data, dict) and data.get("error") and DATA_Q.search(message):
             data = context_data("overview", scope_now)
         if data is not None:

@@ -861,6 +861,11 @@ def device(params):
         out.setdefault("values", {}).update(dv)
         if meta.get("ok"):
             out["ok"] = True
+            real = [x["key"] for x in params["db_items"] if x.get("parse") != "meta"]
+            bad = [k for k in real if isinstance(dv.get(k), dict) and dv[k].get("error")]
+            if real and len(bad) == len(real):
+                out["ok"] = False
+                errs.append("数据库已连接，但监控项查询全部失败：%s" % (dv[bad[0]].get("error") or "未知错误"))
         else:
             errs.append("数据库连接失败：%s" % (meta.get("error") or "未知错误"))
     if not out["ok"]:

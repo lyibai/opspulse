@@ -6,7 +6,9 @@
   N  "no answer" fixes: empty reply -> one more call without tools -> text (or a clear note), tool calls without id /
      with object arguments are repaired, the step limit ends with a summary, a broken tool / provider / approval never
      leaves the chat without an answer, heal() turns an orphaned "running" chat into a retryable error, retry() re-runs,
-     the backup model takes over when the main one fails, a background approval returns at once and the chat continues
+     the backup model takes over when the main one fails, a background approval returns at once and the chat continues;
+     server_status / list_servers accept the display name, brief lists and, after a failed cycle, fall back to the last
+     successful snapshot with stale=yes
   G  agent plan (update_plan) is shown as a checklist and not as a tool card; export as Markdown
   P  confirmation policy: each (default) / risky / off, the always-confirm floor, changing commands under the policy
   A  designated approvers: listed administrators see and confirm, the requester does not (no_self), the chat continues as
@@ -209,6 +211,23 @@ def main():
     lst = ai.tool_data("list_servers", {})
     check("N2d list_servers is brief and names the connection type",
           lst and "disks" not in lst[0] and lst[0].get("conn_type") == "ssh", lst[:1])
+    now2 = int(time.time())
+    conn = mdb.connect()
+    conn.execute("INSERT INTO snapshots(ts,server_id,ok,data,error) VALUES(?, 's1', 1, ?, '')",
+                 (now2 - 600, json.dumps({"hostname": "web-1", "cpu_pct": 12.5, "mem_pct": 33.0})))
+    conn.execute("INSERT INTO snapshots(ts,server_id,ok,data,error) VALUES(?, 's1', 0, NULL, 'SSH 连接超时')", (now2,))
+    conn.commit()
+    conn.close()
+    st = ai.tool_data("server_status", {"server_id": "s1"})
+    check("N2e a failed newest cycle falls back to the last successful snapshot, marked stale",
+          st.get("stale") is True and (st.get("metrics") or {}).get("cpu_pct") == 12.5 and st.get("online") is False, st)
+    inv = ai.tool_data("list_servers", {"overview": True})
+    check("N2e ... and the list shows it too", inv and inv[0].get("stale") is True and inv[0]["metrics"].get("cpu_pct") == 12.5,
+          inv[:1])
+    conn = mdb.connect()
+    conn.execute("DELETE FROM snapshots WHERE server_id='s1'")
+    conn.commit()
+    conn.close()
     set_cfg(max_steps=2)
     model.queue = [{"tool": "list_servers", "args": {}}, {"tool": "list_servers", "args": {}}, {"content": "做了两步，还差一步。"}]
     cid = ai.start("admin", "admin", "sA", "zh", "", "慢慢查", None, audit)
