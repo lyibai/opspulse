@@ -2091,9 +2091,8 @@ M.views.custom = {
           <div class="custom-list" id="cusList"><div class="hint">正在加载监控对象…</div></div>
         </div>
         <div class="custom-card"><h3>2. 生成选项</h3>
-          <label class="check"><input type="checkbox" id="cusScreen" checked> 生成监控大屏</label>
-          <label class="check"><input type="checkbox" id="cusTwin" checked> 生成数字孪生</label>
-          <div class="field" style="margin-top:8px"><label for="cusTitle">大屏主标题</label>
+          <p class="hint" style="margin:0 0 8px">每个系统后面可以分别勾选“大屏”和“孪生”；只生成其中一种也可以。</p>
+          <div class="field"><label for="cusTitle">大屏主标题</label>
             <input class="input" id="cusTitle" placeholder="留空使用默认标题" data-tip="显示在大屏顶部，例如“XX 单位运行监控中心”。"></div>
           <div class="row2">
             <div class="field"><label for="cusTheme">主题</label><select class="input" id="cusTheme">
@@ -2124,8 +2123,10 @@ M.views.custom = {
     const render = ()=>{
       const kw = q('#cusQ').value.trim().toLowerCase();
       const rows = C.list.filter(s=>!kw || (s.name + ' ' + s.id + ' ' + (M.groupPath(s.group_id) || '')).toLowerCase().includes(kw));
-      q('#cusList').innerHTML = rows.length ? rows.map(s=>`<label><input type="checkbox" data-sid="${esc(s.id)}" checked>
-        <span><b>${esc(s.name)}</b> <span class="sub mono">${esc(s.id)}</span>${s.group_id ? ' <span class="sub">' + esc(M.groupPath(s.group_id)) + '</span>' : ''}</span></label>`).join('')
+      q('#cusList').innerHTML = rows.length ? rows.map(s=>`<div class="cus-row">
+        <span class="cus-name"><b>${esc(s.name)}</b> <span class="sub mono">${esc(s.id)}</span>${s.group_id ? ' <span class="sub">' + esc(M.groupPath(s.group_id)) + '</span>' : ''}</span>
+        <span class="cus-flags"><label title="出现在监控大屏里"><input type="checkbox" data-sc="${esc(s.id)}" checked> 大屏</label>
+        <label title="生成数字孪生站点"><input type="checkbox" data-tw="${esc(s.id)}" checked> 孪生</label></span></div>`).join('')
         : '<div class="hint">没有匹配的对象</div>';
       q('#cusCount').textContent = rows.length + ' 个对象';
     };
@@ -2136,29 +2137,31 @@ M.views.custom = {
     render();
     if(M.applyFieldTips) M.applyFieldTips(el);
     q('#cusQ').addEventListener('input', render);
-    q('#cusAll').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = true); });
-    q('#cusNone').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = false); });
+    q('#cusAll').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sc],#cusList input[data-tw]').forEach(x=>x.checked = true); });
+    q('#cusNone').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sc],#cusList input[data-tw]').forEach(x=>x.checked = false); });
     q('#cusExport').addEventListener('click', async e=>{
-      const ids = [...el.querySelectorAll('#cusList input[data-sid]')].filter(x=>x.checked).map(x=>x.dataset.sid);
+      const screenIds = [...el.querySelectorAll('#cusList input[data-sc]')].filter(x=>x.checked).map(x=>x.dataset.sc);
+      const twinIds = [...el.querySelectorAll('#cusList input[data-tw]')].filter(x=>x.checked).map(x=>x.dataset.tw);
+      const ids = [...new Set([...screenIds, ...twinIds])];
       const out = q('#cusOut');
-      if(!ids.length){ out.innerHTML = '<div class="form-err">请至少选择一个系统</div>'; return; }
-      const screen = q('#cusScreen').checked, twin = q('#cusTwin').checked;
-      if(!screen && !twin){ out.innerHTML = '<div class="form-err">大屏和数字孪生至少选一项</div>'; return; }
+      if(!ids.length){ out.innerHTML = '<div class="form-err">请至少在一个系统后面勾选“大屏”或“孪生”</div>'; return; }
       e.currentTarget.disabled = true; out.innerHTML = '<div class="hint">正在生成定制包…</div>';
       try{
-        const r = await M.api('/api/admin/custom/export', {ids, screen, twin, title: q('#cusTitle').value.trim(),
-          theme: q('#cusTheme').value, refresh: +q('#cusRefresh').value || 30,
+        const r = await M.api('/api/admin/custom/export', {ids, screen_ids: screenIds, twin_ids: twinIds, screen: true, twin: true,
+          title: q('#cusTitle').value.trim(), theme: q('#cusTheme').value, refresh: +q('#cusRefresh').value || 30,
           request: {contact: q('#cusContact').value.trim(), notes: q('#cusNotes').value.trim()}});
         downloadBlob(r.filename, JSON.stringify(r.package, null, 2));
-        out.innerHTML = `<div class="callout ok">已导出 ${r.package.screens.length} 块大屏、${r.package.twins.length} 个数字孪生站点。
-          文件可直接导入本系统预览，也可以发给定制方用 skill 进一步优化。</div>`;
+        out.innerHTML = `<div class="callout ok">已导出 ${r.package.screens.length} 块大屏（${screenIds.length} 个系统）、
+          ${r.package.twins.length} 个数字孪生站点（${twinIds.length} 个系统）。文件可直接导入本系统预览，也可以发给定制方用 skill 进一步优化。</div>`;
       }catch(err){ if(!authFail(err)) out.innerHTML = `<div class="form-err">${esc(err.message)}</div>`; }
       finally{ e.currentTarget.disabled = false; }
     });
     q('#cusAi').addEventListener('click', ()=>{
-      const ids = [...el.querySelectorAll('#cusList input[data-sid]')].filter(x=>x.checked).map(x=>x.dataset.sid);
-      const prompt = '请用 apply_customization 为这些监控对象生成大屏' + (q('#cusTwin').checked ? '和数字孪生' : '') +
-        '：' + (ids.length ? ids.join('、') : '全部对象') + (q('#cusTitle').value.trim() ? '，标题用“' + q('#cusTitle').value.trim() + '”' : '') + '。';
+      const screenIds = [...el.querySelectorAll('#cusList input[data-sc]')].filter(x=>x.checked).map(x=>x.dataset.sc);
+      const twinIds = [...el.querySelectorAll('#cusList input[data-tw]')].filter(x=>x.checked).map(x=>x.dataset.tw);
+      const prompt = '请用 apply_customization 生成定制内容。大屏系统：' + (screenIds.join('、') || '无') +
+        '；数字孪生系统：' + (twinIds.join('、') || '无') +
+        (q('#cusTitle').value.trim() ? '；标题用“' + q('#cusTitle').value.trim() + '”' : '') + '。';
       M.dialog({title:'让 AI 助手一次性生成', html:`<p style="font-size:13px">打开 AI 助手，把下面这句话发给它即可；生成前会弹确认，确认后大屏和数字孪生会直接出现。</p>
         <textarea class="input mono" id="cusPrompt" rows="4">${esc(prompt)}</textarea>
         <div class="btn-group"><button class="btn sm" type="button" id="cusCopy">复制</button></div>`,

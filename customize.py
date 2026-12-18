@@ -122,8 +122,17 @@ def build_twins(servers, groups):
 
 
 def export_package(conn, ids=None, want_screen=True, want_twin=True, title="", theme="auto",
-                   refresh=30, request=None, username=""):
+                   refresh=30, request=None, username="", screen_ids=None, twin_ids=None):
+    """ids 为整体范围；screen_ids / twin_ids 可按对象分别指定（不传则沿用 ids）。"""
     servers = _selected(conn, ids)[:MAX_SERVERS]
+    screen_servers = _selected(conn, screen_ids)[:MAX_SERVERS] if screen_ids is not None else servers
+    twin_servers = _selected(conn, twin_ids)[:MAX_SERVERS] if twin_ids is not None else servers
+    seen, union = set(), []
+    for s in screen_servers + twin_servers:
+        if s["id"] not in seen:
+            seen.add(s["id"])
+            union.append(s)
+    servers = union or servers
     groups = _group_names(conn)
     req = {k: _text((request or {}).get(k), 500) for k in REQ_KEYS}
     req["refresh"] = max(10, min(600, int(refresh or req.get("refresh") or 30)))
@@ -131,12 +140,12 @@ def export_package(conn, ids=None, want_screen=True, want_twin=True, title="", t
     pkg = {"format": FORMAT, "product": PRODUCT, "version": mdb.VERSION, "created_at": int(time.time()),
            "created_by": _text(username, 40), "request": req,
            "servers": [_server_brief(s, groups) for s in servers],
-           "wanted": {"screen": bool(want_screen), "twin": bool(want_twin)},
+           "wanted": {"screen": bool(want_screen and screen_servers), "twin": bool(want_twin and twin_servers)},
            "screens": [], "twins": []}
-    if want_screen:
-        pkg["screens"] = build_screens(servers, groups, title, theme, refresh)
-    if want_twin:
-        pkg["twins"] = build_twins(servers, groups)
+    if want_screen and screen_servers:
+        pkg["screens"] = build_screens(screen_servers, groups, title, theme, refresh)
+    if want_twin and twin_servers:
+        pkg["twins"] = build_twins(twin_servers, groups)
     return pkg
 
 
