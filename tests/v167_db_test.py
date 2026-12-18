@@ -281,6 +281,13 @@ def main():
     cp = collector.parse_remote(raw)
     check("collector: listening ports keep the address and process name (both ss layouts)",
           cp and [(x["addr"], x["proc"]) for x in cp["ports"]] == [("127.0.0.1:3306", "mysqld"), ("0.0.0.0:80", "nginx")], cp and cp.get("ports"))
+    raw_ns = ("@@BEGIN@@\n@@KV@@\nKV|cpus|2\n@@PORTS@@\n"
+              "Active Internet connections (only servers)\n"
+              "tcp 0 0 127.0.0.1:3306 0.0.0.0:* LISTEN 1234/mysqld\n"
+              "@@END@@")
+    cp_ns = collector.parse_remote(raw_ns)
+    check("collector: netstat layout also keeps the process name",
+          cp_ns and cp_ns["ports"] == [{"addr": "127.0.0.1:3306", "proc": "mysqld"}], cp_ns and cp_ns.get("ports"))
 
     # network devices: SNMP configured over SSH with the administrator's account
     import netcli

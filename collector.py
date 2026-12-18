@@ -66,7 +66,9 @@ systemctl list-units --type=service --state=running --no-pager --no-legend 2>/de
 echo "@@DOCKER@@"
 docker ps --format '{{.Names}}|{{.Status}}|{{.Ports}}' 2>/dev/null | head -100
 echo "@@PORTS@@"
-ss -tlnp 2>/dev/null | head -200
+if command -v ss >/dev/null 2>&1; then ss -tlnp 2>/dev/null | head -200
+elif command -v netstat >/dev/null 2>&1; then netstat -tlnp 2>/dev/null | head -200
+fi
 echo "@@TOP@@"
 ps -eo pid,comm,pcpu,pmem --sort=-pcpu --no-headers 2>/dev/null | head -8
 echo "@@END@@"
@@ -177,11 +179,16 @@ def parse_remote(text):
             continue
         # ss prints either "LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",...))"
         # or, with the Netid column, "tcp LISTEN 0 4096 0.0.0.0:22 ...".
-        ai = 3 if p[0] == "LISTEN" else 4
+        # netstat prints "tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN 1234/sshd".
+        netstat = p[0] in ("tcp", "tcp6") and len(p) > 5 and p[5] == "LISTEN"
+        ai = 3 if (p[0] == "LISTEN" or netstat) else 4
         if len(p) <= ai:
             continue
         m = re.search(r'users:\(\("([^"]+)"', l)
-        ports.append({"addr": p[ai], "proc": m.group(1) if m else ""})
+        proc = m.group(1) if m else ""
+        if not proc and netstat and "/" in p[-1]:
+            proc = p[-1].split("/", 1)[1]
+        ports.append({"addr": p[ai], "proc": proc})
     data["ports"] = ports[:200]
 
     top = []

@@ -511,7 +511,11 @@ function serverForm(s, pre){
   let dbLoaded = false;
   const loadDb = async ()=>{
     if(dbLoaded) return; dbLoaded = true;
-    if(!S.dbEngines){ const r = await guard(()=>M.api('/api/admin/db-engines')); S.dbEngines = r ? r.engines : []; S.dbCats = r ? r.cats : []; }
+    if(!S.dbEngines){
+      const r = await guard(()=>M.api('/api/admin/db-engines'));
+      if(!r){ dbLoaded = false; return; }                       // a transient failure can be retried by reopening
+      S.dbEngines = r.engines; S.dbCats = r.cats;
+    }
     const want = isDb ? sdb.engine : 'mysql';
     q('#f_beng').innerHTML = '<option value="">请选择</option>' + (S.dbCats || []).map(c=>`<optgroup label="${esc(c.name)}">${S.dbEngines.filter(e=>e.cat === c.id)
       .map(e=>`<option value="${esc(e.id)}" ${e.id === want ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</optgroup>`).join('');
