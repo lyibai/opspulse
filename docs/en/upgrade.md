@@ -97,3 +97,21 @@ acme.sh checks the certificate daily and renews it automatically. To issue it ag
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --renew-cert --domain <domain>
 ```
+
+## Upgrading from the console (1.12+)
+
+"System → System upgrade" accepts an offline package: the platform verifies the RSA-SHA256 signature and every file hash,
+runs pre-checks, asks for the password / authenticator code again, then backs up the database and code, runs the installer,
+and restarts the services. Status and log are shown on the same page; "code backups and rollback" restores the previous
+version (database backups in `backups/db-*.sqlite`). Online update checking is reserved and disabled by default.
+
+## Choosing a database (1.12+)
+
+`deploy/install.sh --db sqlite|postgres|mysql` (with `--db-host`, `--db-name`, `--db-user`, `--db-pass` or `--db-url`)
+validates connectivity, creates the schema, records the connection in `/etc/monitor/db-target` (mode 600), and can copy
+existing SQLite data with `python3 dbstore.py migrate --url …` (row counts verified). Drivers: `pg8000` / `psycopg2` for
+PostgreSQL, `PyMySQL` / `mysqlclient` for MySQL.
+
+**Scope**: the runtime still uses SQLite in this version. The installer option, connection checks, schema creation, data
+mirroring and backups are delivered now; switching the runtime to an external database (rewriting every statement for the
+target dialect and full regression) is the next stage. The platform never switches silently and never claims otherwise.
