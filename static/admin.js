@@ -220,8 +220,8 @@ function serverForm(s, pre){
   const isNew = !s;
   s = s || {conn_type:'ssh', port:22, user:'root', enabled:1, jump:'', note:'', host:'', name:'', id:''};
   if(isNew && pre && pre.engine)                    // 1.6.7: database found on a host (appdiscover)
-    s = Object.assign({}, s, {conn_type:'device', host:pre.host, name:pre.name || '', id:pre.id || '', port:161,
-      snmp:{probe:pre.probe || '', db:{engine:pre.engine, port:pre.port}}});
+    s = Object.assign({}, s, {conn_type:'device', host:pre.host, name:(pre.name || '').slice(0, 40),
+      id:(pre.id || '').slice(0, 32), port:161, snmp:{probe:pre.probe || '', db:{engine:pre.engine, port:pre.port}}});
   const jumps = S.list.filter(x=>x.conn_type==='ssh' && x.id !== s.id).map(x=>`${x.user}@${x.host}:${x.port}`);
   const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled && x.id !== s.id);
   const sn = s.snmp || {};
@@ -470,7 +470,7 @@ function serverForm(s, pre){
       const e = dbEng(), n = id => q(id).value.trim();
       v.conn_type = 'device'; v.host = n('#f_bhost'); v.user = ''; v.jump = '';
       const port = parseInt(n('#f_bport'), 10) || 0;
-      v.port = port || 161;
+      v.port = port || e.port || 161;
       if(!e){ v._err = '请选择数据库类型'; return v; }
       const {on, thr} = itemPickRead(q('#f_bitems'), e.items);
       if(!on.length){ v._err = '请至少勾选一个监控指标'; return v; }
@@ -612,7 +612,9 @@ function wireDiscover(root, s, items, closeParent){
     const it = items[+b.dataset.disc];
     if(it.kind === 'db'){
       if(closeParent) closeParent();
-      serverForm(null, {engine:it.engine, host:it.host, port:it.port, probe:it.probe, name:`${s.name} ${it.name}`, id:(s.id + '-' + it.engine).slice(0, 32)});
+      const id = (s.id + '-' + it.engine + (it.port ? '-' + it.port : '')).slice(0, 32);
+      serverForm(null, {engine:it.engine, host:it.host, port:it.port, probe:it.probe,
+        name:`${s.name} ${it.name}`.slice(0, 40), id});
     }else if(it.kind === 'site'){
       if(closeParent) closeParent();
       siteForm(null, {name:`${s.name} 网站`, url:it.url});

@@ -191,7 +191,12 @@ class MySQL(object):
             self.sock = _tls_wrap(self.sock, host)
             self.tls = True
         pw = _b(password or "")
-        auth = _sha2_pw(pw, self.nonce) if plugin == "caching_sha2_password" else _native_pw(pw, self.nonce)
+        if plugin == "caching_sha2_password":
+            auth = _sha2_pw(pw, self.nonce)
+        elif plugin == "sha256_password":
+            auth = (pw + b"\x00") if tls else b"\x01"      # TLS: cleartext; else ask for the server's RSA key
+        else:
+            auth = _native_pw(pw, self.nonce)
         body = struct.pack("<IIB", flags, 1 << 24, 33) + b"\x00" * 23 + _b(user) + b"\x00"
         body += struct.pack("B", len(auth)) + auth
         if database:
@@ -217,7 +222,12 @@ class MySQL(object):
         msg = pkt[3:]
         if msg[:1] == b"#":
             msg = msg[6:]
-        return "MySQL 错误 %d：%s" % (code, _u(msg)[:300])
+        text = _u(msg)[:300]
+        hint = {1045: "（账号或密码不正确，或该账号不允许从监控服务器 / 探针的地址登录）",
+                1130: "（数据库不允许这个来源 IP 连接，请检查账号的 host 与防火墙）",
+                1044: "（账号没有访问该库的权限，监控账号只需要 PROCESS、REPLICATION CLIENT）",
+                3159: "（服务器要求 TLS，请勾选“使用 TLS / HTTPS”）"}.get(code)
+        return "MySQL 错误 %d：%s%s" % (code, text, hint or "")
 
     def _auth(self, plugin, pw):
         for _ in range(6):
@@ -236,12 +246,14 @@ class MySQL(object):
                     self._write(_native_pw(pw, self.nonce))
                 elif plugin == "caching_sha2_password":
                     self._write(_sha2_pw(pw, self.nonce))
+                elif plugin == "sha256_password":
+                    self._write((pw + b"\x00") if self.tls else b"\x01")
                 elif plugin == "mysql_clear_password":
                     if not self.tls:
                         raise DbError("服务器要求明文密码认证，请开启 TLS")
                     self._write(pw + b"\x00")
                 else:
-                    raise DbError("不支持的认证方式 %s（请为监控账号使用 mysql_native_password 或 caching_sha2_password）" % plugin)
+                    raise DbError("不支持的认证方式 %s（请为监控账号使用 mysql_native_password、caching_sha2_password 或 sha256_password）" % plugin)
                 continue
             if k == 0x01 and plugin == "caching_sha2_password":
                 st = bytearray(pkt[1:2])[0] if len(pkt) > 1 else 0
@@ -257,6 +269,9 @@ class MySQL(object):
                             raise DbError(self._err(key))
                         self._write(rsa_oaep_encrypt(key[1:], _xor(pw + b"\x00", self.nonce)))
                     continue
+            if k == 0x01 and plugin == "sha256_password":        # server sent its RSA public key
+                self._write(rsa_oaep_encrypt(pkt[1:], _xor(pw + b"\x00", self.nonce)))
+                continue
             raise DbError("认证过程收到意外的数据（插件 %s）" % plugin)
         raise DbError("认证没有完成")
 
@@ -670,17 +685,36 @@ def db_values(params):
     if not cls:
         meta["error"] = "未知的数据库协议"
         return out
-    try:
-        c = cls(db.get("host") or params.get("host"), db.get("port"), db.get("user") or "", db.get("password") or "",
-                db.get("database") or "", bool(db.get("tls")), float(db.get("timeout") or 8))
-    except Exception as e:                                       # noqa
+    def connect(use_tls):
+        return cls(db.get("host") or params.get("host"), db.get("port"), db.get("user") or "",
+                   db.get("password") or "", db.get("database") or "", use_tls, float(db.get("timeout") or 8))
+
+    def err_text(e):
         msg = str(e) or type(e).__name__
         if isinstance(e, socket.timeout):
             msg = "连接超时"
         elif isinstance(e, socket.error) and not isinstance(e, DbError):
             msg = "无法连接：%s" % (getattr(e, "strerror", "") or e)
-        meta["error"] = msg[:300]
-        return out
+        return msg[:300]
+
+    want_tls = bool(db.get("tls"))
+    try:
+        c = connect(want_tls)
+    except Exception as e:                                       # noqa
+        msg = err_text(e)
+        # MySQL 8 with caching_sha2_password may require TLS unless the server publishes an RSA key. Retry once.
+        low = msg.lower()
+        if (db.get("proto") in ("mysql", "mariadb") and not want_tls
+                and ("secure connection" in low or "requires secure" in low or "3159" in low)):
+            try:
+                c = connect(True)
+                meta["tls_auto"] = True
+            except Exception as e2:                              # noqa
+                meta["error"] = "%s；自动改用 TLS 仍失败：%s" % (msg, err_text(e2))
+                return out
+        else:
+            meta["error"] = msg
+            return out
     meta.update(ok=True, conn_ms=c.conn_ms, version=getattr(c, "version", "") or "")
     cache = {}
     try:
@@ -694,7 +728,16 @@ def db_values(params):
                     try:
                         cache[q] = c.query(q)
                     except Exception as e:                       # noqa
-                        cache[q] = DbError(str(e)[:300] or type(e).__name__)
+                        alt = ""
+                        uq = q.strip().upper()
+                        if uq.startswith("SHOW SLAVE STATUS"):
+                            alt = q.replace("SHOW SLAVE STATUS", "SHOW REPLICA STATUS")   # MySQL 8.4+
+                        elif uq.startswith("SHOW REPLICA STATUS"):
+                            alt = q.replace("SHOW REPLICA STATUS", "SHOW SLAVE STATUS")   # MariaDB / older MySQL
+                        try:
+                            cache[q] = c.query(alt) if alt else DbError(str(e)[:300] or type(e).__name__)
+                        except Exception:                        # noqa
+                            cache[q] = DbError(str(e)[:300] or type(e).__name__)
                 r = cache[q]
                 if isinstance(r, DbError):
                     raise r

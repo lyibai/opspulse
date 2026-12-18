@@ -79,22 +79,24 @@ def suggest(server, data, servers, sites=()):
         port, proc = _port_of(p.get("addr")), _procname(p.get("proc"))
         if not port:
             continue
-        eng = PROC_DB.get(proc) or (JAVA_PORT_DB.get(port) if proc in ("java", "") else None) or (PORT_DB.get(port) if not proc else None)
+        app = PROC_APP.get(proc) or (PROC_APP.get("php-fpm") if proc.startswith("php-fpm") else None)
+        eng = PROC_DB.get(proc) or (JAVA_PORT_DB.get(port) if proc in ("java", "") else None)
+        if not eng and not app:                     # docker-proxy / hidden process: fall back to the well-known DB port
+            eng = PORT_DB.get(port)
         if proc == "mysqld" and any(x.startswith("mariadb") for x in services):
             eng = "mariadb"
-        if eng and dbtemplates.engine(eng) and ("db", eng) not in seen:
+        if eng and dbtemplates.engine(eng) and ("db", eng, port) not in seen:
             e = dbtemplates.engine(eng)
             local = _local_only(p.get("addr"))
             via_probe = local and server.get("conn_type") in ("ssh", "local")
             target = "127.0.0.1" if via_probe else host
             if (target, port) in have_db or (host, port) in have_db:
                 continue
-            seen.add(("db", eng))
+            seen.add(("db", eng, port))
             out.append({"kind": "db", "engine": eng, "name": e["name"], "port": port, "local_only": local,
                         "host": target, "probe": sid if (via_probe or e["proto"] == "command") and server.get("conn_type") != "windows" else "",
                         "proc": proc, "text": "%s（端口 %d%s）" % (e["name"], port, "，只监听本机" if local else "")})
             continue
-        app = PROC_APP.get(proc) or (PROC_APP.get("php-fpm") if proc.startswith("php-fpm") else None)
         if app and ("svc", app[0]) not in seen:
             seen.add(("svc", app[0]))
             unit = next((x for x in services if x == app[0] or x.startswith(app[0].split(".")[0])), app[0])
