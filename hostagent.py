@@ -28,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import tarfile
 import time
 import urllib.error
@@ -70,7 +71,11 @@ def ensure_schema(conn):
         id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL,
         created_by TEXT NOT NULL DEFAULT '', created_at INTEGER, expires INTEGER,
         uses INTEGER NOT NULL DEFAULT 1, used INTEGER NOT NULL DEFAULT 0,
-        revoked INTEGER NOT NULL DEFAULT 0, last_used INTEGER)""")
+        revoked INTEGER NOT NULL DEFAULT 0, last_used INTEGER,
+        server_id TEXT NOT NULL DEFAULT '')""")
+    tcols = [r[1] for r in conn.execute("PRAGMA table_info(agent_tokens)").fetchall()]
+    if "server_id" not in tcols:               # 2.24: 令牌绑定已有监控对象，注册后就地转成 Agent 接入
+        conn.execute("ALTER TABLE agent_tokens ADD COLUMN server_id TEXT NOT NULL DEFAULT ''")
     conn.execute("""CREATE TABLE IF NOT EXISTS agents (
         id TEXT PRIMARY KEY, server_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
         os TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '',
@@ -174,18 +179,20 @@ def _agent_rows(conn, where="", args=()):
 
 
 # ------------------------------------------------------------------ tokens
-def issue_token(conn, name, hours=24, uses=1, created_by=""):
+def issue_token(conn, name, hours=24, uses=1, created_by="", server_id=""):
     name = _text(name, 40) or "Agent 接入"
     hours = _int(hours, 1, 24 * 90, 24)
     uses = _int(uses, 1, 50, 1)
     token = "agt_" + secrets.token_urlsafe(32)
     tid = secrets.token_hex(6)
     now = int(time.time())
-    conn.execute("INSERT INTO agent_tokens(id,name,token_hash,created_by,created_at,expires,uses,used,revoked) "
-                 "VALUES(?,?,?,?,?,?,?,0,0)",
-                 (tid, name, _hash(token), _text(created_by, 40), now, now + hours * 3600, uses))
+    conn.execute("INSERT INTO agent_tokens(id,name,token_hash,created_by,created_at,expires,uses,used,revoked,server_id) "
+                 "VALUES(?,?,?,?,?,?,?,0,0,?)",
+                 (tid, name, _hash(token), _text(created_by, 40), now, now + hours * 3600, uses,
+                  _text(server_id, 64)))
     conn.commit()
-    return {"id": tid, "token": token, "name": name, "expires": now + hours * 3600, "uses": uses}
+    return {"id": tid, "token": token, "name": name, "expires": now + hours * 3600, "uses": uses,
+            "server_id": _text(server_id, 64)}
 
 
 def list_tokens(conn):
@@ -240,13 +247,23 @@ def enroll(conn, token, payload, ip):
     pull_port = _int(payload.get("pull_port"), 1024, 65535, 9100)
     agent_id = secrets.token_hex(8)
     secret = secrets.token_urlsafe(32)
-    sid = _srv_id_for(conn, hostname)
-    name = hostname[:40] or ("Agent " + agent_id[:6])
-    note = "Agent 接入" + ("（%s）" % os_name if os_name else "")
-    sort = (conn.execute("SELECT MAX(sort) FROM servers").fetchone()[0] or 0) + 10
-    conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,watch,group_id)
-                    VALUES(?,?,?,?,?,?,?,1,?,?,?,?,1,'','{}',NULL)""",
-                 (sid, name, "agent", ip, 22, "", "", sort, note, now, now))
+    bound = _text(row["server_id"], 64)
+    existing = conn.execute("SELECT * FROM servers WHERE id=?", (bound,)).fetchone() if bound else None
+    if existing:                                       # 2.24: 令牌绑定已有监控对象 —— 就地改成 Agent 接入，保留 ID、名称、分组
+        sid = existing["id"]
+        name = existing["name"]
+        note = existing["note"] or ("Agent 接入" + ("（%s）" % os_name if os_name else ""))
+        conn.execute("UPDATE servers SET conn_type='agent', host=?, port=22, user='', jump='', enabled=1, "
+                     "note=?, updated_at=? WHERE id=?", (ip, note, now, sid))
+    else:
+        sid = _srv_id_for(conn, hostname)
+        name = hostname[:40] or ("Agent " + agent_id[:6])
+        note = "Agent 接入" + ("（%s）" % os_name if os_name else "")
+        sort = (conn.execute("SELECT MAX(sort) FROM servers").fetchone()[0] or 0) + 10
+        conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,watch,group_id)
+                        VALUES(?,?,?,?,?,?,?,1,?,?,?,?,1,'','{}',NULL)""",
+                     (sid, name, "agent", ip, 22, "", "", sort, note, now, now))
+    conn.execute("DELETE FROM agents WHERE server_id=?", (sid,))     # 重新安装时旧密钥立即失效
     try:
         sealed = vault.seal(secret)
     except Exception:
@@ -496,6 +513,65 @@ def install_commands(base_url):
                     "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token __TOKEN__"
                     % (base, base)),
     }
+
+
+def commands_for(base_url, token, mode="push", pull_port=9100):
+    """2.24: 绑定某一台监控对象的一次性安装命令（令牌已填好，页面只显示一次）。"""
+    base = (base_url or "").rstrip("/")
+    mode_arg = " --mode pull --pull-port %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""
+    win = ("$s='%s'; $t='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+           "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
+           "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
+           % (base, token, " -Mode pull -PullPort %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""))
+    return {
+        "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token %s%s" % (base, base, token, mode_arg),
+        "windows": win,
+        "offline": ("# 在能上网的电脑下载 %s/agent/offline.tar.gz ，拷到服务器后执行：\n"
+                    "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token %s%s"
+                    % (base, base, token, mode_arg)),
+    }
+
+
+def attach(conn, server, mode="push", pull_port=9100, created_by="", hours=24):
+    """2.24: 为一个已有监控对象生成接入令牌，注册时沿用这个对象而不是新建一台。"""
+    mode = "pull" if mode == "pull" else "push"
+    pull_port = _int(pull_port, 1024, 65535, 9100)
+    tok = issue_token(conn, "接入 " + server["name"], hours=hours, uses=1, created_by=created_by,
+                      server_id=server["id"])
+    tok["mode"] = mode
+    tok["pull_port"] = pull_port
+    tok["server_name"] = server["name"]
+    return tok
+
+
+def push_install(server, base_url, token, mode="push", pull_port=9100):
+    """2.24: 用现有的 SSH 连接把 Agent 推到被监控服务器并直接安装（不需要用户再敲命令）。
+
+    返回值 (ok, message, output)。失败时调用方仍应展示手动安装命令，不会影响现有 SSH 采集。"""
+    if server.get("conn_type") != "ssh":
+        return False, "只有 Linux（SSH）对象可以自动推送，请按命令手动安装", ""
+    src = agent_file("monitor_agent.py")
+    sh = agent_file("install.sh")
+    if not src or not sh:
+        return False, "平台缺少 Agent 安装文件，请重新部署后再试", ""
+    base = (base_url or "").rstrip("/")
+    if not base:
+        return False, "平台对外地址未知，请按命令手动安装", ""
+    tmp = "/tmp/monitor-agent-install"
+    rc, out, err = mdb.run(mdb.ssh_cmd(server, "mkdir -p " + tmp), timeout=30)
+    if rc != 0:
+        return False, "远端创建临时目录失败：" + mdb.explain_ssh_error(err), out
+    for fname, data in (("monitor_agent.py", src), ("install.sh", sh)):
+        rc, out, err = mdb.run(mdb.ssh_cmd(server, "cat > %s/%s" % (tmp, fname)), timeout=90, input=data)
+        if rc != 0:
+            return False, "上传 %s 失败：%s" % (fname, mdb.explain_ssh_error(err)), out
+    mode_arg = " --mode pull --pull-port %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""
+    cmd = ("sh %s/install.sh --server %s --token %s%s --source %s/monitor_agent.py"
+           % (tmp, shlex.quote(base), token, mode_arg, tmp))
+    rc, out, err = mdb.run(mdb.ssh_cmd(server, cmd), timeout=240)
+    if rc != 0:
+        return False, "远端安装失败：" + mdb.explain_ssh_error(err), (out or "")[-2000:]
+    return True, "Agent 已安装并注册，约 1 分钟内出现第一份数据", (out or "")[-2000:]
 
 
 # ------------------------------------------------------------------ downloads
