@@ -418,8 +418,9 @@ function chatShell(){
         <input type="file" id="aiFileInput" multiple hidden>
         <textarea id="aiText" rows="1" maxlength="4000" enterkeyhint="${TOUCH ? 'enter' : 'send'}"
           autocapitalize="off" autocorrect="off" spellcheck="false"
-          ${TOUCH ? '' : `placeholder="${esc(tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"`}></textarea>
-        ${TOUCH ? `<span class="ai-ph" id="aiPh" aria-hidden="true">${esc(tt('输入问题…', 'Ask a question…'))}</span>` : ''}
+          aria-label="${esc(tt('输入问题', 'Ask a question'))}"></textarea>
+        <span class="ai-ph" id="aiPh" aria-hidden="true">${esc(TOUCH ? tt('输入问题…', 'Ask a question…')
+          : tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}</span>
         <button type="button" class="ai-attach ai-mic" id="aiMic" aria-label="语音输入" title="语音输入">${MIC_SVG}</button>
         <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
       </div>

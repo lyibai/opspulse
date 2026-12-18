@@ -3,6 +3,11 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.15 · Scale 1000 1.7.15 · Scale 5000 2.0.14 — 18/12/2026
+
+- AI composer: the input no longer uses a native placeholder at all. Some browsers / translation layers replaced it with a stray "UNKNOWN_TYPE" label; the hint is now a page element (same position, hides as soon as text is typed, restored after send / failed send / prefill / voice input), on phones and desktops alike.
+  AI 输入框：完全不再使用浏览器原生 placeholder。部分浏览器或翻译层会把它替换成 “UNKNOWN_TYPE” 之类的标签；提示改为页面内的元素（位置不变，输入后隐藏，发送、发送失败、预填、语音输入后都会同步），手机与电脑一致。
+
 ## Standard 1.6.14 · Scale 1000 1.7.14 · Scale 5000 2.0.13 — 18/12/2026
 
 - Mobile: the bottom bar hides while scrolling down and returns when scrolling up, at the top or at the bottom of a page, so content uses the full screen; toasts and the floating assistant button follow it. The tab bar and content keep their normal place, so nothing jumps when it returns.
