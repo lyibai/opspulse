@@ -345,6 +345,13 @@ def _latest_all():
         maint = history.active_map(conn)
         servers = mdb.list_servers(conn, enabled_only=True)
         snap = latest_rows(conn, [s["id"] for s in servers])
+        last_ok = {}
+        for sid, r in snap.items():                       # a failed cycle must not hide the last known values
+            if not r["ok"] or not r["data"]:
+                row = conn.execute("SELECT ts, data FROM snapshots WHERE server_id=? AND ok=1 ORDER BY id DESC LIMIT 1",
+                                   (sid,)).fetchone()
+                if row and row["data"]:
+                    last_ok[sid] = row
         cfg, _ = alerts.load_settings(conn)
         node_down = nodes.offline_map(conn)                 # 2.0
     finally:
@@ -359,6 +366,8 @@ def _latest_all():
             "data": json.loads(r["data"]) if r and r["data"] else {},
             "error": (r["error"] or "") if r else "",
         }
+        if s["id"] in last_ok:
+            item["last_ok"] = {"ts": last_ok[s["id"]]["ts"], "data": json.loads(last_ok[s["id"]]["data"])}
         thr = alerts.thresholds_for(cfg, s["id"])
         item["thr"] = {k: thr[k] for k in alerts.METRIC_KEYS}
         item["alerts"] = alerts.evaluate(s, item if r else None, thr, now)
