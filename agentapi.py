@@ -89,6 +89,8 @@ def ensure_schema(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_fix_requests_created ON fix_requests(created_at)")
     if "kind" not in [r[1] for r in conn.execute("PRAGMA table_info(fix_requests)")]:
         conn.execute("ALTER TABLE fix_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'fix'")
+    if "calls" not in [r[1] for r in conn.execute("PRAGMA table_info(api_tokens)")]:   # 2.3: 调用次数统计
+        conn.execute("ALTER TABLE api_tokens ADD COLUMN calls INTEGER NOT NULL DEFAULT 0")
 
 
 def reset_stale(conn):
@@ -154,7 +156,7 @@ def create_token(conn, data, created_by):
 
 def public_token(r):
     d = {k: r[k] for k in ("id", "name", "account", "chat_confirm", "created_by", "created_at", "expires_at", "last_used",
-                           "last_ip", "revoked")}
+                           "last_ip", "revoked", "calls")}
     d["scopes"] = [s for s in r["scopes"].split(",") if s]
     d["ips"] = [x for x in r["ips"].split(",") if x]
     d["prefix"] = "opk_%s_…" % r["id"]
@@ -184,6 +186,11 @@ def authenticate(header, ip):
     conn = mdb.connect()
     try:
         ensure_schema(conn)
+        import apiadmin                                    # 2.3: 总开关 / 来源限制 / 限速
+        api_cfg = apiadmin.load(conn)
+        ok, why = apiadmin.allowed(conn, ip)
+        if not ok:
+            raise AuthError(403, why)
         r = conn.execute("SELECT * FROM api_tokens WHERE id=?", (tid,)).fetchone()
         if not r or not hmac.compare_digest(r["hash"], _hash(tid, secret)):
             raise AuthError(401, "访问令牌无效")
@@ -206,9 +213,9 @@ def authenticate(header, ip):
         if u["role"] != "admin":
             scopes = [s for s in scopes if s == "read"]
         now = int(time.time())
-        if now - (r["last_used"] or 0) > 60 or r["last_ip"] != ip:
-            conn.execute("UPDATE api_tokens SET last_used=?, last_ip=? WHERE id=?", (now, ip[:64], tid))
-            conn.commit()
+        conn.execute("UPDATE api_tokens SET last_used=?, last_ip=?, calls=calls+1 WHERE id=?", (now, ip[:64], tid))
+        conn.commit()
+        limit = int(api_cfg.get("rate_limit") or CALLS_PER_MIN)
     finally:
         conn.close()
     with _lock:
@@ -216,8 +223,8 @@ def authenticate(header, ip):
         if time.time() - w[0] > 60:
             w[0], w[1] = time.time(), 0
         w[1] += 1
-        if w[1] > CALLS_PER_MIN:
-            raise AuthError(429, "调用过于频繁（每分钟最多 %d 次）" % CALLS_PER_MIN)
+        if w[1] > limit:
+            raise AuthError(429, "调用过于频繁（每分钟最多 %d 次）" % limit)
     import ai
     return {"token_id": tid, "token_name": r["name"], "account": u["username"], "role": u["role"], "scopes": scopes,
             "chat_confirm": bool(r["chat_confirm"]), "ip": ip, "scope": ai.user_scope(u["username"], u["role"])}

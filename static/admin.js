@@ -1109,7 +1109,7 @@ function deleteDialog(s){
  * 从“告警与通知”拆出与告警无关的平台级设置：登录安全、登录方式、网页终端、品牌与外观、许可证、数据保留与存储空间，
  * 并提供 AI 助手模型设置、AI 接入的入口。 */
 const SY = {el:null, cfg:null};
-const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysAi','AI']];
+const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysUpgrade','系统升级'], ['sysApi','对外 API'], ['sysSupport','获取支持'], ['sysAi','AI']];
 M.views.system = {
   async enter(el){
     SY.el = el;
@@ -1118,6 +1118,7 @@ M.views.system = {
     SY.cfg = r;
     renderSystem();
     storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(el.querySelector('#sysAuth'));
+    if(window.OpsAdmin) window.OpsAdmin.render(el);
   }
 };
 function renderSystem(){
@@ -1161,6 +1162,9 @@ function renderSystem(){
     <div id="sysBrand"></div>
     <div id="sysLicense"></div>
     <div id="sysStorage"></div>
+    <div id="sysUpgrade"></div>
+    <div id="sysApi"></div>
+    <div id="sysSupport"></div>
     <div id="sysAi" class="section"><div class="section-head"><h2>AI</h2></div>
       <div class="panel panel-pad sys-links">
         <a class="sys-link" href="#/ai?settings=1"><b>AI 助手设置</b><span>模型与接口、助手默认昵称、能否给出命令和配置变更</span></a>
@@ -1183,7 +1187,7 @@ async function saveSystem(btn){
     await M.api('/api/admin/settings', {terminal, security});
     M.toast('设置已保存');
     const r = await M.api('/api/admin/settings'); SY.cfg = r;
-    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage'].map(id=>SY.el.querySelector(id));
+    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage', '#sysUpgrade', '#sysApi', '#sysSupport'].map(id=>SY.el.querySelector(id));
     renderSystem();
     keep.forEach(old=>{ const now = SY.el.querySelector('#' + old.id); now.replaceWith(old); });
     const ses = await M.api('/api/session').catch(()=>null);
