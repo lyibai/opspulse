@@ -98,3 +98,37 @@ python3 tools/mfa_reset.py <账号>                    # 手机和恢复码都�
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --renew-cert --domain <域名>
 ```
+
+## 5. 在控制台里升级（2.6 起）
+
+“系统设置 → 系统升级”可以上传离线升级包，不需要登录服务器：平台先验签（manifest.sig，RSA-SHA256）并逐个文件核对 sha256，
+再做预检（目录可写、Python 版本、磁盘空间、服务），确认应用时要求再次输入密码 / 验证码；随后自动备份数据库与代码、
+调用安装脚本替换程序并重启服务。执行状态与日志在同一页显示；失败时用“代码备份与回滚”回到升级前，
+数据库备份在 `backups/db-*.sqlite`。
+
+制作升级包（发布方保管私钥，不要放进仓库或服务器）：
+
+```bash
+python3 tools/build_upgrade.py --version <版本> --key /secure/upgrade-signing-key.pem \
+    --line opspulse --notes "本次更新内容……" --out dist
+```
+
+- 平台内置发布公钥；自建包把公钥放到 `/etc/monitor/upgrade-pub.pem`（或设置 `MONITOR_UPGRADE_PUBKEY`），
+  也可由管理员在“高级设置”里明确允许未签名包（只建议在受控环境）。
+- 在线升级只预留了检查接口，默认关闭，不会自动下载或安装。
+- 升级期间服务重启，采集中断约 10~60 秒；建议先安排维护窗口。
+
+## 6. 选择数据库（2.6 起）
+
+```bash
+sudo bash deploy/install.sh --domain <域名> --db postgres \
+    --db-host 10.0.0.5 --db-name opspulse --db-user opspulse --db-pass '***'
+python3 dbstore.py status                     # 驱动、目标库与说明
+python3 dbstore.py migrate --url postgres://…  # 把现有 SQLite 数据复制过去并校验行数
+```
+
+连接地址写入 `/etc/monitor/db-target`（600），`monitor.env` 只记录 `MONITOR_DB_BACKEND`。
+PostgreSQL 需要 `pg8000`（纯 Python）或 `psycopg2`，MySQL 需要 `PyMySQL` 或 `mysqlclient`。
+
+**范围说明**：本版本运行时仍以 SQLite 为系统库。`--db` 完成的是“部署时可选择、连接校验、建表、数据迁移与备份”；
+运行时切换需要把平台内全部 SQL 改写为对应方言并做完整回归，属于下一阶段。平台不会静默切换，也不会对外声称已经使用外部库。
