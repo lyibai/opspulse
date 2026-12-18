@@ -20,6 +20,7 @@ import re
 import secrets
 import threading
 import time
+from urllib.parse import urlsplit, urlunsplit
 
 import monitor_db as mdb
 
@@ -342,6 +343,115 @@ SCHEMA_HELP = ("大屏为 24 列 × rows 行（默认 20，范围 %d–%d）的�
                "屏幕字段：name（名称，必填）、title（大标题，空=IT 信息系统运行状态监控中心）、subtitle（空=品牌名称·大屏名称）、"
                "theme（auto 跟随品牌与外观 / cyan / violet / emerald / amber / glacier 浅色玻璃）、accent（主色 #RRGGBB，空=色系默认）、"
                "refresh（刷新秒数 10–600）、ticker（底部滚动播报）、rows、group（只显示某个分组及其子分组的数据，0 = 全部）、widgets。" % (ROWS_MIN, ROWS_MAX))
+
+
+# ------------------------------------------------------------------ AI design
+def design_templates():
+    """Four complete, validated reference layouts for the AI-design dialog."""
+    return [{"id": s["id"], "name": s["name"], "cfg": clean_screen(dict(s, theme="auto"))} for s in builtin_screens()]
+
+
+def _design_text(value, limit):
+    return re.sub(r"\s+", " ", _CTRL.sub("", str(value or ""))).strip()[:limit]
+
+
+def _design_url(value):
+    """A useful website address without userinfo, query strings or fragments (which may contain credentials)."""
+    try:
+        p = urlsplit(str(value or ""))
+        host = p.hostname or ""
+        if not host:
+            return ""
+        if ":" in host:
+            host = "[" + host + "]"
+        netloc = host + (":%d" % p.port if p.port else "")
+        return urlunsplit((p.scheme, netloc, p.path, "", ""))[:240]
+    except (TypeError, ValueError):
+        return ""
+
+
+def design_context(conn, latest, sites):
+    """Only the non-secret inventory fields needed to write a useful screen-design prompt."""
+    groups = [{"id": r["id"], "name": _design_text(r["name"], 60)}
+              for r in conn.execute("SELECT id, name FROM groups ORDER BY sort, id")]
+    group_names = {g["id"]: g["name"] for g in groups}
+    objects, sites_out = [], []
+    summary = {"objects": 0, "online": 0, "offline": 0, "pending": 0, "alerting": 0, "alerts": 0,
+               "sites": 0, "sites_online": 0, "sites_offline": 0, "sites_pending": 0, "sites_alerting": 0, "sites_alerts": 0}
+    rows = sorted((latest or {}).values(), key=lambda x: (x.get("sort", 0), str(x.get("id") or "")))
+    for s in rows:
+        alerts = [a for a in s.get("alerts") or [] if a.get("lv") in ("crit", "warn")]
+        offline = bool(s.get("ts")) and (s.get("ok") == 0 or any(a.get("key") == "offline" for a in alerts))
+        state = "offline" if offline else "online" if s.get("ts") else "pending"
+        summary["objects"] += 1
+        summary[state] += 1
+        summary["alerting"] += bool(alerts)
+        summary["alerts"] += len(alerts)
+        gid = s.get("group_id")
+        objects.append({"id": _design_text(s.get("id"), 40), "name": _design_text(s.get("name"), 60),
+                        "type": _design_text(s.get("conn_type"), 24), "group": group_names.get(gid, "未分组"),
+                        "status": _status(s), "alerts": len(alerts)})
+    for st in (sites or {}).get("sites") or []:
+        if not st.get("enabled", 1):
+            continue
+        alerts = [a for a in st.get("alerts") or [] if a.get("lv") in ("crit", "warn")]
+        last = st.get("last") or {}
+        state = "pending" if last.get("ok") is None else "offline" if last.get("ok") == 0 else "online"
+        summary["sites"] += 1
+        summary["sites_" + state] += 1
+        summary["sites_alerting"] += bool(alerts)
+        summary["sites_alerts"] += len(alerts)
+        status = "crit" if any(a.get("lv") == "crit" for a in alerts) else "warn" if alerts else state
+        sites_out.append({"id": st.get("id"), "name": _design_text(st.get("name"), 60), "url": _design_url(st.get("url")),
+                          "status": status, "alerts": len(alerts)})
+    return {"summary": summary, "groups": groups, "objects": objects, "sites": sites_out}
+
+
+def design_prompt(ctx):
+    """Compact Chinese default prompt; long inventories are summarised without inventing entries."""
+    s = ctx["summary"]
+    lines = ["请依据以下当前真实监控内容设计大屏，突出在线、离线、告警概况和重点对象；不得编造对象、网站、状态、指标或告警。",
+             "对象共 %(objects)d 个：在线 %(online)d，离线 %(offline)d，待采集 %(pending)d；%(alerting)d 个有告警，共 %(alerts)d 条活跃告警。" % s,
+             "网站共 %(sites)d 个：在线 %(sites_online)d，离线 %(sites_offline)d，待检查 %(sites_pending)d；%(sites_alerting)d 个有告警，共 %(sites_alerts)d 条活跃告警。" % s]
+    if not s["objects"] and not s["sites"]:
+        lines.append("当前没有监控对象或网站；按真实空状态设计，不要填入演示对象或虚假指标。")
+    if ctx["groups"]:
+        names = [g["name"] for g in ctx["groups"]]
+        group_line = "分组（%d）：%s" % (len(names), "、".join(names[:16]))
+        if len(names) > 16:
+            group_line += "；其余 %d 个分组未展开" % (len(names) - 16)
+        lines.append(group_line[:260])
+    status_label = {"ok": "正常", "warn": "警告", "crit": "严重", "offline": "离线", "maint": "维护", "pending": "待采集",
+                    "online": "在线"}
+
+    def clipped(items):
+        out, size = [], 0
+        for line in items:
+            if out and size + len(line) + 1 > 720:
+                break
+            out.append(line)
+            size += len(line) + 1
+        return out
+
+    if ctx["objects"]:
+        objects = ["- %s / %s / %s / %s / %s / 告警 %d 条" %
+                   (o["name"], o["id"], o["type"], o["group"], status_label.get(o["status"], o["status"]), o["alerts"])
+                   for o in ctx["objects"]]
+        shown = clipped(objects)
+        lines.append("真实对象（名称 / ID / 类型 / 分组 / 状态 / 告警数）：")
+        lines.extend(shown)
+        if len(shown) < len(objects):
+            lines.append("- 其余 %d 个对象未展开，上方概况仍统计全部对象" % (len(objects) - len(shown)))
+    if ctx["sites"]:
+        sites = ["- %s / %s / %s / 告警 %d 条" % (w["name"], w["url"] or "未配置 URL", status_label.get(w["status"], w["status"]),
+                                               w["alerts"]) for w in ctx["sites"]]
+        shown = clipped(sites)
+        lines.append("真实网站（名称 / URL / 状态 / 告警数）：")
+        lines.extend(shown)
+        if len(shown) < len(sites):
+            lines.append("- 其余 %d 个网站未展开，上方概况仍统计全部网站" % (len(sites) - len(shown)))
+    lines.append("充分利用 24 列画布，组件不得重叠；没有数据时使用正常空状态。以上清单仅用于选择展示内容。")
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ storage

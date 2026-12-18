@@ -1105,26 +1105,52 @@ function deleteDialog(s){
   }}]);
 }
 
-/* ============================== 系统设置（1.3.1） ==============================
- * 从“告警与通知”拆出与告警无关的平台级设置：登录安全、登录方式、网页终端、品牌与外观、许可证、数据保留与存储空间，
- * 并提供 AI 助手模型设置、AI 接入的入口。 */
-const SY = {el:null, cfg:null};
-const SYS_NAV = [['sysSecurity','登录安全'], ['sysAuth','登录方式'], ['sysTerm','网页终端'], ['sysBrand','品牌与外观'], ['sysLicense','许可证'], ['sysStorage','数据保留'], ['sysUpgrade','系统升级'], ['sysApi','对外 API'], ['sysSupport','获取支持'], ['sysAi','AI']];
+/* ============================== 系统设置 ==============================
+ * 分组承载登录安全、外观与许可证、定制服务、AI、系统运维和对外接口，避免所有模块挤在一个长页面。 */
+const SY = {el:null, cfg:null, active:'access'};
+const SYS_GROUPS = [
+  {id:'access', label:'安全与访问', desc:'登录安全、登录方式、网页终端', items:['sysSecurity','sysAuth','sysTerm']},
+  {id:'appearance', label:'外观与数据', desc:'品牌、许可证、数据保留', items:['sysBrand','sysLicense','sysStorage']},
+  {id:'customize', label:'定制与 AI', desc:'大屏与数字孪生定制、AI 设置', items:['sysCustom','sysAi']},
+  {id:'ops', label:'系统运维', desc:'系统升级、故障诊断与支持', items:['sysUpgrade','sysSupport']},
+  {id:'integration', label:'接口集成', desc:'对外 API、令牌与接口目录', items:['sysApi']},
+];
 M.views.system = {
-  async enter(el){
+  async enter(el, params){
     SY.el = el;
+    const requested = params && params.get('tab');
+    const group = SYS_GROUPS.find(g=>g.id === requested || g.items.includes(requested));
+    if(group) SY.active = group.id;
     const r = await guard(()=>M.api('/api/admin/settings'));
     if(!r) return;
     SY.cfg = r;
     renderSystem();
     storageSection(); brandingSection(); licenseSection(); if(window.AuthCfg) window.AuthCfg.render(el.querySelector('#sysAuth'));
-    if(window.OpsAdmin) window.OpsAdmin.render(el);
+    const jobs = [];
+    if(M.views.custom) jobs.push(M.views.custom.enter(el.querySelector('#sysCustom')));
+    if(window.OpsAdmin) jobs.push(window.OpsAdmin.render(el));
+    await Promise.all(jobs);
   }
 };
+function activateSystem(id){
+  const group = SYS_GROUPS.find(g=>g.id === id) || SYS_GROUPS[0];
+  SY.active = group.id;
+  SY.el.querySelectorAll('.sys-pane').forEach(p=>{ p.hidden = p.dataset.sysPane !== group.id; });
+  SY.el.querySelectorAll('[data-sys-target]').forEach(b=>{
+    const on = b.dataset.sysTarget === group.id;
+    b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  SY.el.querySelector('#sysActiveTitle').textContent = group.label;
+  SY.el.querySelector('#sysActiveDesc').textContent = group.desc;
+}
 function renderSystem(){
   const r = SY.cfg;
   SY.el.innerHTML = `
-    <div class="sys-jump" role="navigation" aria-label="本页目录">${SYS_NAV.map(x=>`<button type="button" class="ai-chip" data-jump="${x[0]}">${x[1]}</button>`).join('')}</div>
+    <div class="sys-shell">
+      <aside class="sys-menu panel" aria-label="系统设置分类">${SYS_GROUPS.map(g=>`
+        <button type="button" data-sys-target="${g.id}" aria-pressed="false"><b>${g.label}</b><span>${g.desc}</span></button>`).join('')}</aside>
+      <div class="sys-main"><div class="sys-heading"><div><h2 id="sysActiveTitle"></h2><p id="sysActiveDesc" class="muted"></p></div></div>
+      <div class="sys-pane" data-sys-pane="access">
     <div id="sysSecurity">
     <div class="section"><div class="section-head"><h2>登录安全 · 二次验证</h2></div>
       <div class="panel panel-pad">
@@ -1159,22 +1185,27 @@ function renderSystem(){
     <div class="save-bar"><button class="btn primary" type="button" id="saveSystem">保存登录安全与终端设置</button><span class="form-err" id="sy_err"></span></div>
     </div>
     <div id="sysAuth"></div>
+    </div><div class="sys-pane" data-sys-pane="appearance">
     <div id="sysBrand"></div>
     <div id="sysLicense"></div>
     <div id="sysStorage"></div>
+    </div><div class="sys-pane" data-sys-pane="ops">
     <div id="sysUpgrade"></div>
-    <div id="sysApi"></div>
     <div id="sysSupport"></div>
+    </div><div class="sys-pane" data-sys-pane="integration">
+    <div id="sysApi"></div>
+    </div><div class="sys-pane" data-sys-pane="customize">
+    <div id="sysCustom"></div>
     <div id="sysAi" class="section"><div class="section-head"><h2>AI</h2></div>
       <div class="panel panel-pad sys-links">
         <a class="sys-link" href="#/ai?settings=1"><b>AI 助手设置</b><span>模型与接口、助手默认昵称、能否给出命令和配置变更</span></a>
         <a class="sys-link" href="#/agent"><b>AI 接入</b><span>外部 AI（MCP / REST）的访问令牌、变更申请与报告</span></a>
-      </div></div>`;
+      </div></div></div></div></div>`;
   SY.el.querySelector('#saveSystem').addEventListener('click', e=>saveSystem(e.currentTarget));
-  SY.el.querySelector('.sys-jump').addEventListener('click', e=>{
-    const b = e.target.closest('[data-jump]'); if(!b) return;
-    const t = SY.el.querySelector('#' + b.dataset.jump); if(t) t.scrollIntoView({behavior: 'smooth', block: 'start'});
+  SY.el.querySelector('.sys-menu').addEventListener('click', e=>{
+    const b = e.target.closest('[data-sys-target]'); if(b) activateSystem(b.dataset.sysTarget);
   });
+  activateSystem(SY.active);
 }
 async function saveSystem(btn){
   const q = sel => SY.el.querySelector(sel), err = q('#sy_err'); err.textContent = '';
@@ -1187,7 +1218,7 @@ async function saveSystem(btn){
     await M.api('/api/admin/settings', {terminal, security});
     M.toast('设置已保存');
     const r = await M.api('/api/admin/settings'); SY.cfg = r;
-    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage', '#sysUpgrade', '#sysApi', '#sysSupport'].map(id=>SY.el.querySelector(id));
+    const keep = ['#sysAuth', '#sysBrand', '#sysLicense', '#sysStorage', '#sysUpgrade', '#sysApi', '#sysSupport', '#sysCustom'].map(id=>SY.el.querySelector(id));
     renderSystem();
     keep.forEach(old=>{ const now = SY.el.querySelector('#' + old.id); now.replaceWith(old); });
     const ses = await M.api('/api/session').catch(()=>null);
