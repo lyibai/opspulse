@@ -406,6 +406,10 @@ button.app-name.link:hover,button.app-name.link:focus-visible{color:var(--accent
   .tbl.stack .ses-current{margin-right:8px}
   .tbl.stack td.empty,.tbl.stack td[colspan]{padding:18px 14px;text-align:center;color:var(--muted)}
   .tbl.stack td.empty::before,.tbl.stack td[colspan]::before{content:none}
+  /* 不改成卡片的宽表格：保持单行、在容器内横向滑动，名称不再被压成一字一行 */
+  .tbl:not(.stack){width:auto;min-width:100%}
+  .tbl:not(.stack) th,.tbl:not(.stack) td{white-space:nowrap}
+  .an-tbl th:first-child,.an-tbl td:first-child{position:sticky;left:0;background:var(--panel);z-index:1}
   /* 手机通用：长文本、代码、按钮行自动换行，弹窗贴合屏幕 */
   .main{overflow-wrap:anywhere}
   .section-head{flex-wrap:wrap;row-gap:6px}
