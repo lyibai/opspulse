@@ -1,7 +1,7 @@
 'use strict';
 /* =====================================================================
  * 服务器监控中心 · 系统设置里的三块运维功能（2.6）
- *   系统升级  #/system → 系统升级   离线包上传 / 验签 / 预检 / 应用 / 回滚 / 在线检查（预留）
+ *   系统升级  #/system → 系统升级   离线包上传 / 验签 / 预检 / 应用 / 回滚 / 在线检查与下载
  *   对外 API  #/system → 对外 API   总开关、来源限制、限速、令牌、接口目录、OpenAPI
  *   获取支持  #/system → 获取支持   故障日志与运行信息打包下载，发给厂商排查
  * 依赖 app.js 暴露的 window.Mon。权限以后端校验为准，这里只是界面。
@@ -95,7 +95,7 @@ function upgradeHtml(){
       <div id="upg_precheck"></div>
       <div class="btn-group" style="margin-top:10px">
         <button class="btn primary" type="button" id="upg_apply" disabled>应用升级（需再次验证）</button>
-        <button class="btn" type="button" id="upg_check">检查在线升级（预留）</button>
+        <button class="btn" type="button" id="upg_check">检查在线升级</button>
       </div>
       <div class="callout warn" style="margin-top:10px">升级期间服务会重启，监控采集中断约 10~60 秒。建议先在“告警历史与维护”安排维护窗口。
         升级失败时可用下方代码备份回滚（数据库备份在 <span class="mono">backups/db-*.sqlite</span>）。</div>
@@ -110,7 +110,7 @@ function upgradeHtml(){
           <label class="check"><input type="checkbox" id="upg_unsigned" ${set.allow_unsigned?'checked':''}> 允许未签名升级包
             <span class="hint">仅建议在自建包、受控网络中使用；打开后仍需文件哈希一致</span></label>
           <label class="check"><input type="checkbox" id="upg_online" ${set.online_enabled?'checked':''}> 启用在线升级检查（只检查版本，不自动下载）</label>
-          <div class="field"><label for="upg_url">在线升级地址（预留）</label>
+          <div class="field"><label for="upg_url">在线升级地址</label>
             <input class="input mono" id="upg_url" placeholder="https://updates.example.com/monitor" value="${esc(set.online_url||'')}"></div>
           <button class="btn sm" type="button" id="upg_save">保存高级设置</button>
         </div>
@@ -137,7 +137,7 @@ function paintUpgrade(){
 }
 
 async function loadUpgrade(keep){
-  const r = await guard(()=>M.Mon.api('/api/admin/upgrade/status'));
+  const r = await guard(()=>M.api('/api/admin/upgrade/status'));
   if(!r) return;
   OPS.s = r;
   OPS.hasPackage = (r.packages||[]).length > 0;
@@ -182,7 +182,7 @@ async function uploadPackage(btn){
 
 function applyUpgrade(){
   verifyDialog('应用升级', '即将备份数据库与代码并替换程序文件，服务会重启。确定继续？', '开始升级', async body=>{
-    const r = await M.Mon.api('/api/admin/upgrade/apply', body);
+    const r = await M.api('/api/admin/upgrade/apply', body);
     M.toast(r.message || '升级已开始');
     OPS.el.querySelector('#upg_result').innerHTML = `<div class="callout ok" style="margin-top:10px">${esc(r.message||'')}</div>`;
     pollUpgrade();
@@ -195,7 +195,7 @@ function pollUpgrade(){
   OPS.timer = setInterval(async ()=>{
     tries++;
     try{
-      const r = await M.Mon.api('/api/admin/upgrade/status');
+      const r = await M.api('/api/admin/upgrade/status');
       OPS.s = r; paintUpgrade();
       const st = (r.last||{}).state;
       if(st === 'done' || st === 'failed' || tries > 90){ clearInterval(OPS.timer); OPS.timer = null; }
@@ -208,7 +208,7 @@ async function onlineCheck(){
   const btn = OPS.el.querySelector('#upg_check');
   btn.disabled = true;
   try{
-    const r = await M.Mon.api('/api/admin/upgrade/check');
+    const r = await M.api('/api/admin/upgrade/check');
     if(!r.enabled){
       box.innerHTML = `<div class="callout warn" style="margin-top:10px">${esc(r.message || '在线升级未启用')}</div>`;
       return;
@@ -229,7 +229,7 @@ async function onlineCheck(){
 async function downloadOnline(btn){
   btn.disabled = true;
   try{
-    const r = await M.Mon.api('/api/admin/upgrade/online', {});
+    const r = await M.api('/api/admin/upgrade/online', {});
     M.toast('在线升级包已下载并通过校验');
     await loadUpgrade(true);
     OPS.el.querySelector('#upg_result').innerHTML =
@@ -243,12 +243,12 @@ async function saveUpgradeSettings(btn){
   const q = id => OPS.el.querySelector(id);
   const body = {allow_unsigned: q('#upg_unsigned').checked, online_enabled: q('#upg_online').checked,
                 online_url: q('#upg_url').value.trim()};
-  const r = await guard(()=>M.Mon.api('/api/admin/upgrade/settings', body), btn);
+  const r = await guard(()=>M.api('/api/admin/upgrade/settings', body), btn);
   if(r){ M.toast('设置已保存'); await loadUpgrade(true); }
 }
 
 async function showUpgradeLog(){
-  const r = await guard(()=>M.Mon.api('/api/admin/upgrade/log?lines=400'));
+  const r = await guard(()=>M.api('/api/admin/upgrade/log?lines=400'));
   if(!r) return;
   M.dialog({title:'升级执行日志', wide:true, html:`<pre class="mono db-example" style="max-height:60vh;overflow:auto">${esc(r.text || '（暂无日志）')}</pre>`,
     buttons:[{label:'关闭'}]});
@@ -265,7 +265,7 @@ function rollbackTo(name){
   };
   verifyDialog('回滚', `将用代码备份 <span class="mono">${esc(name)}</span> 覆盖当前代码并重启服务。确定继续？`, '回滚', async body=>{
     body.backup = name;
-    const r = await M.Mon.api('/api/admin/upgrade/rollback', body);
+    const r = await M.api('/api/admin/upgrade/rollback', body);
     M.toast(r.message || '回滚已开始');
     pollUpgrade();
   }, extra);
@@ -407,10 +407,10 @@ function paintApi(){
 }
 
 async function loadApi(){
-  const r = await guard(()=>M.Mon.api('/api/admin/api'));
+  const r = await guard(()=>M.api('/api/admin/api'));
   if(!r) return;
   OPS.api = r;
-  if(!OPS.cat) OPS.cat = await guard(()=>M.Mon.api('/api/admin/api/catalog'));
+  if(!OPS.cat) OPS.cat = await guard(()=>M.api('/api/admin/api/catalog'));
   paintApi();
 }
 
@@ -418,12 +418,12 @@ async function saveApiSettings(btn){
   const q = id => OPS.el.querySelector(id);
   const body = {enabled: q('#api_on').checked, allow_ips: q('#api_ips').value, rate_limit: q('#api_rate').value,
                 docs_enabled: q('#api_docs').checked};
-  const r = await guard(()=>M.Mon.api('/api/admin/api/settings', body), btn);
+  const r = await guard(()=>M.api('/api/admin/api/settings', body), btn);
   if(r){ M.toast('API 设置已保存'); await loadApi(); }
 }
 
 async function newToken(){
-  const users = await guard(()=>M.Mon.api('/api/admin/users'));
+  const users = await guard(()=>M.api('/api/admin/users'));
   if(!users) return;
   const accounts = users.users.filter(u=>u.enabled).map(u=>u.username);
   const html = `<div class="row2" style="grid-template-columns:1fr 1fr">
@@ -441,15 +441,20 @@ async function newToken(){
       <div class="field"><label for="tk_ips">来源 IP 限制（可留空）</label><input class="input mono" id="tk_ips" placeholder="203.0.113.8, 10.0.0.0/8"></div>
     </div>
     <label class="check"><input type="checkbox" id="tk_chat"> 允许在 AI 对话中用验证码确认变更申请</label>
+    ${M.ME.mfa ? M.stepUpHtml() : '<div class="field"><label for="tk_pw">控制台密码</label><input class="input" id="tk_pw" type="password" autocomplete="current-password"></div>'}
     <div class="form-err" id="tk_err"></div>`;
   const d = M.dialog({title:'新建 API 令牌', html, buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick: async (dd, btn)=>{
     const scopes = ['read'].concat([...dd.body.querySelectorAll('input[name=tk_scope]:checked')].map(x=>x.value));
     const body = {name: dd.body.querySelector('#tk_name').value.trim(), account: dd.body.querySelector('#tk_acct').value,
                   scopes: scopes, expires_days: dd.body.querySelector('#tk_days').value,
                   ips: dd.body.querySelector('#tk_ips').value, chat_confirm: dd.body.querySelector('#tk_chat').checked};
+    const pw = dd.body.querySelector('#tk_pw');
+    if(pw && !pw.value){ dd.body.querySelector('#tk_err').textContent = '请输入控制台密码'; return; }
+    if(pw) body.password = pw.value;
+    M.stepUpBody(dd.body, body);
     btn.disabled = true;
     try{
-      const r = await M.Mon.api('/api/admin/api/tokens', body);
+      const r = await M.api('/api/admin/api/tokens', body);
       dd.close();
       showToken(r.token);
       await loadApi();
@@ -476,7 +481,7 @@ function showToken(token){
 
 async function revokeToken(id, btn){
   if(!window.confirm('吊销后使用该令牌的系统会立即失去访问权限，确定？')) return;
-  const r = await guard(()=>M.Mon.api('/api/admin/api/tokens/' + id + '/revoke', {}), btn);
+  const r = await guard(()=>M.api('/api/admin/api/tokens/' + id + '/revoke', {}), btn);
   if(r){ M.toast('令牌已吊销'); await loadApi(); }
 }
 
@@ -484,7 +489,7 @@ function ticketToken(action, btn){
   const run = async body=>{
     body = body || {};
     body.action = action;
-    const r = await M.Mon.api('/api/admin/api/ticket-token', body);
+    const r = await M.api('/api/admin/api/ticket-token', body);
     if(action === 'create'){
       M.dialog({title:'工单对接令牌已生成（只显示这一次）',
         html:`<pre class="mono db-example" style="white-space:pre-wrap;word-break:break-all">${esc(r.token)}</pre>
