@@ -3,6 +3,13 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.7.0 · Scale 1000 1.8.0 · Scale 5000 2.1.0 — 18/12/2026
+
+- Monitoring Agent for servers that cannot provide an SSH account or a read-only database account: a single-file collector (Python 3.6+ standard library) for Linux, FreeBSD, OpenBSD, macOS and Windows. It pushes over HTTPS every five minutes and spools failed reports locally, or serves a read-only endpoint on port 9100 for the platform to pull; it discovers the operating system, applications, services, containers, listening ports and databases (MySQL / MariaDB / Redis / Memcached / MongoDB / PostgreSQL / ClickHouse / Elasticsearch) with read-only probes, and reports availability, resource use and database metrics. One-time enrolment tokens, secrets stored only as hashes, the pull secret sealed with `vault.key`; the host is created as a normal monitored object, so alerts, trends, weekly reports and group permissions apply unchanged. Install online with one command or from an offline package, and remove it with one command.
+  监控 Agent：不方便提供 SSH 或数据库只读账号的服务器，装一个单文件小程序（Python 3.6+ 标准库，Linux / FreeBSD / OpenBSD / macOS / Windows）。每 5 分钟通过 HTTPS 主动上报，失败时本地暂存补发；也可以由平台到 9100 端口拉取。自动发现操作系统、应用、服务、容器、端口和数据库（MySQL / MariaDB / Redis / Memcached / MongoDB / PostgreSQL / ClickHouse / Elasticsearch，只读协议探测），上报可用性、资源占用与数据库指标。一次性接入令牌，密钥只存哈希，拉取密钥用 `vault.key` 加密；注册后自动成为普通监控对象，告警、趋势、周报和分组权限完全一致。支持在线一条命令安装、离线包安装与一键卸载。
+- The collector stops probing pushed agents, marks a host offline after two missed cycles and keeps the existing offline alert; database unavailability and failed service starts are alerted on agent hosts too.
+  采集器不再探测推送模式的 Agent，连续两个周期未上报按离线告警；Agent 主机上的数据库不可用、服务启动失败也会报警。
+
 ## Standard 1.6.16 · Scale 1000 1.7.16 · Scale 5000 2.0.15 — 18/12/2026
 
 - Mobile layout: the analysis (运行分析) table now sits in its scroll container (a wrong class name left it without one, so the whole page widened on phones and server names were squeezed one character per line); wide tables keep one line per row and scroll inside their panel, with the name column pinned. A route sweep on a phone now checks every page, portrait and landscape, for sideways scrolling.

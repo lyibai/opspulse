@@ -19,6 +19,7 @@ import base64
 import gzip
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -44,6 +45,7 @@ import tickets
 import groups as grp
 import history
 import appdiscover
+import hostagent
 import dbtemplates
 import snmp_probe
 import mfa
@@ -637,6 +639,109 @@ class Handler(BaseHTTPRequestHandler):
                   (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or ip)
         return ip[:64]
 
+    def agent_base_url(self):
+        """控制台对外地址，用于生成安装命令（Nginx 后面的 X-Forwarded-*）。"""
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "http" if re.match(r"^(127\.0\.0\.1|localhost)(:|$)", host) else "https"
+        return ("%s://%s" % (proto, host)).rstrip("/") if host else ""
+
+    def raw_body(self, limit=hostagent.MAX_BODY_READ):
+        """Agent 上报的原始请求体（不要求 X-Requested-With，支持 gzip），只在这个接口使用。"""
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > limit:
+            raise HttpError(413, "请求过大")
+        raw = self.rfile.read(n) if n else b""
+        if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(limit + 1)
+            except (OSError, EOFError):
+                raise HttpError(400, "压缩数据损坏")
+            if len(raw) > limit:
+                raise HttpError(413, "请求过大")
+        return raw
+
+    def agent_download(self, name):
+        if name == "offline.tar.gz":
+            data = hostagent.offline_package(self.agent_base_url())
+            return self.send(200, data, "application/gzip", cache="no-cache", headers={
+                "Content-Disposition": 'attachment; filename="monitor-agent-offline.tar.gz"'})
+        data = hostagent.agent_file(name)
+        if data is None:
+            raise HttpError(404, "not found")
+        headers = {}
+        if name.endswith(".ps1"):
+            headers["Content-Disposition"] = 'inline; filename="install.ps1"'
+        return self.send(200, data, "text/plain; charset=utf-8", headers=headers, cache="no-cache")
+
+    def agent_enroll(self):
+        try:
+            body = json.loads(self.raw_body(64 * 1024).decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            raise HttpError(400, "请求格式错误")
+        if not isinstance(body, dict):
+            raise HttpError(400, "请求格式错误")
+        conn = mdb.connect()
+        try:
+            r = hostagent.enroll(conn, body.get("token"), body, self.client_ip())
+        except hostagent.AgentError as e:
+            raise HttpError(e.code, e.message)
+        finally:
+            conn.close()
+        mdb.audit("agent", self.client_ip(), "agent_enroll", r["server_id"],
+                  "Agent %s（%s）" % (r["name"], body.get("os") or "未知系统"))
+        return self.send(200, r)
+
+    def agent_report(self):
+        auth = self.headers.get("Authorization")
+        try:
+            body = json.loads(self.raw_body().decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            raise HttpError(400, "请求格式错误")
+        if not isinstance(body, dict):
+            raise HttpError(400, "请求格式错误")
+        conn = mdb.connect()
+        try:
+            agent, server = hostagent.authenticate(conn, auth)
+            out = hostagent.report(conn, agent, server, body, self.client_ip())
+        except hostagent.AgentError as e:
+            raise HttpError(e.code, e.message)
+        finally:
+            conn.close()
+        return self.send(200, out)
+
+    def hostagent_admin_post(self, u, path, data):
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/hostagent/tokens":
+                r = hostagent.issue_token(conn, data.get("name"), data.get("hours") or 24, data.get("uses") or 1,
+                                          u["username"])
+                self.audit(u, "agent_token_create", r["id"], "%s，可用 %d 次" % (r["name"], r["uses"]))
+                return self.send(200, {"ok": True, "token": r, "install": hostagent.install_commands(self.agent_base_url())})
+            m = re.match(r"^/api/admin/hostagent/tokens/([0-9a-f]{12})/revoke$", path)
+            if m:
+                try:
+                    hostagent.revoke_token(conn, m.group(1))
+                except hostagent.AgentError as e:
+                    raise HttpError(e.code, e.message)
+                self.audit(u, "agent_token_revoke", m.group(1))
+                return self.send(200, {"ok": True})
+            m = re.match(r"^/api/admin/hostagent/agents/([0-9a-f]{16})/(revoke|delete)$", path)
+            if m:
+                try:
+                    if m.group(2) == "revoke":
+                        hostagent.revoke_agent(conn, m.group(1))
+                    else:
+                        hostagent.delete_agent(conn, m.group(1))
+                except hostagent.AgentError as e:
+                    raise HttpError(e.code, e.message)
+                self.audit(u, "agent_" + m.group(2), m.group(1))
+                return self.send(200, {"ok": True})
+        finally:
+            conn.close()
+        raise HttpError(404, "not found")
+
     def throttle_keys(self, username):
         """Per-username always; per-IP only when the real client IP is known
         (if Nginx does not pass X-Real-IP every visitor looks like 127.0.0.1, and an IP lock would lock out everyone)."""
@@ -868,6 +973,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.twin_view(path)
         if path == "/favicon.ico":
             return self.serve_static("favicon.svg")
+        if path.startswith("/agent/"):                       # 1.7: agent program and installers (no secret inside)
+            return self.agent_download(path[len("/agent/"):])
+        if path == "/api/agent/pull":                        # 1.7: pull-mode config (Bearer agent key)
+            conn = mdb.connect()
+            try:
+                agent, server = hostagent.authenticate(conn, self.headers.get("Authorization"))
+            except hostagent.AgentError as e:
+                raise HttpError(e.code, e.message)
+            finally:
+                conn.close()
+            return self.send(200, hostagent.pull_config(agent, server))
 
         if path == "/api/version":
             return self.send(200, {"version": mdb.VERSION})
@@ -1122,6 +1238,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.manager_get(u, sc, path, q)
         if path.startswith("/api/admin/agent"):
             return self.agent_admin_get(u, path)
+        if path.startswith("/api/admin/hostagent"):          # 1.7: installed agents and access tokens
+            conn = mdb.connect()
+            try:
+                return self.send(200, hostagent.overview(conn, self.agent_base_url()))
+            finally:
+                conn.close()
         if path == "/api/admin/license":
             conn = mdb.connect()
             try:
@@ -1337,6 +1459,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.mcp_post()
         if path == "/api/agent/v1/call":
             return self.agent_call()
+        if path == "/api/agent/enroll":                      # 1.7: one-time token -> agent id + key
+            return self.agent_enroll()
+        if path == "/api/agent/report":                      # 1.7: snapshot push (Bearer agent key)
+            return self.agent_report()
         m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})/unlock$", path)
         if m:
             return self.share_unlock(m.group(1))
@@ -1463,6 +1589,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.cloud_post(u, path, data)
         if path.startswith("/api/admin/agent/"):
             return self.agent_admin_post(u, path, data)
+        if path.startswith("/api/admin/hostagent"):
+            return self.hostagent_admin_post(u, path, data)
         if path == "/api/admin/license":
             if u["role"] != "admin":
                 raise HttpError(403, "需要管理员权限")
@@ -3338,6 +3466,8 @@ class Handler(BaseHTTPRequestHandler):
                 alerts.clean_alert_block(dict(data["thr"], off=list(data["thr"].get("off") or [])), partial=True)
         except mdb.ValidationError as e:
             raise HttpError(400, str(e))
+        if s["conn_type"] == "agent":
+            raise HttpError(400, "Agent 类型的监控对象由被监控服务器安装 Agent 后自动注册，不需要手动添加")
         _, s["group_id"] = self.group_arg(u, data)
         password = str(data.get("password", ""))
         steps = []
@@ -3409,11 +3539,20 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             acfg, _ = alerts.load_settings(conn)
+            agents = {}
+            now = int(time.time())
+            for r in conn.execute("SELECT server_id, id, os, arch, agent_version, mode, last_seen, revoked FROM agents"):
+                a = dict(r)
+                a["online"] = bool(a["last_seen"] and now - a["last_seen"] <= hostagent.STALE_AFTER and not a["revoked"])
+                a["ago"] = (now - a["last_seen"]) if a["last_seen"] else None
+                agents[a["server_id"]] = a
         finally:
             conn.close()
         for s in servers:
             s["last"] = status.get(s["id"])
             s["thr"] = acfg["overrides"].get(s["id"]) or {}               # 1.6.7: chosen metrics / own thresholds
+            if s["conn_type"] == "agent":
+                s["agent"] = agents.get(s["id"]) or {}
         return self.send(200, {"servers": servers, "public_key": mdb.public_key(), "last_cycle": int(last_cycle or 0),
                                "thr_defaults": {k: acfg["defaults"][k] for k in alerts.METRIC_KEYS}})
 
@@ -3835,6 +3974,8 @@ class Handler(BaseHTTPRequestHandler):
                                                                                  if k != "_old_snmp"}), existing_id=sid)
                 except mdb.ValidationError as e:
                     raise HttpError(400, str(e))
+                if s["conn_type"] == "agent" and new["conn_type"] != "agent":
+                    raise HttpError(400, "Agent 接入的服务器不能改成其他采集方式；如需改用 SSH，请先删除这台监控对象再添加")
                 self.check_probe(new)
                 gset, new["group_id"] = self.group_arg(u, data, s.get("group_id"))
                 if new["enabled"] and not s["enabled"]:
@@ -3923,6 +4064,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 conn.execute("DELETE FROM servers WHERE id=?", (sid,))
                 conn.execute("DELETE FROM alert_state WHERE server_id=?", (sid,))
+                if s["conn_type"] == "agent":                    # 1.7: 监控对象删了，Agent 记录一并清掉
+                    conn.execute("DELETE FROM agents WHERE server_id=?", (sid,))
                 n = 0
                 if data.get("purge_history"):
                     n = conn.execute("DELETE FROM snapshots WHERE server_id=?", (sid,)).rowcount

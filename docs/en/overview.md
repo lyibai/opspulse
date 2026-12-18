@@ -2,13 +2,14 @@
 
 OpsPulse is a self-hosted operations monitoring platform: it monitors servers, network and facility devices, databases, cloud resources and websites, finds security problems and helps fix them, with a built-in AI assistant, big screens and a digital twin. Developer: [Lyibai.com](https://lyibai.com).
 
-The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent, and one command installs it.
+The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it.
 
 ## 1. Features
 
 | Area | What you get |
 |---|---|
 | Servers | CPU, memory, disk, load, network, services and containers, ports, processes; Linux and Windows over SSH with no agent; choose the metrics and thresholds per object |
+| Monitoring Agent (1.7) | For servers that cannot open SSH or a read-only account: a single-file collector (Python 3.6+, standard library) for Linux, FreeBSD, OpenBSD, macOS and Windows, pushing over HTTPS (failed reports spooled and resent) or serving a read-only endpoint on port 9100 for the platform to pull. It discovers the OS, applications, services, containers, ports and databases with read-only probes; one-time enrolment tokens, hashed secrets, and the host becomes a normal monitored object with the same alerts, trends, weekly reports and group permissions. Install online or offline, remove with one command. |
 | Network and facility devices | SNMP v2c / v3 (switches, routers, firewalls, UPS, air conditioning, PDUs, printers), Redfish (server BMCs), Modbus TCP, Ping / TCP / HTTP / DNS / NTP, custom commands; read-only SNMP configured on network devices over SSH |
 | Databases | 50 built-in templates: relational, Chinese databases, caches, document, wide-column, graph, search, analytics and warehouses, time series, vector databases; least-privilege configuration examples |
 | Application discovery | After a host is added, databases, web servers, services and containers on it are found and offered as separate monitors |
