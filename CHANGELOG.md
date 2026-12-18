@@ -3,6 +3,13 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.16 · Scale 1000 1.7.16 · Scale 5000 2.0.15 — 18/12/2026
+
+- Mobile layout: the analysis (运行分析) table now sits in its scroll container (a wrong class name left it without one, so the whole page widened on phones and server names were squeezed one character per line); wide tables keep one line per row and scroll inside their panel, with the name column pinned. A route sweep on a phone now checks every page, portrait and landscape, for sideways scrolling.
+  手机版面：运行分析的表格补上了横向滚动容器（类名写错导致整页被撑宽、服务器名被压成一字一行）；不改成卡片的宽表格保持单行、在面板内横向滑动，名称列固定在左侧。新增手机端逐页检查（竖屏与横屏），确认所有页面都不会横向溢出。
+- Long AI answers with a Markdown table, a long code block or a long URL stay inside the phone width (verified by the new browser checks).
+  AI 长回答（Markdown 表格、长代码块、长链接）在手机上不会撑破页面（新增浏览器用例验证）。
+
 ## Standard 1.6.15 · Scale 1000 1.7.15 · Scale 5000 2.0.14 — 18/12/2026
 
 - AI composer: the input no longer uses a native placeholder at all. Some browsers / translation layers replaced it with a stray "UNKNOWN_TYPE" label; the hint is now a page element (same position, hides as soon as text is typed, restored after send / failed send / prefill / voice input), on phones and desktops alike.
