@@ -5,7 +5,7 @@
 Developer: [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md)
 
 - Collection over SSH, SNMP, Redfish, Modbus, HTTP and more, with no programme needed on monitored systems; a small optional Agent (1.7) covers servers that cannot open SSH or a read-only account;
-- Version 1.9: network discovery — enter a subnet, identify servers, network gear and printers, then add them in bulk with agentless, Agent, SNMP or generic-device monitoring; also attach the Agent from a monitored object (one-click push over the existing SSH connection), a built-in usage guide with field tooltips that the AI assistant can answer from, and a customization service that exports big-screen / digital-twin packages for review before import;
+- Version 1.10: discovery jobs with progress and cancel, scan history and new/gone/changed comparison, CSV export, scheduled rescans with change alerts, and richer fingerprints (HTTP title, MAC vendor, SNMP location); network discovery — enter a subnet, identify servers, network gear and printers, then add them in bulk with agentless, Agent, SNMP or generic-device monitoring; also attach the Agent from a monitored object (one-click push over the existing SSH connection), a built-in usage guide with field tooltips that the AI assistant can answer from, and a customization service that exports big-screen / digital-twin packages for review before import;
 - Python 3.6+ standard library only on the server; one command to install;
 - Three product lines — Standard (about 200 objects), Scale 1000 and Scale 5000 (several sites, warm standby) — with one licence and in-place upgrades.
 

@@ -236,7 +236,7 @@ const ND_VENDORS = [['auto','自动识别'], ['huawei','华为 VRP'], ['h3c','H3
 
 function networkScanDlg(){
   const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled);
-  let found = [], d = null;
+  let found = [], d = null, current = null, pollTimer = null;
   const dlg = M.dialog({title:'内网扫描添加', wide:true, html:`
     <div class="callout" style="font-size:12.5px">只对常见端口做轻量探测（不做漏洞扫描、不猜密码）；扫描 ≤1024 个地址，
       默认并发 64、单端口 0.3 秒超时。填了 SNMP 团体字才能识别交换机 / 防火墙等网络设备。</div>
@@ -250,8 +250,22 @@ function networkScanDlg(){
       <div class="field"><label for="nd_comm">SNMP 团体字（可选）</label><input class="input mono" id="nd_comm" type="password"
         autocomplete="new-password" placeholder="用于识别网络设备"><span class="hint">只用于本次扫描，不保存</span></div>
     </div>
+    <div class="field"><label for="nd_exclude">排除地址（可选）</label><input class="input mono" id="nd_exclude"
+      placeholder="192.168.1.1, 192.168.1.200-210"><span class="hint">逗号分隔的 IP 或范围，最多 50 条；例如网关、打印机服务器</span></div>
     <div class="btn-group" style="margin:4px 0 10px"><button class="btn primary" type="button" id="nd_scan">开始扫描</button>
+      <button class="btn" type="button" id="nd_cancel" hidden>取消扫描</button>
+      <button class="btn" type="button" id="nd_profiles">定时扫描配置</button>
       <span class="hint" id="nd_status"></span></div>
+    <div id="nd_prog" class="nd-bar" hidden><span></span></div>
+    <div class="row2" style="margin:0 0 10px">
+      <div class="field"><label for="nd_hist">扫描历史</label><select class="input" id="nd_hist"></select></div>
+      <div class="field"><label>&nbsp;</label><div class="btn-group">
+        <button class="btn sm" type="button" id="nd_load">载入</button>
+        <button class="btn sm" type="button" id="nd_diff">对比上次</button>
+        <button class="btn sm" type="button" id="nd_csv">导出 CSV</button>
+      </div><span class="hint">历史保留最近 50 次扫描</span></div>
+    </div>
+    <div id="nd_diffbox"></div>
     <div id="nd_result"></div>
     <div id="nd_opts" hidden>
       <div class="grp" style="margin-top:12px">接入选项</div>
@@ -297,19 +311,94 @@ function networkScanDlg(){
     if(dl && r && r.subnets) dl.innerHTML = r.subnets.map(x=>`<option value="${esc(x)}">`).join('');
     if(r && r.subnets && r.subnets.length && !q('#nd_cidr').value) q('#nd_cidr').value = r.subnets[0];
   }).catch(()=>{});
+  async function loadHistory(){
+    try{
+      const r = await M.api('/api/admin/discover/history?limit=20');
+      const sel = q('#nd_hist');
+      sel.innerHTML = (r.scans || []).map(s=>`<option value="${s.id}">${new Date(s.started * 1000).toLocaleString()} · ${esc(s.cidr)} · ${s.found} 台</option>`).join('')
+        || '<option value="">暂无记录</option>';
+    }catch(e){}
+  }
+  loadHistory();
+  q('#nd_profiles').addEventListener('click', ()=>discoveryProfilesDlg(loadHistory));
+  q('#nd_cancel').addEventListener('click', async ()=>{
+    if(!current || !current.id) return;
+    try{ await M.api('/api/admin/discover/jobs/' + current.id + '/cancel', {}); q('#nd_status').textContent = '正在停止…'; }
+    catch(e){ M.toast(e.message); }
+  });
+  q('#nd_load').addEventListener('click', async e=>{
+    const sid = q('#nd_hist').value; if(!sid){ M.toast('暂无历史记录'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try{
+      const [scan, diff] = await Promise.all([M.api('/api/admin/discover/history/' + sid),
+        M.api('/api/admin/discover/history/' + sid + '/diff')]);
+      found = scan.hosts || []; current = scan;
+      q('#nd_status').textContent = `历史记录：${new Date(scan.started * 1000).toLocaleString()} · 发现 ${scan.found || 0} 台`;
+      renderScan(scan); renderDiff(diff);
+    }catch(err){ if(!authFail(err)) M.toast(err.message); }
+    finally{ btn.disabled = false; }
+  });
+  q('#nd_diff').addEventListener('click', async e=>{
+    const sid = q('#nd_hist').value; if(!sid){ M.toast('暂无历史记录'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try{ renderDiff(await M.api('/api/admin/discover/history/' + sid + '/diff')); }
+    catch(err){ if(!authFail(err)) M.toast(err.message); }
+    finally{ btn.disabled = false; }
+  });
+  q('#nd_csv').addEventListener('click', ()=>{
+    const sid = (current && current.id) || q('#nd_hist').value;
+    if(!sid){ M.toast('请先扫描或选择一条历史记录'); return; }
+    window.location.href = '/api/admin/discover/history/' + encodeURIComponent(sid) + '/export.csv';
+  });
   q('#nd_scan').addEventListener('click', async e=>{
     const cidr = q('#nd_cidr').value.trim(), btn = e.currentTarget;
     if(!cidr){ M.toast('请填写网段'); return; }
-    btn.disabled = true; q('#nd_status').textContent = '正在扫描，请稍候…'; q('#nd_result').innerHTML = '';
+    q('#nd_result').innerHTML = ''; q('#nd_diffbox').innerHTML = ''; found = []; current = null;
+    btn.disabled = true; q('#nd_cancel').hidden = false; q('#nd_prog').hidden = false;
+    q('#nd_prog').firstElementChild.style.width = '0%'; q('#nd_status').textContent = '正在启动扫描…';
     try{
-      const r = await M.api('/api/admin/discover/scan', {cidr, scope:q('#nd_scope').value, community:q('#nd_comm').value});
-      found = r.hosts || [];
-      q('#nd_status').textContent = `扫描 ${r.scanned} 个地址，发现 ${r.found} 台设备，用时 ${r.elapsed} 秒`
-        + (r.truncated ? '（部分地址超时，可缩小范围重试）' : '');
-      renderScan(r);
-    }catch(err){ if(!authFail(err)) q('#nd_status').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
-    finally{ btn.disabled = false; }
+      const job = await M.api('/api/admin/discover/jobs', {cidr, scope:q('#nd_scope').value,
+        community:q('#nd_comm').value, exclude:q('#nd_exclude').value});
+      current = job;
+      pollTimer = setInterval(async ()=>{
+        let j;
+        try{ j = await M.api('/api/admin/discover/jobs/' + job.id); }
+        catch(err){ clearInterval(pollTimer); pollTimer = null; btn.disabled = false; q('#nd_cancel').hidden = true; return; }
+        current = j;
+        if(j.state === 'running'){
+          q('#nd_status').textContent = `正在扫描：${j.done} / ${j.total}（${j.progress}%）`;
+          q('#nd_prog').firstElementChild.style.width = j.progress + '%';
+          return;
+        }
+        clearInterval(pollTimer); pollTimer = null; btn.disabled = false;
+        q('#nd_cancel').hidden = true; q('#nd_prog').hidden = true;
+        if(j.state === 'error'){ q('#nd_status').innerHTML = `<span style="color:var(--err)">${esc(j.error || '扫描失败')}</span>`; return; }
+        const r = j.result || {hosts: []};
+        found = r.hosts || [];
+        q('#nd_status').textContent = (j.state === 'cancelled' ? '已取消，以下为已完成部分：' : '')
+          + `扫描 ${r.scanned || 0} 个地址，发现 ${r.found || 0} 台设备，用时 ${r.elapsed || 0} 秒`
+          + (r.truncated ? '（部分地址超时，可缩小范围重试）' : '');
+        renderScan(r); renderDiff(r.diff); loadHistory();
+      }, 1000);
+    }catch(err){
+      if(!authFail(err)) q('#nd_status').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`;
+      btn.disabled = false; q('#nd_cancel').hidden = true; q('#nd_prog').hidden = true;
+    }
   });
+  function renderDiff(d){
+    const box = q('#nd_diffbox');
+    if(!d){ box.innerHTML = ''; return; }
+    if(!d.available){ box.innerHTML = `<div class="hint">${esc(d.reason || '暂无可对比记录')}</div>`; return; }
+    const c = d.counts || {};
+    const ips = arr=>(arr || []).slice(0, 12).map(h=>h.host).join('、') + ((arr || []).length > 12 ? ' 等' : '');
+    box.innerHTML = `<div class="callout" style="font-size:12.5px">与上次扫描对比：新增 <b>${c.new || 0}</b>，
+      消失 <b>${c.gone || 0}</b>，变化 <b>${c.changed || 0}</b>
+      ${c.new ? `<div>＋ ${esc(ips(d.new))}</div>` : ''}${c.gone ? `<div>－ ${esc(ips(d.gone))}</div>` : ''}
+      ${c.changed ? `<div>△ ${esc((d.changed || []).slice(0, 8).map(h=>h.host + '（' + (h.detail || '') + '）').join('；'))}</div>` : ''}
+      ${!c.new && !c.gone && !c.changed ? '<div>没有发现新增、消失或变化的设备。</div>' : ''}</div>`;
+  }
   function renderScan(r){
     const box = q('#nd_result');
     if(!r.hosts.length){ box.innerHTML = '<div class="hint">没有发现可达设备。请确认网段、路由和防火墙，或改用深度扫描。</div>'; return; }
@@ -317,8 +406,9 @@ function networkScanDlg(){
     box.innerHTML = `<div class="table-wrap" style="max-height:320px;overflow:auto"><table class="tbl compact"><thead><tr>
       <th><input type="checkbox" id="nd_all" checked></th><th>地址</th><th>识别结果</th><th>开放端口</th><th>厂商 / 标识</th><th>接入方式</th></tr></thead>
       <tbody>${r.hosts.map((h, i)=>{
-        const info = [h.vendor ? h.vendor.toUpperCase() : '', h.sys_name || '', h.ssh || '', (h.http && h.http.server) || '']
-          .filter(Boolean).join(' · ').slice(0, 90) || (h.sys_descr || '').slice(0, 90) || '—';
+        const info = [h.vendor ? h.vendor.toUpperCase() : '', h.sys_name || '', (h.http && h.http.title) || '',
+          (h.http && h.http.server) || '', h.ssh || '', h.mac_vendor || h.mac || '', h.sys_location || '']
+          .filter(Boolean).join(' · ').slice(0, 120) || (h.sys_descr || '').slice(0, 120) || '—';
         return `<tr data-i="${i}" class="${h.exists ? 'muted' : ''}">
           <td><input type="checkbox" class="ndSel" ${h.exists ? 'disabled' : 'checked'}></td>
           <td class="mono">${esc(h.host)}</td>
@@ -361,6 +451,119 @@ function networkScanDlg(){
     }catch(err){ if(!authFail(err)) q('#nd_astatus').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
     finally{ btn.disabled = false; }
   });
+}
+
+/* 2.26: 定时扫描配置与变更记录 */
+async function discoveryProfilesDlg(after){
+  const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled);
+  let profiles = [], changes = [], unseen = 0;
+  const d = M.dialog({title:'内网定时扫描', wide:true, html:`
+    <div id="dp_changes"></div>
+    <div class="section-head" style="margin-top:10px"><h3 style="margin:0">定时扫描配置</h3>
+      <button class="btn sm primary" type="button" id="dp_new">＋ 新建配置</button></div>
+    <div id="dp_list" style="margin-top:8px"></div>
+    <div id="dp_form" hidden style="margin-top:12px"></div>`, buttons:[{label:'关闭'}]});
+  const q = s=>d.body.querySelector(s);
+  async function load(){
+    try{
+      const [p, c] = await Promise.all([M.api('/api/admin/discover/profiles'), M.api('/api/admin/discover/changes?limit=30')]);
+      profiles = p.profiles || []; changes = c.changes || []; unseen = c.unseen || 0;
+      renderChanges(); renderList();
+    }catch(err){ if(!authFail(err)) q('#dp_list').innerHTML = `<div class="form-err">${esc(err.message)}</div>`; }
+  }
+  function renderChanges(){
+    const box = q('#dp_changes');
+    if(!changes.length){ box.innerHTML = '<div class="hint">还没有变更记录。定时扫描发现新设备或设备下线时会记录在这里，并按告警通知配置发送提醒。</div>'; return; }
+    box.innerHTML = `<div class="callout ${unseen ? 'warn' : ''}" style="font-size:12.5px">
+      <b>变更记录</b>：未读 ${unseen} 条 <button class="btn sm" type="button" id="dp_seen" style="margin-left:8px">全部标记已读</button>
+      <div class="table-wrap" style="max-height:180px;overflow:auto;margin-top:8px"><table class="tbl compact"><thead><tr>
+        <th>时间</th><th>配置</th><th>地址</th><th>变化</th><th>说明</th></tr></thead><tbody>
+        ${changes.map(c=>`<tr class="${c.seen ? 'muted' : ''}"><td class="nowrap">${new Date(c.created_at * 1000).toLocaleString()}</td>
+          <td>${esc(c.profile_name || '')}</td><td class="mono">${esc(c.host)}</td>
+          <td>${c.change === 'new' ? '<span class="badge ok">新增</span>' : c.change === 'gone' ? '<span class="badge err">消失</span>' : '<span class="badge warn">变化</span>'}</td>
+          <td style="font-size:12px">${esc(c.detail || '')}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const b = q('#dp_seen');
+    if(b) b.addEventListener('click', async ()=>{
+      try{ await M.api('/api/admin/discover/changes/seen', {}); await load(); }catch(e){ M.toast(e.message); }
+    });
+  }
+  function renderList(){
+    const box = q('#dp_list');
+    if(!profiles.length){ box.innerHTML = '<div class="hint">还没有定时配置。新建后，系统会按周期自动扫描，并记录新增、消失和变化的设备。</div>'; return; }
+    box.innerHTML = `<div class="table-wrap"><table class="tbl compact"><thead><tr>
+      <th>名称</th><th>网段</th><th>周期</th><th>上次扫描</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      ${profiles.map(p=>`<tr><td><b>${esc(p.name)}</b>${p.prefix ? `<div class="hint">前缀 ${esc(p.prefix)}</div>` : ''}</td>
+        <td class="mono">${esc(p.cidr)}<div class="hint">${p.scope === 'deep' ? '深度' : '标准'}${p.exclude ? ' · 排除 ' + esc(p.exclude.slice(0, 30)) : ''}</div></td>
+        <td>每 ${p.interval_hours} 小时</td>
+        <td class="nowrap">${p.last_run ? new Date(p.last_run * 1000).toLocaleString() : '未运行'}</td>
+        <td>${p.enabled ? '<span class="badge ok">已启用</span>' : '<span class="badge muted">已停用</span>'}</td>
+        <td class="actions"><button class="btn sm" type="button" data-act="edit" data-id="${p.id}">编辑</button>
+          <button class="btn sm" type="button" data-act="run" data-id="${p.id}">立即运行</button>
+          <button class="btn sm danger" type="button" data-act="del" data-id="${p.id}">删除</button></td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  function showForm(p){
+    q('#dp_form').hidden = false;
+    q('#dp_form').innerHTML = `<div class="grp">${p ? '编辑配置：' + esc(p.name) : '新建定时扫描配置'}</div>
+      <div class="row3">
+        <div class="field"><label for="dp_name">名称</label><input class="input" id="dp_name" maxlength="40" value="${p ? esc(p.name) : ''}" placeholder="如 北京办公网"></div>
+        <div class="field"><label for="dp_cidr">网段或范围</label><input class="input mono" id="dp_cidr" value="${p ? esc(p.cidr) : ''}" placeholder="192.168.1.0/24"></div>
+        <div class="field"><label for="dp_int">扫描周期</label><select class="input" id="dp_int">
+          ${[1,2,4,6,12,24,48,72,168].map(h=>`<option value="${h}" ${p && p.interval_hours === h ? 'selected' : ''}>每 ${h} 小时</option>`).join('')}</select></div>
+      </div>
+      <div class="row3">
+        <div class="field"><label for="dp_scope">扫描深度</label><select class="input" id="dp_scope">
+          <option value="standard" ${!p || p.scope !== 'deep' ? 'selected' : ''}>标准</option>
+          <option value="deep" ${p && p.scope === 'deep' ? 'selected' : ''}>深度</option></select></div>
+        <div class="field"><label for="dp_excl">排除地址</label><input class="input mono" id="dp_excl" value="${p ? esc(p.exclude) : ''}" placeholder="可选"></div>
+        <div class="field"><label for="dp_prefix">名称前缀</label><input class="input" id="dp_prefix" maxlength="20" value="${p ? esc(p.prefix) : ''}" placeholder="可选"></div>
+      </div>
+      <div class="row3">
+        <div class="field"><label for="dp_group">加入分组</label><select class="input" id="dp_group">${groupOptions(p ? p.group_id : null)}</select></div>
+        <div class="field"><label for="dp_probe">采集位置</label><select class="input" id="dp_probe">
+          <option value="">平台直连</option>${probes.map(x=>`<option value="${esc(x.id)}" ${p && p.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="dp_comm">SNMP 团体字</label><input class="input mono" id="dp_comm" type="password"
+          autocomplete="new-password" placeholder="${p && p.has_community ? '已保存，留空保持不变' : '可选，用于识别网络设备'}">
+          <span class="hint">加密保存，接口不回显</span></div>
+      </div>
+      <label class="check"><input type="checkbox" id="dp_enabled" ${!p || p.enabled ? 'checked' : ''}> 启用自动扫描</label>
+      <div class="btn-group" style="margin-top:8px"><button class="btn primary" type="button" id="dp_save">保存</button>
+        <button class="btn" type="button" id="dp_cancel">取消</button><span class="hint" id="dp_msg"></span></div>`;
+    q('#dp_cancel').addEventListener('click', ()=>{ q('#dp_form').hidden = true; });
+    q('#dp_save').addEventListener('click', async e=>{
+      const btn = e.currentTarget; btn.disabled = true;
+      try{
+        await M.api('/api/admin/discover/profiles', {id:p ? p.id : '', name:q('#dp_name').value.trim(),
+          cidr:q('#dp_cidr').value.trim(), scope:q('#dp_scope').value, exclude:q('#dp_excl').value.trim(),
+          interval_hours:+q('#dp_int').value, prefix:q('#dp_prefix').value.trim(), group_id:q('#dp_group').value || null,
+          probe:q('#dp_probe').value, community:q('#dp_comm').value, enabled:q('#dp_enabled').checked});
+        M.toast(p ? '配置已保存' : '已创建定时扫描配置');
+        q('#dp_form').hidden = true; await load(); if(after) after();
+      }catch(err){ if(!authFail(err)) q('#dp_msg').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
+      finally{ btn.disabled = false; }
+    });
+  }
+  q('#dp_new').addEventListener('click', ()=>showForm(null));
+  q('#dp_list').addEventListener('click', async e=>{
+    const b = e.target.closest('[data-act]'); if(!b) return;
+    const p = profiles.find(x=>x.id === b.dataset.id); if(!p) return;
+    if(b.dataset.act === 'edit') return showForm(p);
+    if(b.dataset.act === 'run'){
+      b.disabled = true;
+      try{ const j = await M.api('/api/admin/discover/profiles/' + p.id + '/run', {});
+        M.toast('已开始扫描，可在“扫描历史”查看进度'); if(after) after();
+      }catch(err){ if(!authFail(err)) M.toast(err.message); }
+      finally{ b.disabled = false; }
+      return;
+    }
+    if(b.dataset.act === 'del'){
+      const ok = await M.confirmDlg('删除定时配置', `<p>确定删除“${esc(p.name)}”？历史扫描记录会保留。</p>`, '删除', true);
+      if(!ok) return;
+      try{ await M.api('/api/admin/discover/profiles/' + p.id + '/delete', {}); M.toast('已删除'); await load(); if(after) after(); }
+      catch(err){ if(!authFail(err)) M.toast(err.message); }
+    }
+  });
+  await load();
 }
 
 function serverForm(s, pre){
@@ -2282,9 +2485,9 @@ M.views.custom = {
       const screenIds = [...el.querySelectorAll('#cusList input[data-sc]')].filter(x=>x.checked).map(x=>x.dataset.sc);
       const twinIds = [...el.querySelectorAll('#cusList input[data-tw]')].filter(x=>x.checked).map(x=>x.dataset.tw);
       const ids = [...new Set([...screenIds, ...twinIds])];
-      const out = q('#cusOut');
+      const out = q('#cusOut'), btn = e.currentTarget;
       if(!ids.length){ out.innerHTML = '<div class="form-err">请至少在一个系统后面勾选“大屏”或“孪生”</div>'; return; }
-      e.currentTarget.disabled = true; out.innerHTML = '<div class="hint">正在生成定制包…</div>';
+      btn.disabled = true; out.innerHTML = '<div class="hint">正在生成定制包…</div>';
       try{
         const r = await M.api('/api/admin/custom/export', {ids, screen_ids: screenIds, twin_ids: twinIds, screen: true, twin: true,
           title: q('#cusTitle').value.trim(), theme: q('#cusTheme').value, refresh: +q('#cusRefresh').value || 30,
@@ -2293,7 +2496,7 @@ M.views.custom = {
         out.innerHTML = `<div class="callout ok">已导出 ${r.package.screens.length} 块大屏（${screenIds.length} 个系统）、
           ${r.package.twins.length} 个数字孪生站点（${twinIds.length} 个系统）。文件可直接导入本系统预览，也可以发给定制方用 skill 进一步优化。</div>`;
       }catch(err){ if(!authFail(err)) out.innerHTML = `<div class="form-err">${esc(err.message)}</div>`; }
-      finally{ e.currentTarget.disabled = false; }
+      finally{ btn.disabled = false; }
     });
     q('#cusAi').addEventListener('click', ()=>{
       const screenIds = [...el.querySelectorAll('#cusList input[data-sc]')].filter(x=>x.checked).map(x=>x.dataset.sc);
@@ -2327,14 +2530,14 @@ M.views.custom = {
     });
     q('#cusApply').addEventListener('click', async e=>{
       if(!C.pkg) return;
-      const msg = q('#cusMsg');
-      e.currentTarget.disabled = true; msg.textContent = '正在应用…';
+      const msg = q('#cusMsg'), btn = e.currentTarget;
+      btn.disabled = true; msg.textContent = '正在应用…';
       try{
         const r = await M.api('/api/admin/custom/apply', {package: C.pkg});
         msg.innerHTML = `已创建 ${r.screens.length} 块大屏、${r.twins.length} 个数字孪生站点，可到“数字孪生 · 监控大屏”查看。`;
         M.toast('定制内容已应用');
       }catch(err){ if(!authFail(err)) msg.textContent = err.message; }
-      finally{ e.currentTarget.disabled = false; }
+      finally{ btn.disabled = false; }
     });
   }
 };
