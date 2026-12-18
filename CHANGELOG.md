@@ -3,6 +3,11 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.10 · Scale 1000 1.7.10 · Scale 5000 2.0.9 — 18/12/2026
+
+- AI assistant voice: speak a question with the microphone button and have answers read aloud, either one answer at a time or automatically for new replies; the buttons appear only when the browser supports the feature and the page is opened over HTTPS. Audio is handled by the browser and is not stored by the platform.
+  AI 助手语音：用输入框旁的麦克风按钮语音提问，回答可逐条朗读，也可对新回复自动朗读；仅在浏览器支持且通过 HTTPS 打开时显示按钮。音频由浏览器处理，平台不保存录音。
+
 ## Standard 1.6.9 · Scale 1000 1.7.9 · Scale 5000 2.0.8 — 15/12/2026
 
 - One-command deployment: one script for every line (`--line standard|1000|5000`), asks for the domain and e-mail when they are missing, checks the server first (systemd, disk, memory), installs from a release package without internet (`--package`, SHA-256 checked) or from a mirror (`--url`), and keeps the last three source folders for rollback. `deploy/package.sh` builds the release package.
