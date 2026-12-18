@@ -3,6 +3,17 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.13 · Scale 1000 1.7.13 · Scale 5000 2.0.12 — 18/12/2026
+
+- AI assistant: when the newest collection cycle failed, answers and the server list now fall back to the last successful snapshot instead of showing "no data", marked `stale` with the data age; a question that names a server gets the live overview even without page context; ids are matched case-insensitively.
+  AI 助手：最新一次采集失败时，回答与服务器列表改用最近一次成功的数据（标记 `stale` 并给出数据时间），不再显示“没有数据”；问题里提到服务器名称时，即使没有页面上下文也会带上实时概览；ID 匹配不再区分大小写。
+- Collector: hosts without `ss` fall back to `netstat` for listening ports, and the process name is kept, so discovery still sees databases on older systems.
+  采集：没有 `ss` 的主机改用 `netstat` 读取监听端口并保留进程名，老系统上的数据库也能被发现。
+- Database monitoring: a device whose database connects but whose monitored items all fail is now reported as failed with the reason, instead of "added successfully" with no data.
+  数据库监控：数据库能连接但监控项全部失败时，按失败上报并给出原因，不再出现“添加成功但没有数据”。
+- Server form: a failed load of the database engine list can be retried by reopening the form.
+  服务器表单：数据库类型列表加载失败时，重新打开表单即可重试。
+
 ## Standard 1.6.12 · Scale 1000 1.7.12 · Scale 5000 2.0.11 — 18/12/2026
 
 - AI assistant data: every question without page context now carries a small server / site inventory; data questions carry a live overview (including disks). `list_servers` is brief, `server_status` accepts a display name, and `alert_history` / `security_baseline` / `run_command` resolve names too. Larger tool results and safer argument parsing.
