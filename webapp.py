@@ -69,6 +69,7 @@ import sites as sitesmod
 import webauthn
 import monitor_db as mdb
 import netcli
+import netdiscover
 import services
 import terminal
 import uploads
@@ -1244,6 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
             data = customize.skill_zip()
             return self.send(200, data, "application/zip", cache="no-cache", headers={
                 "Content-Disposition": 'attachment; filename="twin-screen-designer.zip"'})
+        if path == "/api/admin/discover/networks":           # 2.25: 本机网段，用于扫描预填
+            return self.send(200, {"subnets": netdiscover.local_subnets()})
         if path.startswith("/api/admin/agent"):
             return self.agent_admin_get(u, path)
         if path.startswith("/api/admin/hostagent"):          # 1.7: installed agents and access tokens
@@ -1644,6 +1647,8 @@ class Handler(BaseHTTPRequestHandler):
         msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
         if msg:
             raise HttpError(403, msg)
+        if path.startswith("/api/admin/discover/"):                      # 2.25: 内网扫描添加
+            return self.discover_admin_post(u, path, data)
         if path.startswith("/api/admin/custom"):                         # 2.24: 定制大屏与数字孪生
             return self.custom_admin_post(u, path, data)
         if path.startswith("/api/admin/screens"):
@@ -3586,6 +3591,39 @@ class Handler(BaseHTTPRequestHandler):
                 s["agent"] = agents.get(s["id"]) or {}
         return self.send(200, {"servers": servers, "public_key": mdb.public_key(), "last_cycle": int(last_cycle or 0),
                                "thr_defaults": {k: acfg["defaults"][k] for k in alerts.METRIC_KEYS}})
+
+    def discover_admin_post(self, u, path, data):
+        """2.25: 内网扫描与批量接入（先扫描识别，确认后再写入）。"""
+        if u.get("role") != "admin":
+            raise HttpError(403, "需要管理员权限")
+        try:
+            if path.endswith("/scan"):
+                r = netdiscover.scan(data.get("cidr"), str(data.get("scope") or "standard"),
+                                     str(data.get("community") or ""))
+                conn = mdb.connect()
+                try:
+                    known = {}
+                    for s in conn.execute("SELECT id,name,host,conn_type FROM servers"):
+                        known[str(s["host"]).lower()] = {"id": s["id"], "name": s["name"], "conn_type": s["conn_type"]}
+                finally:
+                    conn.close()
+                for h in r["hosts"]:
+                    ex = known.get(h["host"].lower())
+                    h["exists"] = ex or None
+                return self.send(200, r)
+            if path.endswith("/apply"):
+                _, gid = self.group_arg(u, data)
+                r = netdiscover.apply_targets(data.get("targets"), data, gid, self.agent_base_url(),
+                                              username=u["username"])
+                self.audit(u, "server_discover", "batch", {
+                    "mode": data.get("mode") or "auto", "total": r["total"], "added": r["added"],
+                    "hosts": [x.get("host") for x in r["results"] if x.get("ok")][:50]})
+                return self.send(200, r)
+        except netdiscover.ScanError as e:
+            raise HttpError(e.code, e.message)
+        except mdb.ValidationError as e:
+            raise HttpError(400, str(e))
+        raise HttpError(404, "接口不存在")
 
     def snmp_autoconf(self, u, data):
         """1.6.7: preview, then apply, a read-only SNMP community on a network device with the administrator's SSH

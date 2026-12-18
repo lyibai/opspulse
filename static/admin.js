@@ -45,6 +45,7 @@ M.views.servers = {
           <div class="tools">
             <span class="muted" id="lastCycle" style="font-size:12px"></span>
             <button class="btn" type="button" id="collectNow">立即采集</button>
+            <button class="btn" type="button" id="scanNet">内网扫描添加</button>
             <button class="btn primary" type="button" id="addSrv">＋ 添加监控对象</button>
           </div>
         </div>
@@ -57,6 +58,7 @@ M.views.servers = {
           </div>
         </div>`;
       el.querySelector('#addSrv').addEventListener('click', ()=>serverForm(null));
+      el.querySelector('#scanNet').addEventListener('click', ()=>networkScanDlg());
       el.querySelector('#copyKey').addEventListener('click', ()=>S.key && copyText(S.key));
       el.querySelector('#collectNow').addEventListener('click', async e=>{
         const r = await guard(()=>M.api('/api/admin/collect-now', {}), e.currentTarget);
@@ -225,6 +227,142 @@ function itemPickRead(box, items){
   });
   return {on, thr};
 }
+/* 2.25: 内网扫描添加 —— 识别设备后按选定方式批量接入 */
+const ND_KIND = {linux:'Linux 服务器', windows:'Windows 服务器', network:'网络设备', printer:'打印 / 外设',
+  device:'其他设备', unknown:'未知设备'};
+const ND_METHOD = {ssh:'无 Agent（Linux SSH）', windows:'无 Agent（Windows）', agent:'安装 Agent', snmp:'SNMP 采集', device:'通用设备探测'};
+const ND_VENDORS = [['auto','自动识别'], ['huawei','华为 VRP'], ['h3c','H3C Comware'], ['cisco','Cisco IOS'],
+  ['ruijie','锐捷'], ['arista','Arista EOS'], ['fortinet','飞塔 FortiGate'], ['juniper','Juniper Junos']];
+
+function networkScanDlg(){
+  const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled);
+  let found = [], d = null;
+  const dlg = M.dialog({title:'内网扫描添加', wide:true, html:`
+    <div class="callout" style="font-size:12.5px">只对常见端口做轻量探测（不做漏洞扫描、不猜密码）；扫描 ≤1024 个地址，
+      默认并发 64、单端口 0.3 秒超时。填了 SNMP 团体字才能识别交换机 / 防火墙等网络设备。</div>
+    <div class="row3">
+      <div class="field"><label for="nd_cidr">网段或范围</label><input class="input mono" id="nd_cidr" list="nd_nets"
+        placeholder="192.168.1.0/24 或 192.168.1.10-50"><datalist id="nd_nets"></datalist>
+        <span class="hint">支持 CIDR、末段范围和单个 IP；多个用逗号分隔</span></div>
+      <div class="field"><label for="nd_scope">扫描深度</label><select class="input" id="nd_scope">
+        <option value="standard">标准（12 个常用端口，约 10–20 秒 / 24 位）</option>
+        <option value="deep">深度（再加数据库、打印、邮件等端口）</option></select></div>
+      <div class="field"><label for="nd_comm">SNMP 团体字（可选）</label><input class="input mono" id="nd_comm" type="password"
+        autocomplete="new-password" placeholder="用于识别网络设备"><span class="hint">只用于本次扫描，不保存</span></div>
+    </div>
+    <div class="btn-group" style="margin:4px 0 10px"><button class="btn primary" type="button" id="nd_scan">开始扫描</button>
+      <span class="hint" id="nd_status"></span></div>
+    <div id="nd_result"></div>
+    <div id="nd_opts" hidden>
+      <div class="grp" style="margin-top:12px">接入选项</div>
+      <div class="row3">
+        <div class="field"><label for="nd_mode">接入方式</label><select class="input" id="nd_mode">
+          <option value="auto">自动（推荐：能无 Agent 就无 Agent，否则装 Agent）</option>
+          <option value="agentless">优先无 Agent</option>
+          <option value="agent">安装 Agent</option>
+          <option value="snmp">优先 SNMP</option></select>
+          <span class="hint">每行也可以单独指定；自动模式下没有口令的 Linux 会改为 Agent 待安装</span></div>
+        <div class="field"><label for="nd_group">加入分组</label><select class="input" id="nd_group">${groupOptions(null)}</select></div>
+        <div class="field"><label for="nd_prefix">名称前缀（可选）</label><input class="input" id="nd_prefix" maxlength="20"
+          placeholder="如 内网-"></div>
+      </div>
+      <div class="grp">服务器账号（可选，用于部署公钥、Windows 和 Agent 推送）</div>
+      <div class="row3">
+        <div class="field"><label for="nd_user">SSH 账号</label><input class="input" id="nd_user" value="root" maxlength="64"></div>
+        <div class="field"><label for="nd_pass">SSH 密码</label><input class="input" id="nd_pass" type="password"
+          autocomplete="new-password" placeholder="只用于本次接入，不保存"><span class="hint">留空则只添加对象（停用状态），不登录目标机</span></div>
+        <div class="field"><label for="nd_port">SSH 端口</label><input class="input" id="nd_port" type="number" min="1" max="65535" value="22"></div>
+      </div>
+      <div class="grp">网络设备 SNMP（可选）</div>
+      <div class="row3">
+        <div class="field"><label for="nd_snmpv">设备厂商</label><select class="input" id="nd_snmpv">
+          ${ND_VENDORS.map(v=>`<option value="${v[0]}">${esc(v[1])}</option>`).join('')}</select></div>
+        <div class="field"><label for="nd_devuser">设备管理员账号</label><input class="input" id="nd_devuser" maxlength="64"
+          placeholder="用于自动配置只读 SNMP"></div>
+        <div class="field"><label for="nd_devpass">设备管理员密码</label><input class="input" id="nd_devpass" type="password"
+          autocomplete="new-password" placeholder="只用于本次配置，不保存"></div>
+      </div>
+      <label class="check"><input type="checkbox" id="nd_autoconf"> 设备还没开 SNMP 时，用上面的管理员账号自动创建只读团体字和 ACL</label>
+      <div class="field" style="margin-top:8px"><label for="nd_probe">设备采集位置</label><select class="input" id="nd_probe">
+        <option value="">平台直连</option>${probes.map(x=>`<option value="${esc(x.id)}">经探针：${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
+        <span class="hint">设备在内网时选同网段的一台 Linux 服务器做探针</span></div>
+      <div class="btn-group" style="margin-top:10px"><button class="btn primary" type="button" id="nd_apply">批量添加所选</button>
+        <span class="hint" id="nd_astatus"></span></div>
+      <div id="nd_out"></div>
+    </div>`, buttons:[{label:'关闭'}]});
+  d = dlg;
+  const q = s=>d.body.querySelector(s);
+  M.api('/api/admin/discover/networks').then(r=>{
+    const dl = q('#nd_nets');
+    if(dl && r && r.subnets) dl.innerHTML = r.subnets.map(x=>`<option value="${esc(x)}">`).join('');
+    if(r && r.subnets && r.subnets.length && !q('#nd_cidr').value) q('#nd_cidr').value = r.subnets[0];
+  }).catch(()=>{});
+  q('#nd_scan').addEventListener('click', async e=>{
+    const cidr = q('#nd_cidr').value.trim(), btn = e.currentTarget;
+    if(!cidr){ M.toast('请填写网段'); return; }
+    btn.disabled = true; q('#nd_status').textContent = '正在扫描，请稍候…'; q('#nd_result').innerHTML = '';
+    try{
+      const r = await M.api('/api/admin/discover/scan', {cidr, scope:q('#nd_scope').value, community:q('#nd_comm').value});
+      found = r.hosts || [];
+      q('#nd_status').textContent = `扫描 ${r.scanned} 个地址，发现 ${r.found} 台设备，用时 ${r.elapsed} 秒`
+        + (r.truncated ? '（部分地址超时，可缩小范围重试）' : '');
+      renderScan(r);
+    }catch(err){ if(!authFail(err)) q('#nd_status').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
+    finally{ btn.disabled = false; }
+  });
+  function renderScan(r){
+    const box = q('#nd_result');
+    if(!r.hosts.length){ box.innerHTML = '<div class="hint">没有发现可达设备。请确认网段、路由和防火墙，或改用深度扫描。</div>'; return; }
+    const badge = k=>`<span class="badge ${k === 'linux' ? 'ok' : k === 'windows' ? 'info' : k === 'network' ? 'warn' : k === 'unknown' ? 'muted' : ''}">${ND_KIND[k] || k}</span>`;
+    box.innerHTML = `<div class="table-wrap" style="max-height:320px;overflow:auto"><table class="tbl compact"><thead><tr>
+      <th><input type="checkbox" id="nd_all" checked></th><th>地址</th><th>识别结果</th><th>开放端口</th><th>厂商 / 标识</th><th>接入方式</th></tr></thead>
+      <tbody>${r.hosts.map((h, i)=>{
+        const info = [h.vendor ? h.vendor.toUpperCase() : '', h.sys_name || '', h.ssh || '', (h.http && h.http.server) || '']
+          .filter(Boolean).join(' · ').slice(0, 90) || (h.sys_descr || '').slice(0, 90) || '—';
+        return `<tr data-i="${i}" class="${h.exists ? 'muted' : ''}">
+          <td><input type="checkbox" class="ndSel" ${h.exists ? 'disabled' : 'checked'}></td>
+          <td class="mono">${esc(h.host)}</td>
+          <td>${badge(h.kind)}${h.exists ? ` <span class="badge warn">已存在</span><div class="hint mono">${esc(h.exists.id)}</div>` : ''}</td>
+          <td class="mono">${(h.ports || []).join(', ') || (h.snmp && Object.keys(h.snmp).length ? 'SNMP' : '—')}</td>
+          <td style="font-size:12px">${esc(info)}</td>
+          <td><select class="input ndMethod" style="min-width:150px"><option value="">跟随全局</option>
+            ${Object.keys(ND_METHOD).map(k=>`<option value="${k}" ${h.suggested === k ? 'selected' : ''}>${ND_METHOD[k]}</option>`).join('')}</select></td></tr>`;
+      }).join('')}</tbody></table></div>
+      <div class="hint">已存在的对象默认不勾选；每行的接入方式会覆盖“自动”。</div>`;
+    box.querySelector('#nd_all').addEventListener('change', e=>box.querySelectorAll('tr[data-i] .ndSel:not([disabled])').forEach(x=>x.checked = e.target.checked));
+    q('#nd_opts').hidden = false;
+  }
+  q('#nd_apply').addEventListener('click', async e=>{
+    const rows = [...d.body.querySelectorAll('#nd_result tr[data-i]')].filter(tr=>tr.querySelector('.ndSel').checked);
+    if(!rows.length){ M.toast('请至少选择一台设备'); return; }
+    const targets = rows.map(tr=>{
+      const h = found[+tr.dataset.i], m = tr.querySelector('.ndMethod').value;
+      return {host:h.host, kind:h.kind, vendor:h.vendor || '', name:h.name || '', sys_name:h.sys_name || '',
+        ports:h.ports || [], has_snmp:!!(h.snmp && Object.keys(h.snmp).length), method:m};
+    });
+    const btn = e.currentTarget; btn.disabled = true;
+    q('#nd_astatus').textContent = '正在批量添加，可能需要 1–3 分钟…'; q('#nd_out').innerHTML = '';
+    try{
+      const r = await M.api('/api/admin/discover/apply', {
+        targets, mode:q('#nd_mode').value, group_id:q('#nd_group').value || null, prefix:q('#nd_prefix').value.trim(),
+        ssh_user:q('#nd_user').value.trim() || 'root', ssh_password:q('#nd_pass').value, ssh_port:+q('#nd_port').value || 22,
+        community:q('#nd_comm').value, snmp_autoconf:q('#nd_autoconf').checked,
+        snmp_user:q('#nd_devuser').value.trim(), snmp_password:q('#nd_devpass').value, snmp_vendor:q('#nd_snmpv').value,
+        probe:q('#nd_probe').value});
+      q('#nd_astatus').textContent = `已添加 ${r.added} / ${r.total} 台`;
+      q('#nd_out').innerHTML = `<div class="callout ${r.added ? 'ok' : 'warn'}">已添加 ${r.added} 台，失败或跳过 ${r.total - r.added} 台。停用的对象补录账号后可在列表中启用。</div>
+        <table class="tbl compact"><thead><tr><th>地址</th><th>方式</th><th>结果</th></tr></thead><tbody>
+        ${r.results.map(x=>`<tr><td class="mono">${esc(x.host)}</td><td>${esc(ND_METHOD[x.method] || x.method || '')}</td>
+          <td>${x.ok ? '' : '<span class="badge err">未添加</span> '}${esc(x.message || '')}</td></tr>`).join('')}</tbody></table>
+        ${r.results.filter(x=>x.agent && !x.agent.pushed).map(x=>`<div class="field"><label>Agent 安装命令：${esc(x.host)}</label>
+          <textarea class="input mono" rows="2" readonly>${esc(x.agent.commands.linux)}</textarea></div>`).join('')}`;
+      q('#nd_out').querySelectorAll('textarea').forEach(t=>t.addEventListener('click', ()=>t.select()));
+      loadServers(); M.refresh();
+    }catch(err){ if(!authFail(err)) q('#nd_astatus').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
+    finally{ btn.disabled = false; }
+  });
+}
+
 function serverForm(s, pre){
   const isNew = !s;
   s = s || {conn_type:'ssh', port:22, user:'root', enabled:1, jump:'', note:'', host:'', name:'', id:''};
@@ -1659,6 +1797,7 @@ const ACTIONS = {
   agent_update_server:'AI 修改监控对象', agent_security_scan:'AI 运行安全扫描', agent_security_state:'AI 记录安全问题处置',
   login:'登录', login_fail:'登录失败', logout:'退出', password_change:'修改自己的密码', collect_now:'立即采集',
   server_create:'添加监控对象', snmp_autoconf:'自动配置设备 SNMP', server_create_failed:'添加监控对象失败', server_update:'修改监控对象', server_delete:'删除监控对象',
+  server_discover:'内网扫描添加监控对象',
   server_test:'测试连接', server_deploy_key:'部署监控公钥', server_trust_hostkey:'信任主机指纹', server_reorder:'调整服务器顺序',
   user_create:'新增账号', user_update:'修改账号', user_reset_password:'重置密码', user_delete:'删除账号',
   sso_bind:'绑定第三方账号', sso_unbind:'解绑第三方账号', sso_autolink:'按邮箱自动绑定', sso_login_fail:'第三方登录失败', auth_config_update:'修改登录方式', auth_test:'测试登录方式',
