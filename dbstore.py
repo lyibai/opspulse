@@ -311,6 +311,65 @@ def backup(out):
     return out
 
 
+def doctor(base=None):
+    """扫描代码里 SQLite 专有写法，给“运行时切换外部库”的改造量一个可量化的清单。"""
+    base = base or mdb.BASE_DIR
+    pats = [
+        ("PRAGMA（表结构 / 设置）", re.compile(r"\bPRAGMA\b")),
+        ("INSERT OR REPLACE / IGNORE", re.compile(r"INSERT\s+OR\s+(REPLACE|IGNORE)", re.I)),
+        ("sqlite_master", re.compile(r"sqlite_master")),
+        ("AUTOINCREMENT", re.compile(r"AUTOINCREMENT", re.I)),
+        ("日期函数 julianday / strftime", re.compile(r"\b(julianday|strftime)\s*\(", re.I)),
+        ("GROUP_CONCAT", re.compile(r"GROUP_CONCAT", re.I)),
+        ("lastrowid", re.compile(r"lastrowid")),
+        ("问号占位符 ?", re.compile(r"\?")),
+    ]
+    files = []
+    for name in sorted(os.listdir(base)):
+        if name.endswith(".py") and not name.startswith("."):
+            files.append(os.path.join(base, name))
+    for d in ("agent", "clouds", "integrations"):
+        p = os.path.join(base, d)
+        if os.path.isdir(p):
+            for n in sorted(os.listdir(p)):
+                if n.endswith(".py"):
+                    files.append(os.path.join(p, n))
+    stats = {name: {"count": 0, "files": {}} for name, _ in pats}
+    scanned = 0
+    for p in files:
+        try:
+            if os.path.getsize(p) > 2 * 1024 * 1024:
+                continue
+            with open(p, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        scanned += 1
+        for name, rx in pats:
+            n = len(rx.findall(text))
+            if n:
+                stats[name]["count"] += n
+                stats[name]["files"][os.path.relpath(p, base)] = n
+    out = {"scanned_files": scanned, "patterns": [], "runtime_backend": "sqlite"}
+    heavy = 0
+    for name, _ in pats:
+        files_sorted = sorted(stats[name]["files"].items(), key=lambda x: -x[1])[:5]
+        out["patterns"].append({"pattern": name, "count": stats[name]["count"],
+                                "top_files": [{"file": f, "count": c} for f, c in files_sorted]})
+        if name != "问号占位符 ?":
+            heavy += stats[name]["count"]
+    out["sqlite_only_hits"] = heavy
+    out["verdict"] = ("SQLite 专有写法共 %d 处，运行时切换外部库需要先做方言层并全量回归；"
+                      "当前版本只提供安装参数、连接校验、建表、迁移与备份。" % heavy)
+    out["checklist"] = [
+        "把 monitor_db.connect() 改为按 MONITOR_DB_URL 选择驱动（当前只读 MONITOR_DB）",
+        "在 dbstore.translate() 里补齐 PRAGMA / INSERT OR REPLACE / 日期函数的替代写法",
+        "逐模块替换问号占位符与 sqlite3.Row 的用法，保持 row[\"col\"] 访问方式",
+        "对告警、工单、审计、报表各做一轮回归，再灰度切换",
+    ]
+    return out
+
+
 def status():
     out = {"runtime": "sqlite", "db_path": mdb.DB_PATH,
            "db_size": os.path.getsize(mdb.DB_PATH) if os.path.isfile(mdb.DB_PATH) else 0,
@@ -333,6 +392,7 @@ def main():
     p.add_argument("--drop", action="store_true", help="先删除目标库同名表（危险）")
     p = sub.add_parser("backup")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("doctor")
     args = ap.parse_args()
     try:
         if args.cmd == "test":
@@ -345,6 +405,10 @@ def main():
             return 0 if r["ok"] else 1
         if args.cmd == "backup":
             print("已备份到 %s" % backup(args.out))
+            return 0
+        if args.cmd == "doctor":
+            import json
+            print(json.dumps(doctor(), ensure_ascii=False, indent=2))
             return 0
         import json
         print(json.dumps(status(), ensure_ascii=False, indent=2))

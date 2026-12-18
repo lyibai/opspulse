@@ -16,6 +16,7 @@
     或在“系统升级 → 允许未签名包”中明确打开（仅建议在受控环境使用）。
 """
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -58,6 +59,8 @@ def main():
     ap.add_argument("--notes", default="", help="更新说明（显示在升级页面）")
     ap.add_argument("--min-from", default="2.0.0", help="最低可升级版本")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist"), help="输出目录")
+    ap.add_argument("--feed", action="store_true", help="同时生成在线升级用的 latest.json（含签名）")
+    ap.add_argument("--base-url", default="", help="--feed 时的下载根地址，如 https://dl.example.com/monitor")
     args = ap.parse_args()
 
     ver_file = os.path.join(ROOT, "monitor_db.py")
@@ -113,6 +116,28 @@ def main():
     digest = hashlib.sha256(open(out, "rb").read()).hexdigest()
     with open(out + ".sha256", "w") as f:
         f.write("%s  %s\n" % (digest, name))
+    if args.feed:
+        if not args.base_url:
+            sys.exit("--feed 需要同时给出 --base-url（包的下载根地址）")
+        rel = {"version": args.version, "url": args.base_url.rstrip("/") + "/" + name,
+               "sha256": digest, "line": args.line, "notes": args.notes}
+        payload = json.dumps(rel, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        fp = os.path.join(args.out, "latest.payload.json")
+        with open(fp, "wb") as f:
+            f.write(payload)
+        r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", args.key, "-out", fp + ".sig", fp],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            sys.exit("latest.json 签名失败：%s" % r.stderr.decode("utf-8", "replace")[:300])
+        with open(fp + ".sig", "rb") as f:
+            sig = base64.b64encode(f.read()).decode()
+        feed = dict(rel, sig=sig)
+        feed_path = os.path.join(args.out, "latest.json")
+        with open(feed_path, "w", encoding="utf-8") as f:
+            json.dump(feed, f, ensure_ascii=False, indent=2)
+        os.unlink(fp)
+        os.unlink(fp + ".sig")
+        print("在线升级信息：%s（与包一起上传到 base-url 目录）" % feed_path)
     for p in (mpath, spath):
         os.unlink(p)
     os.rmdir(tmpdir)

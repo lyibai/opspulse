@@ -30,6 +30,8 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
+from urllib.parse import urlsplit
 
 import monitor_db as mdb
 
@@ -597,24 +599,41 @@ def _fallback_script(ts):
     return p
 
 
-def rollback(conn, username, name):
-    """用代码备份 + 数据库备份回到升级前。"""
+def rollback(conn, username, name, db_name=""):
+    """用代码备份（可选同时用数据库备份）回到升级前。"""
     bdir = os.path.join(mdb.BASE_DIR, "backups")
     name = os.path.basename(str(name or ""))
     if not re.match(r"^code-[0-9]{8,14}\.tar\.gz$", name):
         raise UpgradeError("请选择代码备份文件")
+    db_name = os.path.basename(str(db_name or ""))
+    if db_name and not re.match(r"^db-[0-9]{8,14}\.sqlite$", db_name):
+        raise UpgradeError("请选择数据库备份文件")
     path = os.path.join(bdir, name)
     if not os.path.isfile(path):
         raise UpgradeError("备份不存在：%s" % name)
+    db_path = ""
+    if db_name:
+        db_path = os.path.join(bdir, db_name)
+        if not os.path.isfile(db_path):
+            raise UpgradeError("数据库备份不存在：%s" % db_name)
+        try:                                     # 覆盖前先把当前数据库再备份一份
+            safety = _backup_db()
+        except Exception as e:
+            raise UpgradeError("回滚前备份当前数据库失败：%s" % e)
     ts = time.strftime("%Y%m%d%H%M%S")
     logpath = os.path.join(ROOT, "rollback-%s.log" % ts)
     status_obj = {"state": "rolling_back", "from": mdb.VERSION, "backup": name,
+                  "db_backup": db_name, "db_safety": os.path.basename(safety) if db_name else "",
                   "started": int(time.time()), "by": username, "log": os.path.basename(logpath),
-                  "message": "正在恢复备份并重启服务"}
+                  "message": "正在恢复备份并重启服务" + ("（含数据库）" if db_name else "")}
     _write_status(status_obj)
     units = _systemctl_units()
-    cmd = ('tar -xzf "%s" -C "%s" && ' % (path, mdb.BASE_DIR)) + \
-          (("systemctl restart %s && " % " ".join(units)) if units else "") + "true"
+    cmd = 'tar -xzf "%s" -C "%s"' % (path, mdb.BASE_DIR)
+    if db_path:
+        cmd += ' && cp -p "%s" "%s" && rm -f "%s-wal" "%s-shm"' % (db_path, mdb.DB_PATH, mdb.DB_PATH, mdb.DB_PATH)
+    if units:
+        cmd += " && systemctl restart %s" % " ".join(units)
+    cmd += " && true"
     script = '#!/bin/sh\nsleep 3\necho "== rollback %s start" >> "%s"\n%s >> "%s" 2>&1; rc=$?\necho "== rollback rc=$rc" >> "%s"\n' % (
         ts, logpath, cmd, logpath, logpath)
     spath = os.path.join(ROOT, "rollback-%s.sh" % ts)
@@ -622,7 +641,8 @@ def rollback(conn, username, name):
         f.write(script)
     os.chmod(spath, 0o700)
     _spawn('sh "%s"' % spath, logpath)
-    _history_add({"action": "rollback", "backup": name, "by": username, "at": int(time.time())})
+    _history_add({"action": "rollback", "backup": name, "db_backup": db_name, "by": username,
+                  "at": int(time.time())})
     return status_obj
 
 
@@ -641,10 +661,78 @@ def log_tail(lines=300):
         return {"text": "", "state": st.get("state"), "file": name}
 
 
+def _ver_tuple(v):
+    out = []
+    for part in re.split(r"[.+-]", str(v or "")):
+        if part.isdigit():
+            out.append(int(part))
+        else:
+            break
+    return tuple(out or [0])
+
+
+def _http_get(url, limit, timeout=20):
+    """只允许 https（测试环境可用 127.0.0.1 或 MONITOR_UPGRADE_ALLOW_HTTP=1）。"""
+    url = str(url or "").strip()
+    ok_http = re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?/", url) or \
+        os.environ.get("MONITOR_UPGRADE_ALLOW_HTTP") == "1"
+    if not url.startswith("https://") and not ok_http:
+        raise UpgradeError("在线升级地址必须是 https://")
+    req = urllib.request.Request(url, headers={"User-Agent": "monitor-upgrade/%s" % mdb.VERSION})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read(limit + 1)
+    except Exception as e:
+        raise UpgradeError("获取在线升级信息失败：%s" % str(e)[:200])
+    if len(data) > limit:
+        raise UpgradeError("在线升级响应过大")
+    return data
+
+
 def online_check(conn):
-    """在线升级预留接口：默认关闭；打开后只检查版本信息，不下载、不安装。"""
+    """在线检查：拉取并验签 latest.json，只报告新版本，不自动安装。"""
     cfg = load_settings(conn)
     if not cfg.get("online_enabled") or not cfg.get("online_url"):
         return {"enabled": False, "message": "在线升级未启用（离线包升级可正常使用）"}
-    return {"enabled": True, "current": mdb.VERSION, "url": cfg["online_url"],
-            "message": "已预留在线检查接口；本版本仍以离线包安装为准"}
+    base = str(cfg["online_url"]).rstrip("/")
+    raw = _http_get(base + "/latest.json", 64 * 1024)
+    try:
+        feed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise UpgradeError("latest.json 不是合法的 JSON")
+    rel = {"version": str(feed.get("version") or ""), "url": str(feed.get("url") or ""),
+           "sha256": str(feed.get("sha256") or ""), "line": str(feed.get("line") or "any"),
+           "notes": str(feed.get("notes") or "")[:2000]}
+    if not VER_RE.match(rel["version"]) or not re.match(r"^[0-9a-f]{64}$", rel["sha256"]) or not rel["url"]:
+        raise UpgradeError("在线升级信息不完整或格式不正确")
+    if rel["line"] not in ("any", product_line()):
+        raise UpgradeError("在线版本属于“%s”产品线，当前是“%s”" % (rel["line"], product_line()))
+    try:
+        sig = base64.b64decode(str(feed.get("sig") or ""))
+    except (binascii.Error, ValueError):
+        raise UpgradeError("在线升级签名格式不正确")
+    payload = json.dumps(rel, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    if not verify_rsa(public_pem(), payload, sig):
+        raise UpgradeError("在线升级信息签名校验失败")
+    if not rel["url"].startswith("http"):
+        rel["url"] = base + "/" + rel["url"].lstrip("/")
+    newer = _ver_tuple(rel["version"]) > _ver_tuple(mdb.VERSION)
+    return {"enabled": True, "current": mdb.VERSION, "latest": rel["version"], "newer": newer,
+            "line": rel["line"], "notes": rel["notes"], "url": rel["url"], "sha256": rel["sha256"],
+            "message": ("发现新版本 %s" % rel["version"]) if newer else "已是最新版本（%s）" % mdb.VERSION}
+
+
+def download_online(conn):
+    """下载并校验在线升级包；安装仍需管理员在页面确认。"""
+    info = online_check(conn)
+    if not info.get("enabled"):
+        raise UpgradeError(info.get("message") or "在线升级未启用")
+    if not info.get("newer"):
+        raise UpgradeError("已经是最新版本")
+    raw = _http_get(info["url"], MAX_PACKAGE, timeout=120)
+    if hashlib.sha256(raw).hexdigest() != info["sha256"]:
+        raise UpgradeError("下载的升级包 sha256 与 latest.json 不一致")
+    fname = os.path.basename(urlsplit(info["url"]).path) or "online-%s.tar.gz" % info["latest"]
+    out = save_package(conn, raw, fname)
+    out["online"] = True
+    return out

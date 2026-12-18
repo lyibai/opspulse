@@ -1,5 +1,6 @@
 """2.6：系统升级 / 获取支持 / 对外 API 管理 / 可选数据库。
 Run: python3 -W ignore tests/v228_ops_test.py"""
+import base64
 import hashlib
 import io
 import json
@@ -219,6 +220,63 @@ check("MySQL 索引列不用 TEXT", "VARCHAR(191) PRIMARY KEY" in dbstore.transl
 bpath = dbstore.backup(os.path.join(WORK, "backup.sqlite"))
 check("SQLite 在线备份", os.path.isfile(bpath) and sqlite3.connect(bpath).execute("SELECT COUNT(*) FROM users").fetchone()[0] >= 1, bpath)
 check("存储状态如实标注运行时为 SQLite", dbstore.status()["runtime"] == "sqlite" and "SQLite" in dbstore.status()["note"], dbstore.status())
+
+# ---------------------------------------------------------------- 回滚与在线升级（第二轮）
+try:
+    upgrade.rollback(CONN, "admin", "code-20261218120000.tar.gz", db_name="../../etc/passwd")
+    check("回滚拒绝非法数据库备份名", False)
+except upgrade.UpgradeError as e:
+    check("回滚拒绝非法数据库备份名", "数据库备份" in str(e), str(e))
+try:
+    upgrade.rollback(CONN, "admin", "code-20261218120000.tar.gz", db_name="db-20261218120000.sqlite")
+    check("回滚拒绝不存在的备份", False)
+except upgrade.UpgradeError as e:
+    check("回滚拒绝不存在的备份", "不存在" in str(e), str(e))
+check("版本比较", upgrade._ver_tuple("2.6.10") > upgrade._ver_tuple("2.6.9"), upgrade._ver_tuple("2.6.10"))
+
+FEED_PKG = make_package("2.6.2")                  # 用于在线下载测试
+FEED = {"version": "2.6.2", "url": "https://example.com/monitor-2.6.2.tar.gz",
+        "sha256": hashlib.sha256(FEED_PKG).hexdigest(), "line": "opspulse", "notes": "在线测试"}
+_payload = json.dumps(FEED, ensure_ascii=False, sort_keys=True).encode("utf-8")
+_fp = os.path.join(KEYDIR, "feed.json")
+with open(_fp, "wb") as f:
+    f.write(_payload)
+_feed_sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", KEY, _fp])
+FEED_JSON = dict(FEED, sig=base64.b64encode(_feed_sig).decode())
+
+_orig_get = upgrade._http_get
+def fake_get(url, limit, timeout=20):
+    if url.endswith("/latest.json"):
+        return json.dumps(FEED_JSON).encode()
+    return FEED_PKG
+upgrade._http_get = fake_get
+upgrade.save_settings(CONN, {"online_enabled": True, "online_url": "https://updates.example.com"})
+info = upgrade.online_check(CONN)
+check("在线检查发现新版本", info["enabled"] and info["newer"] and info["latest"] == "2.6.2", info)
+out = upgrade.download_online(CONN)
+check("在线下载并校验后进入待应用", out["manifest"]["version"] == "2.6.2" and out.get("online"), out)
+bad = dict(FEED_JSON, notes="被改动")
+upgrade._http_get = lambda url, limit, timeout=20: json.dumps(bad).encode()
+try:
+    upgrade.online_check(CONN)
+    check("在线信息被篡改时拒绝", False)
+except upgrade.UpgradeError as e:
+    check("在线信息被篡改时拒绝", "签名" in str(e), str(e))
+upgrade._http_get = _orig_get
+upgrade.save_settings(CONN, {"online_enabled": False, "online_url": ""})
+
+# 指标趋势 CSV
+CONN.execute("INSERT INTO snapshots(ts, server_id, ok, data, error) VALUES(?,?,1,?,'')",
+             (int(time.time()) - 60, "s1", json.dumps({"cpu_pct": 10.0, "mem_pct": 20.0, "disk_pct": 30.0, "load1": 0.5})))
+CONN.commit()
+name2, blob2 = diag.bundle(CONN, "带趋势", "admin", with_metrics=True, days=3)
+zf2 = zipfile.ZipFile(io.BytesIO(blob2))
+csv_text = zf2.read("data/metrics-hourly.csv").decode("utf-8")
+check("支持包可选指标趋势 CSV", "server_id,server_name,hour,cpu_pct,mem_pct,disk_pct,load1" in csv_text and ",10.0,20.0,30.0,0.5" in csv_text, csv_text[:200])
+check("未勾选时不带指标文件", "data/metrics-hourly.csv" not in zf.namelist(), sorted(zf.namelist())[:6])
+
+doc = dbstore.doctor(ROOT)
+check("存储改造清单可量化", doc["sqlite_only_hits"] > 0 and len(doc["patterns"]) == 8 and doc["checklist"], doc["sqlite_only_hits"])
 
 # ---------------------------------------------------------------- 安装脚本参数
 help_txt = subprocess.run(["bash", os.path.join(ROOT, "deploy", "install.sh"), "--help"],
