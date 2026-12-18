@@ -7,6 +7,7 @@ containers; no extra login) and suggests what could be monitored separately:
   svc   watch the systemd service (nginx, apache, php-fpm, tomcat, haproxy ...)
   site  an HTTP(S) website check for a web server listening on 80 / 443
   ctr   watch a running container
+  db (sqlite)  a file database found by the agent or by an on-demand file scan (no port, no process)
 Things already monitored are left out.
 """
 import re
@@ -46,6 +47,60 @@ WEB_PROCS = ("nginx", "httpd", "apache2", "caddy", "traefik", "haproxy", "w3wp",
 WEB_PORTS = {80: "http", 443: "https", 8000: "http", 8080: "http", 8443: "https", 8888: "http"}
 RE_PROC = re.compile(r'\(\("([^"]+)"')
 
+# On-demand scan for a Linux host over SSH: run with `python3 -` and read JSON from the last output line.
+SQLITE_SCAN_PY = r'''
+import json, os, sqlite3
+from urllib.request import pathname2url
+ROOTS = [x for x in (os.environ.get("SQLITE_SCAN_ROOTS") or "").split(":") if x] or \
+        ["/opt", "/srv", "/data", "/var/lib", "/var/www", "/www", "/home"]
+SKIP = {"node_modules", ".git", ".svn", ".hg", "__pycache__", "proc", "sys", "dev", "run", "snap",
+        "docker", "containers", "overlay2", "lost+found"}
+SUFFIX = (".db", ".sqlite", ".sqlite3")
+out = []
+for root in ROOTS:
+    if len(out) >= 60 or not os.path.isdir(root):
+        continue
+    base = os.path.abspath(root).rstrip("/")
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        depth = cur.rstrip("/").count("/") - base.count("/")
+        dirs[:] = sorted(x for x in dirs if x.lower() not in SKIP and not x.startswith("."))
+        if depth >= 4:
+            dirs[:] = []
+        for fn in sorted(files):
+            if not fn.lower().endswith(SUFFIX):
+                continue
+            path = os.path.abspath(os.path.join(cur, fn))
+            try:
+                with open(path, "rb") as f:
+                    if f.read(16) != b"SQLite format 3\x00":
+                        continue
+                st = os.stat(path)
+                e = {"path": path, "size": st.st_size, "mtime": int(st.st_mtime), "wal": 0,
+                     "tables": 0, "ok": None, "error": ""}
+                try:
+                    e["wal"] = os.stat(path + "-wal").st_size
+                except OSError:
+                    pass
+                try:
+                    c = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+                    try:
+                        e["tables"] = c.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+                        e["ok"] = True
+                    finally:
+                        c.close()
+                except Exception as ex:
+                    e["ok"] = False
+                    e["error"] = "%s: %s" % (type(ex).__name__, ex)
+                out.append(e)
+            except OSError:
+                continue
+            if len(out) >= 60:
+                break
+        if len(out) >= 60:
+            break
+print(json.dumps(out, ensure_ascii=False))
+'''
+
 
 def _port_of(addr):
     m = re.search(r":(\d+)$", str(addr or ""))
@@ -61,6 +116,60 @@ def _procname(p):
     m = RE_PROC.search(str(p or ""))
     n = (m.group(1) if m else str(p or "")).strip().lower()
     return n[:-4] if n.endswith(".exe") else n
+
+
+def _human_size(n):
+    try:
+        n = float(n or 0)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%.0f %s" if unit == "B" else "%.1f %s") % (n, unit)
+        n /= 1024.0
+    return "-"
+
+
+def _sqlite_seen(servers):
+    """Paths already monitored as SQLite objects."""
+    out = set()
+    for s in servers:
+        if s.get("conn_type") != "device":
+            continue
+        db = (mdb.snmp_of(s) or {}).get("db") or {}
+        if db.get("engine") == "sqlite" and db.get("database"):
+            out.add(str(db["database"]))
+    return out
+
+
+def sqlite_items(server, files, servers):
+    """Suggest SQLite files as database objects; the host itself is the probe (command protocol)."""
+    sid = server["id"]
+    probe = sid if server.get("conn_type") in ("ssh", "local") else ""
+    if server.get("conn_type") == "agent":                  # an agent-only host still needs an SSH probe to read files
+        for s in servers:
+            if s.get("id") != sid and s.get("conn_type") in ("ssh", "local") and s.get("enabled") \
+                    and s.get("host") == server.get("host"):
+                probe = s["id"]
+                break
+    have = _sqlite_seen(servers)
+    out, seen = [], set()
+    for f in files or []:
+        if not isinstance(f, dict):
+            continue
+        path = str(f.get("path") or "")
+        if not path or path in have or path in seen or f.get("ok") is False:
+            continue
+        seen.add(path)
+        extra = "，%s 张表" % f["tables"] if f.get("tables") else ""
+        out.append({"kind": "db", "engine": "sqlite", "name": "SQLite", "port": 0, "local_only": True,
+                    "host": server["host"] if server.get("conn_type") != "local" else "127.0.0.1",
+                    "probe": probe, "database": path,
+                    "text": "SQLite %s（%s%s）%s" % (path, _human_size(f.get("size")), extra,
+                                                   "" if probe else "，需要选一台可 SSH 的探针")})
+        if len(out) >= 20:
+            break
+    return out
 
 
 def suggest(server, data, servers, sites=()):
@@ -127,6 +236,10 @@ def suggest(server, data, servers, sites=()):
             url = "%s://%s/" % (sch, web_host)
             if not any(str(x.get("url") or "").rstrip("/") == url.rstrip("/") for x in sites):
                 out.append({"kind": "site", "url": url, "port": port, "text": "网站 %s" % url})
+    for it in sqlite_items(server, data.get("sqlite"), servers):
+        if ("sqlite", it["database"]) not in seen:
+            seen.add(("sqlite", it["database"]))
+            out.append(it)
     for c in data.get("containers") or []:
         n = str(c.get("name") or "")
         if n and n not in watched["containers"] and mdb.RE_WATCH_CTR.match(n) and len([x for x in out if x["kind"] == "ctr"]) < 10:

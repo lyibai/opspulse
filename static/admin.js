@@ -130,7 +130,7 @@ function connCell(s){
   if(s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine){
     const sn = s.snmp, db = sn.db, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
     const eng = (S.dbEngines || []).find(e=>e.id === db.engine);
-    return `<span class="badge">数据库</span> <span class="mono">${esc(s.host)}${db.port ? ':' + db.port : ''}</span><span class="sub">${esc(eng ? eng.name : db.engine)}${db.user ? ' · ' + esc(db.user) : ''}${(sn.items_on || []).length ? ' · ' + sn.items_on.length + ' 项指标' : ''} · ${sn.probe ? '经探针 ' + esc(probe ? probe.name : sn.probe) : '直连'}</span>`;
+    return `<span class="badge">数据库</span> <span class="mono">${esc(s.host)}${db.port ? ':' + db.port : ''}</span><span class="sub">${esc(eng ? eng.name : db.engine)}${db.database ? ' · ' + esc(db.database) : ''}${db.user ? ' · ' + esc(db.user) : ''}${(sn.items_on || []).length ? ' · ' + sn.items_on.length + ' 项指标' : ''} · ${sn.probe ? '经探针 ' + esc(probe ? probe.name : sn.probe) : '直连'}</span>`;
   }
   if(s.conn_type === 'device'){
     const sn = s.snmp || {}, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
@@ -563,7 +563,8 @@ function serverForm(s, pre){
   s = s || {conn_type:'ssh', port:22, user:'root', enabled:1, jump:'', note:'', host:'', name:'', id:''};
   if(isNew && pre && pre.engine)                    // 1.6.7: database found on a host (appdiscover)
     s = Object.assign({}, s, {conn_type:'device', host:pre.host, name:(pre.name || '').slice(0, 40),
-      id:(pre.id || '').slice(0, 32), port:161, snmp:{probe:pre.probe || '', db:{engine:pre.engine, port:pre.port}}});
+      id:(pre.id || '').slice(0, 32), port:161, snmp:{probe:pre.probe || '', db:{engine:pre.engine, port:pre.port,
+        database: pre.database || pre.path || ''}}});
   const jumps = S.list.filter(x=>x.conn_type==='ssh' && x.id !== s.id).map(x=>`${x.user}@${x.host}:${x.port}`);
   const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled && x.id !== s.id);
   const sn = s.snmp || {};
@@ -1024,6 +1025,7 @@ function wireDiscover(root, s, items, closeParent){
       if(closeParent) closeParent();
       const id = (s.id + '-' + it.engine + (it.port ? '-' + it.port : '')).slice(0, 32);
       serverForm(null, {engine:it.engine, host:it.host, port:it.port, probe:it.probe,
+        database: it.database || it.path || '',
         name:`${s.name} ${it.name}`.slice(0, 40), id});
     }else if(it.kind === 'site'){
       if(closeParent) closeParent();
@@ -1035,10 +1037,28 @@ function wireDiscover(root, s, items, closeParent){
   });
 }
 function discoverDialog(s, items){
-  const d = M.dialog({title:'发现应用：' + s.name, html:`<p style="font-size:13px;margin-bottom:10px">根据最近一次采集的监听端口、运行中的服务和容器，以下内容还没有单独监控：</p>${discoverHtml(items)}
+  const canScan = s.conn_type === 'ssh' || s.conn_type === 'local';
+  const d = M.dialog({title:'发现应用：' + s.name, html:`<p style="font-size:13px;margin-bottom:10px">根据最近一次采集的监听端口、运行中的服务和容器，以下内容还没有单独监控：</p>
+    <div id="disc_tbl">${discoverHtml(items)}</div>
+    ${canScan ? `<div class="btn-group" style="margin:8px 0"><button class="btn sm" type="button" id="disc_sqlite">扫描 SQLite 文件</button>
+      <span class="hint" id="disc_scanmsg">SQLite 没有端口，需要按文件扫描（只读，最多 60 个）</span></div>` : ''}
     <p class="muted" style="font-size:12px;margin-top:10px">数据库只监听本机时，会以这台主机作为探针连接 127.0.0.1；请按添加页里的“配置示例”先建只读监控账号。</p>`,
     buttons:[{label:'关闭'}]});
   wireDiscover(d.body, s, items, ()=>d.close());
+  if(canScan) d.body.querySelector('#disc_sqlite').addEventListener('click', async e=>{
+    const btn = e.currentTarget, msg = d.body.querySelector('#disc_scanmsg');
+    btn.disabled = true; msg.textContent = '正在扫描 SQLite 文件…';
+    try{
+      const r = await M.api(`/api/admin/servers/${s.id}/sqlite-scan`, {});
+      const got = (r.items || []).filter(x=>x.engine === 'sqlite');
+      if(!got.length){ msg.textContent = r.files && r.files.length ? '找到的 SQLite 文件都已在监控中' : '没有找到 SQLite 文件'; return; }
+      items.push(...got);
+      d.body.querySelector('#disc_tbl').innerHTML = discoverHtml(items);
+      msg.textContent = `发现 ${got.length} 个 SQLite 文件，可点“添加数据库监控”`;
+      M.toast(`发现 ${got.length} 个 SQLite 数据库`);
+    }catch(err){ if(!authFail(err)) msg.textContent = err.message; }
+    finally{ btn.disabled = false; }
+  });
 }
 
 function deployDialog(s){
