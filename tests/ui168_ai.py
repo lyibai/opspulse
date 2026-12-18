@@ -6,6 +6,8 @@
        an error shows "重试" and the retry answers; the conversation downloads as Markdown
   MFA  sign-in enrolment: the recovery codes must be acknowledged; right afterwards new codes need only the password;
        the codes dialog does not close on Esc; "验证器和恢复码都用不了？" notifies the administrators, who see a badge
+  M    mobile: the bottom bar hides while scrolling down and returns at the top; the AI page has no page title bar,
+       fills the screen above the bottom bar and grows when the composer is focused; its hint is a page element
 
   python3 tests/ui168_ai.py [--shots DIR]
 """
@@ -249,6 +251,43 @@ async def run():
         ok = await wait(pg, "/申请重置/.test(document.body.textContent)")
         await shot(pg, "7-users.png")
         check("F6 administrators see the request on the account list", ok)
+
+        # ---- mobile: the bottom bar makes way, the AI page uses the whole screen
+        mctx = await b.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=2)
+        mp = await mctx.new_page()
+        mp.on("pageerror", lambda e: errs.append(str(e)))
+        await login(mp, "admin")
+        await mp.goto(BASE + "/#/ai")
+        await mp.wait_for_timeout(900)
+        v = await mp.evaluate("""() => {
+          const r = s => { const e = document.querySelector(s); const b = e ? e.getBoundingClientRect() : {width:0, height:0};
+            return {w: Math.round(b.width), h: Math.round(b.height)} };
+          const ta = document.querySelector('#aiText'), ph = document.querySelector('#aiPh');
+          return {topW: r('.topbar').w, wrapW: r('.ai-wrap').w, wrapH: r('.ai-wrap').h, tabH: r('.tabbar').h,
+                  vh: innerHeight, ph: !!ph && !ph.hidden, placeholder: ta ? ta.placeholder : null};
+        }""")
+        check("M1 mobile AI page: no page title bar, the chat is full width", v["topW"] == 0 and v["wrapW"] == 390, v)
+        check("M2 mobile AI page: the chat fills the screen above the bottom bar",
+              abs(v["wrapH"] - (v["vh"] - v["tabH"])) <= 2, v)
+        check("M3 the composer hint does not rely on the native placeholder", v["ph"] and v["placeholder"] == "", v)
+        await mp.click("#aiText")
+        await mp.wait_for_timeout(500)
+        v2 = await mp.evaluate("""() => ({
+          tab: getComputedStyle(document.querySelector('.tabbar')).display,
+          wrapH: Math.round(document.querySelector('.ai-wrap').getBoundingClientRect().height), vh: innerHeight})""")
+        check("M4 focusing the composer hides the bottom bar and grows the chat",
+              v2["tab"] == "none" and v2["wrapH"] >= v2["vh"] - 2, v2)
+        await mp.evaluate("document.querySelector('#aiText').blur()")
+        await mp.goto(BASE + "/#/overview")
+        await mp.wait_for_timeout(1500)
+        await mp.evaluate("window.scrollTo(0, 300)")
+        await mp.wait_for_timeout(450)
+        check("M5 scrolling down hides the bottom bar", await mp.evaluate("document.body.classList.contains('tab-hidden')"))
+        await mp.evaluate("window.scrollTo(0, 0)")
+        await mp.wait_for_timeout(450)
+        check("M6 back at the top it returns", await mp.evaluate("!document.body.classList.contains('tab-hidden')"))
+        await mctx.close()
+
         check("no page errors", not errs, errs[:3])
         await b.close()
 
