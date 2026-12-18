@@ -32,6 +32,7 @@ from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import agentapi
+import apiadmin
 import licensing
 import ai
 import alerts
@@ -46,6 +47,7 @@ import groups as grp
 import history
 import appdiscover
 import customize
+import diag
 import guide
 import hostagent
 import dbtemplates
@@ -72,6 +74,7 @@ import netcli
 import netdiscover
 import services
 import terminal
+import upgrade
 import uploads
 
 STATIC_DIR = os.path.join(mdb.BASE_DIR, "static")
@@ -964,6 +967,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             return self.logout()
 
+        if path == "/api/openapi.json":                     # 1.12: 令牌或管理员会话都可读取
+            return self.openapi_doc()
+
         u = self.require()
         msg = demo.get_denied(u["username"], path)
         if msg:
@@ -1151,6 +1157,39 @@ class Handler(BaseHTTPRequestHandler):
             data = customize.skill_zip()
             return self.send(200, data, "application/zip", cache="no-cache", headers={
                 "Content-Disposition": 'attachment; filename="twin-screen-designer.zip"'})
+        if path == "/api/admin/upgrade/status":              # 1.12: 系统升级
+            conn = mdb.connect()
+            try:
+                return self.send(200, upgrade.status(conn))
+            finally:
+                conn.close()
+        if path == "/api/admin/upgrade/log":
+            return self.send(200, upgrade.log_tail(int(q.get("lines") or 300)))
+        if path == "/api/admin/upgrade/check":
+            conn = mdb.connect()
+            try:
+                return self.send(200, upgrade.online_check(conn))
+            finally:
+                conn.close()
+        if path == "/api/admin/support/bundle":              # 1.12: 获取支持（日志打包下载）
+            conn = mdb.connect()
+            try:
+                name, blob = diag.bundle(conn, q.get("note", ""), u["username"])
+            finally:
+                conn.close()
+            self.audit(u, "support_bundle", "", "%s（%.1f MB）" % (name, len(blob) / 1048576.0))
+            return self.send(200, blob, "application/zip", cache="no-cache", headers={
+                "Content-Disposition": 'attachment; filename="%s"' % name})
+        if path == "/api/admin/api":                         # 1.12: 对外 API 管理
+            conn = mdb.connect()
+            try:
+                out = apiadmin.overview(conn)
+            finally:
+                conn.close()
+            out["base_url"] = self.agent_base_url()
+            return self.send(200, out)
+        if path == "/api/admin/api/catalog":
+            return self.send(200, {"groups": apiadmin.catalog()})
         if path.startswith("/api/admin/discover/"):          # 2.25/2.26: 内网扫描
             return self.discover_admin_get(u, path, q)
         if path.startswith("/api/admin/agent"):
@@ -1490,6 +1529,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True})
         if path.startswith("/api/ai/"):
             return self.ai_post(path)
+        if path == "/api/admin/upgrade/package":            # 1.12: 离线升级包（原始二进制，先于 JSON 解析）
+            return self.upgrade_upload()
 
         m = re.match(r"^/api/admin/uploads/([0-9a-f]{16})/chunk$", path)
         if m:
@@ -1553,6 +1594,10 @@ class Handler(BaseHTTPRequestHandler):
         msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
         if msg:
             raise HttpError(403, msg)
+        if path.startswith("/api/admin/upgrade/"):                       # 1.12: 应用 / 回滚 / 设置
+            return self.upgrade_admin_post(u, path, data)
+        if path.startswith("/api/admin/api"):                            # 1.12: 对外 API 管理
+            return self.api_admin_post(u, path, data)
         if path.startswith("/api/admin/discover/"):                      # 2.25: 内网扫描添加
             return self.discover_admin_post(u, path, data)
         if path.startswith("/api/admin/custom"):                         # 2.24: 定制大屏与数字孪生
@@ -2051,6 +2096,137 @@ class Handler(BaseHTTPRequestHandler):
             self.share_cookie_name(r["id"]), exp, self.share_sig(r, exp), max(60, exp - int(time.time())))
         return self.send(200, {"ok": True}, headers={"Set-Cookie": cookie})
 
+    # ------------------------------------------------------------------ v1.12 upgrade / support / API admin
+    def openapi_doc(self):
+        """OpenAPI 3.1 文档：Bearer 令牌（opk_）或管理员会话。"""
+        auth = (self.headers.get("Authorization") or "").strip()
+        conn = mdb.connect()
+        try:
+            docs_on = apiadmin.load(conn).get("docs_enabled", True)
+        finally:
+            conn.close()
+        if not docs_on:
+            raise HttpError(404, "接口文档已关闭")
+        if auth:
+            try:
+                ctx = agentapi.authenticate(auth, self.client_ip())
+            except agentapi.AuthError as e:
+                raise HttpError(e.code, e.msg)
+            if "read" not in ctx.get("scopes", []):
+                raise HttpError(403, "令牌没有读取权限")
+        else:
+            self.require(admin=True)
+        return self.send(200, apiadmin.openapi(self.agent_base_url()))
+
+    def upgrade_upload(self):
+        """管理员上传离线升级包（原始二进制请求体，不经过 JSON 解析）。"""
+        if self.headers.get("X-Requested-With") != "monitor":       # 与其他写接口相同的 CSRF 校验
+            raise HttpError(403, "请求来源无效")
+        u = self.require(admin=True)
+        raw = self.raw_body(upgrade.MAX_PACKAGE)
+        name = self.headers.get("X-Filename") or "upgrade.tar.gz"
+        conn = mdb.connect()
+        try:
+            try:
+                out = upgrade.save_package(conn, raw, unquote(name))
+            except upgrade.UpgradeError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        self.audit(u, "upgrade_upload", out["package"],
+                   "版本 %s，%d 个文件" % (out["manifest"].get("version", "?"), out["file_count"]))
+        return self.send(200, out)
+
+    def upgrade_admin_post(self, u, path, data):
+        if path == "/api/admin/upgrade/apply":
+            self.verify_again(u, data, fresh=True)
+            conn = mdb.connect()
+            try:
+                try:
+                    st = upgrade.apply(conn, u["username"])
+                except upgrade.UpgradeError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "upgrade_apply", st.get("to", ""), "从 %s 升级，服务将重启" % st.get("from", ""))
+            return self.send(200, {"ok": True, "status": st,
+                                   "message": "升级已开始，服务约 10~30 秒内重启，页面会自动刷新"})
+        if path == "/api/admin/upgrade/rollback":
+            self.verify_again(u, data, fresh=True)
+            conn = mdb.connect()
+            try:
+                try:
+                    st = upgrade.rollback(conn, u["username"], data.get("backup"))
+                except upgrade.UpgradeError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "upgrade_rollback", str(data.get("backup") or ""), "恢复代码备份并重启")
+            return self.send(200, {"ok": True, "status": st, "message": "回滚已开始，服务将重启"})
+        if path == "/api/admin/upgrade/settings":
+            conn = mdb.connect()
+            try:
+                try:
+                    cfg = upgrade.save_settings(conn, data)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "upgrade_settings", "",
+                       "允许未签名包=%s，在线检查=%s" % (cfg.get("allow_unsigned"), cfg.get("online_enabled")))
+            return self.send(200, {"ok": True, "settings": cfg})
+        raise HttpError(404, "not found")
+
+    def api_admin_post(self, u, path, data):
+        if path == "/api/admin/api/settings":
+            conn = mdb.connect()
+            try:
+                try:
+                    cfg = apiadmin.save(conn, data)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "api_settings", "", "启用=%s，限速=%s/分，来源=%s" % (
+                cfg["enabled"], cfg["rate_limit"], cfg["allow_ips"] or "不限"))
+            return self.send(200, {"ok": True, "settings": cfg})
+        if path == "/api/admin/api/tokens":
+            self.verify_again(u, data)
+            conn = mdb.connect()
+            try:
+                try:
+                    row, token = agentapi.create_token(conn, data, u["username"])
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "api_token_create", row["name"], "账号 %s，范围 %s" % (row["account"], "/".join(row["scopes"])))
+            return self.send(200, {"ok": True, "token": token, "item": row})
+        m = re.match(r"^/api/admin/api/tokens/([0-9a-f]{12})/revoke$", path)
+        if m:
+            conn = mdb.connect()
+            try:
+                ok = agentapi.revoke_token(conn, m.group(1))
+            finally:
+                conn.close()
+            if not ok:
+                raise HttpError(404, "令牌不存在或已吊销")
+            self.audit(u, "api_token_revoke", m.group(1))
+            return self.send(200, {"ok": True})
+        if path == "/api/admin/api/ticket-token":
+            action = str(data.get("action") or "create")
+            if action == "create":
+                self.verify_again(u, data)
+            conn = mdb.connect()
+            try:
+                token = tickets.token_action(conn, "revoke" if action == "revoke" else "create")
+            finally:
+                conn.close()
+            self.audit(u, "ticket_token_" + ("revoke" if action == "revoke" else "create"), "",
+                       "" if action == "revoke" else "末四位 " + token[-4:])
+            return self.send(200, {"ok": True, "token": token})
+        raise HttpError(404, "not found")
+
     # ------------------------------------------------------------------ 1.4.0 tickets and on-call
     def ticket_scope_servers(self, u):
         sc = self.scope(u)
@@ -2201,11 +2377,12 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             try:
-                if not tickets.authenticate(conn, self.headers.get("Authorization")):
+                if not tickets.authenticate(conn, self.headers.get("Authorization"), self.client_ip()):
                     mdb.audit("api:tickets", self.client_ip(), "ticket_api_denied", path[:80])
                     raise HttpError(401, "invalid or disabled token")
             except mdb.ValidationError as e:
-                raise HttpError(429, str(e))
+                code = 429 if "频繁" in str(e) else 403
+                raise HttpError(code, str(e))
             data = {}
             if method == "POST":
                 length = int(self.headers.get("Content-Length") or 0)
