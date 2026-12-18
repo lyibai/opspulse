@@ -2056,8 +2056,6 @@ function haShowToken(tok, install){
   d.body.querySelectorAll('[data-ha]').forEach(b=>b.addEventListener('click', ()=>copyText(fill(install[b.dataset.ha]))));
   return d;
 }
-})();
-
 /* ============================ 2.24 定制服务：选择系统 → 导出 / 导入预览 ============================ */
 const C = {list: [], pkg: null, preview: null, loading: false};
 function downloadBlob(name, text, type){
@@ -2139,7 +2137,7 @@ M.views.custom = {
       C.list = r.servers || [];
     }catch(e){ if(authFail(e)) return; q('#cusList').innerHTML = `<div class="form-err">${esc(e.message)}</div>`; }
     render();
-    applyFieldTips(el);
+    if(M.applyFieldTips) M.applyFieldTips(el);
     q('#cusQ').addEventListener('input', render);
     q('#cusAll').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = true); });
     q('#cusNone').addEventListener('click', ()=>{ el.querySelectorAll('#cusList input[data-sid]').forEach(x=>x.checked = false); });
@@ -2201,3 +2199,4 @@ M.views.custom = {
     });
   }
 };
+})();
