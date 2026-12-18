@@ -1288,3 +1288,5 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .cus-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cus-flags{display:flex;gap:10px;flex-shrink:0;font-size:12px;color:var(--muted)}
 .cus-flags label{display:flex;align-items:center;gap:3px;cursor:pointer}
+.nd-bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:0 0 10px}
+.nd-bar>span{display:block;height:100%;width:0;background:var(--accent);transition:width .3s ease}
