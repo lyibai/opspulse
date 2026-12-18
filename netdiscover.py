@@ -15,17 +15,21 @@
 
 Python 3.6+，仅标准库。
 """
+import csv
+import io
 import ipaddress
+import json
 import re
 import secrets
 import socket
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import hostagent
 import monitor_db as mdb
 import netcli
+import vault
 
 MAX_HOSTS = 1024
 MAX_TARGETS = 200
@@ -51,6 +55,34 @@ PRINTER_MARKS = ("printer", "jetdirect", "laserjet", "officejet", "epson", "lexm
 RE_IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 _RE_LOCK = threading.Lock()
 _LAST_SCAN = [0.0]
+MAX_EXCLUDES = 50
+KEEP_SCANS = 50
+KEEP_CHANGES = 500
+OUI = {
+    "000C29": "VMware", "005056": "VMware", "000569": "VMware", "001C42": "Parallels",
+    "00155D": "Hyper-V", "0050F2": "Microsoft", "001DD8": "Microsoft",
+    "001B21": "Intel", "3C970E": "Intel", "8C1645": "Intel", "A4BB6D": "Intel",
+    "0025B3": "Huawei", "00259E": "Huawei", "00E0FC": "Huawei", "48AD08": "Huawei", "70B3D5": "Huawei",
+    "0023F8": "H3C", "0026F2": "H3C", "3C8C40": "H3C", "5CDD70": "H3C",
+    "00000C": "Cisco", "0001C7": "Cisco", "001A2F": "Cisco", "2C3F38": "Cisco", "F4CFE2": "Cisco",
+    "00090F": "Fortinet", "085B0E": "Fortinet", "90B1E0": "Fortinet",
+    "001BC0": "Juniper", "2C6BF5": "Juniper", "3C8AB0": "Juniper",
+    "001AEB": "Ruijie", "3090AB": "Ruijie", "508A0F": "Ruijie",
+    "001C73": "Arista", "289989": "Arista", "7483EF": "Arista",
+    "001A1E": "Aruba", "24DEC6": "Aruba", "6CF37F": "Aruba",
+    "3C2C30": "Dell", "B083FE": "Dell", "F8BC12": "Dell",
+    "001F29": "HP", "002655": "HP", "3C4A92": "HP", "B0A732": "HP",
+    "AC1F6B": "Supermicro", "003048": "Supermicro",
+    "B827EB": "Raspberry Pi", "E45F01": "Raspberry Pi",
+    "001F5B": "Apple", "3C15C2": "Apple", "F0DBF8": "Apple",
+    "002454": "Samsung", "34AA8B": "Samsung",
+    "1C61B4": "TP-Link", "50C7BF": "TP-Link", "A42BB0": "TP-Link",
+    "0024E4": "Lenovo", "68F728": "Lenovo",
+}
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_ACTIVE = [None]                          # 正在运行的扫描任务 ID
+_SCAN_LOCK = threading.Lock()             # 同一时间只跑一个扫描
 
 
 class ScanError(Exception):
@@ -175,14 +207,24 @@ def _http_info(host, port, timeout):
     s.settimeout(timeout)
     try:
         s.connect((host, port))
-        s.sendall(("HEAD / HTTP/1.0\r\nHost: %s\r\nUser-Agent: ops-monitor-discovery\r\n\r\n" % host).encode())
-        data = s.recv(2048)
-        text = data.decode("latin-1", "replace")
+        s.sendall(("GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: ops-monitor-discovery\r\nConnection: close\r\n\r\n" % host).encode())
+        chunks, size = [], 0
+        while size < 8192:
+            buf = s.recv(2048)
+            if not buf:
+                break
+            chunks.append(buf)
+            size += len(buf)
+        text = b"".join(chunks).decode("latin-1", "replace")
         server = ""
         m = re.search(r"(?im)^server:\s*(.+)$", text)
         if m:
             server = m.group(1).strip()[:80]
-        return {"server": server, "status": text.split("\r\n", 1)[0][:80]}
+        title = ""
+        m = re.search(r"(?is)<title[^>]*>(.*?)</title>", text)
+        if m:
+            title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(1))).strip()[:120]
+        return {"server": server, "status": text.split("\r\n", 1)[0][:80], "title": title}
     except OSError:
         return {}
     finally:
@@ -301,6 +343,37 @@ def _oid_text(b):
 OID_DESCR = "1.3.6.1.2.1.1.1.0"
 OID_OBJECT = "1.3.6.1.2.1.1.2.0"
 OID_NAME = "1.3.6.1.2.1.1.5.0"
+OID_LOCATION = "1.3.6.1.2.1.1.6.0"
+OID_CONTACT = "1.3.6.1.2.1.1.4.0"
+
+
+def mac_vendor(mac):
+    key = re.sub(r"[^0-9A-Fa-f]", "", str(mac or "")).upper()[:6]
+    return OUI.get(key, "")
+
+
+def arp_table():
+    """本机 ARP / 邻居表里的 IP → MAC；跨网段时为空，不影响识别。"""
+    out = {}
+    try:
+        with open("/proc/net/arp", encoding="utf-8", errors="replace") as f:
+            for line in f.readlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 4 and RE_IP.match(parts[0]) and parts[3] != "00:00:00:00:00:00":
+                    out[parts[0]] = parts[3].upper()
+    except OSError:
+        pass
+    if not out:
+        try:
+            rc, txt, _ = mdb.run(["ip", "neigh"], timeout=5)
+            if rc == 0:
+                for line in txt.splitlines():
+                    m = re.match(r"(\d+\.\d+\.\d+\.\d+).*lladdr ([0-9a-f:]{17})", line, re.I)
+                    if m:
+                        out[m.group(1)] = m.group(2).upper()
+        except Exception:
+            pass
+    return out
 
 
 def _vendor_of(text, obj_id=""):
@@ -322,7 +395,8 @@ def probe_host(host, ports, community="", timeout=CONNECT_TIMEOUT):
         if _tcp(host, p, timeout):
             open_ports.append(p)
     info = {"host": host, "ports": open_ports, "ssh": "", "http": {}, "snmp": {}, "vendor": "", "sys_name": "",
-            "sys_descr": "", "kind": "unknown", "suggested": "agent", "name": "", "note": ""}
+            "sys_descr": "", "sys_location": "", "sys_contact": "", "mac": "", "mac_vendor": "",
+            "kind": "unknown", "suggested": "agent", "name": "", "note": ""}
     if not open_ports and not community:
         return None
     if 22 in open_ports:
@@ -330,13 +404,16 @@ def probe_host(host, ports, community="", timeout=CONNECT_TIMEOUT):
     if 80 in open_ports or 8080 in open_ports:
         info["http"] = _http_info(host, 80 if 80 in open_ports else 8080, max(0.5, timeout + 0.3))
     if community:
-        sn = snmp_get(host, community, (OID_DESCR, OID_NAME, OID_OBJECT))
+        sn = snmp_get(host, community, (OID_DESCR, OID_NAME, OID_OBJECT, OID_LOCATION, OID_CONTACT))
         info["snmp"] = sn
         info["sys_descr"] = sn.get(OID_DESCR, "")
         info["sys_name"] = sn.get(OID_NAME, "")
+        info["sys_location"] = sn.get(OID_LOCATION, "")
+        info["sys_contact"] = sn.get(OID_CONTACT, "")
     if not open_ports and not info["snmp"]:
         return None
-    text = " ".join([info["ssh"], info["http"].get("server", ""), info["sys_descr"], info["sys_name"]]).lower()
+    text = " ".join([info["ssh"], info["http"].get("server", ""), info["http"].get("title", ""), info["sys_descr"],
+                     info["sys_name"], info["sys_location"]]).lower()
     vendor = _vendor_of(text, (info["snmp"] or {}).get(OID_OBJECT, ""))
     info["vendor"] = vendor
     kind = "unknown"
@@ -358,14 +435,94 @@ def probe_host(host, ports, community="", timeout=CONNECT_TIMEOUT):
     info["suggested"] = {"linux": "ssh", "windows": "windows", "network": "snmp", "printer": "device",
                          "device": "device"}.get(kind, "agent")
     title = ""
-    if info["http"].get("server"):
+    if info["http"].get("title"):
+        title = info["http"]["title"]
+    elif info["http"].get("server"):
         title = info["http"]["server"]
     info["name"] = (info["sys_name"] or title or KIND_LABEL[kind])[:40]
     return info
 
 
-def scan(cidr, scope="standard", community="", timeout=CONNECT_TIMEOUT):
-    """扫描网段并返回识别结果；同一时间只允许一个扫描任务。"""
+def parse_excludes(text):
+    """排除地址：逗号或换行分隔的 IP / CIDR，最多 50 条。"""
+    if not text:
+        return []
+    parts = [x for x in re.split(r"[\s,，;；]+", str(text)) if x]
+    if len(parts) > MAX_EXCLUDES:
+        raise ScanError(400, "排除地址最多 %d 条" % MAX_EXCLUDES)
+    nets = []
+    for x in parts:
+        try:
+            nets.append(ipaddress.ip_network(x if "/" in x else x + "/32", strict=False))
+        except ValueError:
+            raise ScanError(400, "排除地址格式不正确：%s" % x)
+    return nets
+
+
+def _excluded(host, nets):
+    if not nets:
+        return False
+    ip = ipaddress.ip_address(host)
+    return any(ip in n for n in nets)
+
+
+def _scan_hosts(hosts, desc, ports, community, timeout=CONNECT_TIMEOUT, progress=None, cancel=None, exclude=None):
+    """主机列表 → 识别结果；progress(done,total) 用于前台进度，cancel() 返回 True 时尽快停止。"""
+    total = len(hosts)
+    started = time.time()
+    results, errors, done = [], 0, 0
+    futs = {}
+    ex = ThreadPoolExecutor(max_workers=min(WORKERS, max(4, len(hosts))))
+    try:
+        for h in hosts:
+            if _excluded(h, exclude):
+                done += 1
+                continue
+            futs[ex.submit(probe_host, h, ports, community, timeout)] = h
+        pending = set(futs)
+        cancelled = False
+        while pending:
+            if cancel and cancel():
+                cancelled = True
+                for f in pending:
+                    f.cancel()
+                break
+            if time.time() - started > SCAN_BUDGET:
+                errors += 1
+                break
+            _done, pending = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+            for f in _done:
+                done += 1
+                try:
+                    r = f.result()
+                    if r:
+                        results.append(r)
+                except Exception:
+                    errors += 1
+                if progress:
+                    progress(done, total)
+            if not _done and pending:
+                continue
+    finally:
+        ex.shutdown(wait=False)
+    if progress:
+        progress(min(total, done), total)
+    results.sort(key=lambda x: tuple(int(p) for p in x["host"].split(".")))
+    arp = arp_table()
+    for r in results:
+        mac = arp.get(r["host"], "")
+        if mac:
+            r["mac"] = mac
+            r["mac_vendor"] = mac_vendor(mac)
+            if r["name"] in (KIND_LABEL.get(r["kind"]), "") and r["mac_vendor"]:
+                r["name"] = (r["mac_vendor"] + " " + KIND_LABEL[r["kind"]])[:40]
+    return {"ok": True, "range": desc, "scanned": total, "found": len(results), "elapsed": round(time.time() - started, 1),
+            "truncated": errors > 0, "cancelled": cancelled, "hosts": results, "ports": list(ports),
+            "deep": len(ports) > len(STD_PORTS)}
+
+
+def scan(cidr, scope="standard", community="", timeout=CONNECT_TIMEOUT, exclude=""):
+    """同步扫描（保留给脚本和测试）；页面使用异步任务。"""
     hosts, desc = parse_range(cidr)
     now = time.time()
     with _RE_LOCK:
@@ -373,24 +530,7 @@ def scan(cidr, scope="standard", community="", timeout=CONNECT_TIMEOUT):
             raise ScanError(429, "扫描太频繁，请稍后再试")
         _LAST_SCAN[0] = now
     ports = DEEP_PORTS if scope == "deep" else STD_PORTS
-    started = time.time()
-    results, errors = [], 0
-    with ThreadPoolExecutor(max_workers=min(WORKERS, max(4, len(hosts)))) as ex:
-        futs = {ex.submit(probe_host, h, ports, community, timeout): h for h in hosts}
-        for f in futs:
-            left = SCAN_BUDGET - (time.time() - started)
-            if left <= 0:
-                errors += 1
-                continue
-            try:
-                r = f.result(timeout=max(0.1, left))
-                if r:
-                    results.append(r)
-            except Exception:
-                errors += 1
-    results.sort(key=lambda x: tuple(int(p) for p in x["host"].split(".")))
-    return {"ok": True, "range": desc, "scanned": len(hosts), "found": len(results), "elapsed": round(time.time() - started, 1),
-            "truncated": errors > 0, "hosts": results, "ports": list(ports), "deep": scope == "deep"}
+    return _scan_hosts(hosts, desc, ports, community, timeout, exclude=parse_excludes(exclude))
 
 
 # ------------------------------------------------------------------ 批量写入
@@ -620,3 +760,419 @@ def _source_ip(host):
         return "127.0.0.1"
     finally:
         s.close()
+
+
+# ------------------------------------------------------------------ 数据表
+def ensure_schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS discovery_scans (
+        id TEXT PRIMARY KEY, cidr TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'standard',
+        started INTEGER, finished INTEGER, total INTEGER NOT NULL DEFAULT 0, found INTEGER NOT NULL DEFAULT 0,
+        results TEXT NOT NULL DEFAULT '{}', profile_id TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS discovery_profiles (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, cidr TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'standard',
+        exclude TEXT NOT NULL DEFAULT '', community_enc TEXT NOT NULL DEFAULT '', interval_hours INTEGER NOT NULL DEFAULT 24,
+        enabled INTEGER NOT NULL DEFAULT 1, prefix TEXT NOT NULL DEFAULT '', group_id INTEGER, probe TEXT NOT NULL DEFAULT '',
+        last_run INTEGER, last_scan_id TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '',
+        created_at INTEGER, updated_at INTEGER)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS discovery_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id TEXT NOT NULL, scan_id TEXT NOT NULL,
+        host TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', change TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+        created_at INTEGER, seen INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_disc_scans_started ON discovery_scans(started)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_disc_changes_seen ON discovery_changes(seen, created_at)")
+    conn.commit()
+
+
+def _unseal(v):
+    try:
+        return vault.safe_unseal(v) if v else ""
+    except Exception:
+        return ""
+
+
+# ------------------------------------------------------------------ 扫描记录与对比
+def _persist_scan(conn, res, cidr, scope, username, profile_id="", started=None, finished=None):
+    sid = secrets.token_hex(8)
+    payload = {k: res.get(k) for k in ("hosts", "ports", "deep", "range", "cancelled", "truncated")}
+    conn.execute("INSERT INTO discovery_scans(id,cidr,scope,started,finished,total,found,results,profile_id,created_by) "
+                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (sid, cidr, scope, int(started or time.time()), int(finished or time.time()),
+                  int(res.get("scanned") or 0), int(res.get("found") or 0),
+                  json.dumps(payload, ensure_ascii=False, separators=(",", ":")), profile_id, username or ""))
+    conn.execute("DELETE FROM discovery_scans WHERE id NOT IN "
+                 "(SELECT id FROM discovery_scans ORDER BY started DESC LIMIT ?)", (KEEP_SCANS,))
+    conn.commit()
+    return sid
+
+
+def _scan_public(r):
+    return {"id": r["id"], "cidr": r["cidr"], "scope": r["scope"], "started": r["started"], "finished": r["finished"],
+            "total": r["total"], "found": r["found"], "profile_id": r["profile_id"] or "",
+            "created_by": r["created_by"] or ""}
+
+
+def list_scans(conn, limit=20):
+    limit = max(1, min(100, int(limit or 20)))
+    return [_scan_public(r) for r in conn.execute(
+        "SELECT * FROM discovery_scans ORDER BY started DESC LIMIT ?", (limit,)).fetchall()]
+
+
+def get_scan(conn, sid):
+    r = conn.execute("SELECT * FROM discovery_scans WHERE id=?", (str(sid or ""),)).fetchone()
+    if not r:
+        raise ScanError(404, "扫描记录不存在")
+    out = _scan_public(r)
+    try:
+        data = json.loads(r["results"] or "{}")
+    except ValueError:
+        data = {}
+    out.update(data if isinstance(data, dict) else {})
+    return out
+
+
+def diff_hosts(old_hosts, new_hosts):
+    old = {h["host"]: h for h in (old_hosts or [])}
+    new = {h["host"]: h for h in (new_hosts or [])}
+    added = [new[h] for h in new if h not in old]
+    gone = [old[h] for h in old if h not in new]
+    changed = []
+    for h in new:
+        if h not in old:
+            continue
+        a, b = old[h], new[h]
+        bits = []
+        if a.get("kind") != b.get("kind"):
+            bits.append("类型 %s → %s" % (KIND_LABEL.get(a.get("kind"), a.get("kind")),
+                                         KIND_LABEL.get(b.get("kind"), b.get("kind"))))
+        if sorted(a.get("ports") or []) != sorted(b.get("ports") or []):
+            bits.append("端口 %s → %s" % (",".join(str(x) for x in a.get("ports") or []),
+                                        ",".join(str(x) for x in b.get("ports") or [])))
+        if (a.get("vendor") or "") != (b.get("vendor") or ""):
+            bits.append("厂商 %s → %s" % (a.get("vendor") or "-", b.get("vendor") or "-"))
+        if bits:
+            changed.append(dict(b, detail="；".join(bits)))
+    return {"available": True, "new": added, "gone": gone, "changed": changed,
+            "counts": {"new": len(added), "gone": len(gone), "changed": len(changed)}}
+
+
+def scan_diff(conn, sid, against=""):
+    cur = get_scan(conn, sid)
+    if against:
+        old = get_scan(conn, against)
+    else:
+        r = conn.execute("SELECT * FROM discovery_scans WHERE cidr=? AND id<>? AND started<=? "
+                         "ORDER BY started DESC, rowid DESC LIMIT 1",
+                         (cur["cidr"], sid, cur["started"])).fetchone()
+        old = get_scan(conn, r["id"]) if r else None
+    if not old:
+        return {"available": False, "reason": "这是该网段的第一次扫描，暂无可对比记录",
+                "counts": {"new": 0, "gone": 0, "changed": 0}, "new": [], "gone": [], "changed": []}
+    d = diff_hosts(old.get("hosts"), cur.get("hosts"))
+    d["against"] = {"id": old["id"], "started": old["started"], "found": old.get("found") or 0}
+    return d
+
+
+def scan_csv(scan):
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["地址", "识别类型", "建议接入", "开放端口", "厂商", "名称", "MAC", "MAC 厂商",
+                "HTTP 标题", "SNMP 位置", "已存在对象"])
+    for h in scan.get("hosts") or []:
+        w.writerow([h.get("host", ""), KIND_LABEL.get(h.get("kind"), h.get("kind", "")),
+                    METHOD_LABEL.get(h.get("suggested"), h.get("suggested", "")),
+                    " ".join(str(x) for x in (h.get("ports") or [])), h.get("vendor", ""), h.get("name", ""),
+                    h.get("mac", ""), h.get("mac_vendor", ""), (h.get("http") or {}).get("title", ""),
+                    h.get("sys_location", ""), (h.get("exists") or {}).get("id", "") if h.get("exists") else ""])
+    return "\ufeff" + out.getvalue()
+
+
+# ------------------------------------------------------------------ 异步任务
+def _job_public(j):
+    out = {"id": j["id"], "state": j["state"], "progress": j["progress"], "total": j["total"],
+           "done": j["done"], "found": j["found"], "started": j["started"], "finished": j["finished"],
+           "range": j["range"], "error": j["error"], "scan_id": j.get("scan_id", "")}
+    if j["state"] in ("done", "cancelled") and j.get("result"):
+        out["result"] = j["result"]
+    return out
+
+
+def _previous_scan(conn, cidr, before, profile_id=""):
+    if profile_id:
+        r = conn.execute("SELECT * FROM discovery_scans WHERE cidr=? AND profile_id=? AND started<=? "
+                         "ORDER BY started DESC, rowid DESC LIMIT 1", (cidr, profile_id, before)).fetchone()
+    else:
+        r = conn.execute("SELECT * FROM discovery_scans WHERE cidr=? AND started<=? "
+                         "ORDER BY started DESC, rowid DESC LIMIT 1", (cidr, before)).fetchone()
+    return get_scan(conn, r["id"]) if r else None
+
+
+def start_job(cidr, scope="standard", community="", exclude="", created_by="", profile_id="", timeout=CONNECT_TIMEOUT):
+    """创建后台扫描任务，立即返回任务信息；同一时间只允许一个扫描。"""
+    hosts, desc = parse_range(cidr)
+    nets = parse_excludes(exclude)
+    pool = sum(1 for h in hosts if not _excluded(h, nets))
+    with _SCAN_LOCK:
+        with _JOBS_LOCK:
+            act = _JOBS.get(_ACTIVE[0]) if _ACTIVE[0] else None
+            if act and act["state"] == "running":
+                raise ScanError(429, "已有扫描任务在运行，请等它结束后再试")
+        ports = DEEP_PORTS if scope == "deep" else STD_PORTS
+        jid = secrets.token_hex(6)
+        job = {"id": jid, "state": "running", "total": pool, "done": 0, "found": 0, "progress": 0,
+               "range": desc, "started": int(time.time()), "finished": None, "error": "",
+               "cancel": False, "result": None, "scan_id": ""}
+        with _JOBS_LOCK:
+            _JOBS[jid] = job
+            _ACTIVE[0] = jid
+            old = sorted(_JOBS.items(), key=lambda kv: kv[1]["started"])[:-20]
+            for k, v in old:
+                if v["state"] != "running":
+                    _JOBS.pop(k, None)
+    t = threading.Thread(target=_job_run, name="discovery-scan-" + jid, daemon=True,
+                         args=(job, hosts, desc, ports, community, timeout, nets, created_by, profile_id, scope, cidr))
+    t.start()
+    return _job_public(job)
+
+
+def _job_run(job, hosts, desc, ports, community, timeout, nets, created_by, profile_id, scope, cidr):
+    conn = None
+    try:
+        conn = mdb.connect()
+        ensure_schema(conn)
+        conn.close()
+        conn = None
+
+        def progress(done, total):
+            job["done"], job["total"] = done, total
+            job["progress"] = int(done * 100 / total) if total else 100
+
+        res = _scan_hosts(hosts, desc, ports, community, timeout, progress=progress,
+                         cancel=lambda: job["cancel"], exclude=nets)
+        conn = mdb.connect()
+        ensure_schema(conn)
+        prev = _previous_scan(conn, desc, int(time.time()), profile_id)
+        res["diff"] = diff_hosts(prev.get("hosts"), res["hosts"]) if prev else {
+            "available": False, "counts": {"new": 0, "gone": 0, "changed": 0}, "new": [], "gone": [], "changed": []}
+        sid = _persist_scan(conn, res, desc, scope, created_by, profile_id, job["started"])
+        res["scan_id"] = sid
+        job["scan_id"] = sid
+        job["found"] = res["found"]
+        if profile_id:
+            profile = conn.execute("SELECT * FROM discovery_profiles WHERE id=?", (profile_id,)).fetchone()
+            if profile:
+                _finish_profile(conn, profile, sid, res, res["diff"])
+        job["state"] = "cancelled" if res.get("cancelled") else "done"
+        job["result"] = res
+    except Exception as e:
+        job["error"] = str(e)
+        job["state"] = "error"
+    finally:
+        job["finished"] = int(time.time())
+        job["progress"] = 100
+        if conn:
+            conn.close()
+        with _JOBS_LOCK:
+            if _ACTIVE[0] == job["id"]:
+                _ACTIVE[0] = None
+
+
+def get_job(jid):
+    with _JOBS_LOCK:
+        j = _JOBS.get(str(jid or ""))
+        if not j:
+            raise ScanError(404, "扫描任务不存在或已过期")
+        return _job_public(j)
+
+
+def cancel_job(jid):
+    with _JOBS_LOCK:
+        j = _JOBS.get(str(jid or ""))
+        if not j:
+            raise ScanError(404, "扫描任务不存在或已过期")
+        if j["state"] == "running":
+            j["cancel"] = True
+        return _job_public(j)
+
+
+# ------------------------------------------------------------------ 定时扫描配置
+def list_profiles(conn):
+    out = []
+    for r in conn.execute("SELECT * FROM discovery_profiles ORDER BY name"):
+        out.append({"id": r["id"], "name": r["name"], "cidr": r["cidr"], "scope": r["scope"],
+                    "exclude": r["exclude"], "interval_hours": r["interval_hours"], "enabled": bool(r["enabled"]),
+                    "prefix": r["prefix"], "group_id": r["group_id"], "probe": r["probe"],
+                    "last_run": r["last_run"], "last_scan_id": r["last_scan_id"] or "",
+                    "has_community": bool(r["community_enc"]), "created_by": r["created_by"]})
+    return out
+
+
+def save_profile(conn, data, username=""):
+    pid = str((data or {}).get("id") or "").strip()
+    now = int(time.time())
+    name = str(data.get("name") or "").strip()[:40]
+    if not name:
+        raise ScanError(400, "请填写配置名称")
+    cidr = str(data.get("cidr") or "").strip()
+    parse_range(cidr)
+    nets = parse_excludes(data.get("exclude"))
+    scope = "deep" if data.get("scope") == "deep" else "standard"
+    try:
+        interval = int(data.get("interval_hours") or 24)
+    except (TypeError, ValueError):
+        interval = 0
+    if not 1 <= interval <= 168:
+        raise ScanError(400, "扫描周期需为 1~168 小时")
+    prefix = str(data.get("prefix") or "").strip()[:20]
+    try:
+        gid = int(data.get("group_id") or 0) or None
+    except (TypeError, ValueError):
+        gid = None
+    probe = str(data.get("probe") or "").strip()[:32]
+    enabled = 1 if data.get("enabled", True) in (True, 1, "1", "true") else 0
+    old = conn.execute("SELECT * FROM discovery_profiles WHERE id=?", (pid,)).fetchone() if pid else None
+    if pid and not old:
+        raise ScanError(404, "配置不存在")
+    community = str(data.get("community") or "").strip()
+    if community:
+        try:
+            enc = vault.seal(community)
+        except Exception as e:
+            raise ScanError(500, "无法加密保存 SNMP 团体字：%s" % e)
+    else:
+        enc = old["community_enc"] if old else ""
+    if not pid:
+        pid = secrets.token_hex(6)
+        conn.execute("INSERT INTO discovery_profiles(id,name,cidr,scope,exclude,community_enc,interval_hours,enabled,"
+                     "prefix,group_id,probe,last_run,last_scan_id,created_by,created_at,updated_at) "
+                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,0,'',?,?,?)",
+                     (pid, name, cidr, scope, str(data.get("exclude") or ""), enc, interval, enabled, prefix, gid,
+                      probe, username or "", now, now))
+    else:
+        conn.execute("UPDATE discovery_profiles SET name=?,cidr=?,scope=?,exclude=?,community_enc=?,interval_hours=?,"
+                     "enabled=?,prefix=?,group_id=?,probe=?,updated_at=? WHERE id=?",
+                     (name, cidr, scope, str(data.get("exclude") or ""), enc, interval, enabled, prefix, gid, probe,
+                      now, pid))
+    conn.commit()
+    return pid
+
+
+def delete_profile(conn, pid):
+    conn.execute("DELETE FROM discovery_profiles WHERE id=?", (str(pid or ""),))
+    conn.execute("DELETE FROM discovery_changes WHERE profile_id=?", (str(pid or ""),))
+    conn.commit()
+
+
+def run_profile(conn, pid, username=""):
+    r = conn.execute("SELECT * FROM discovery_profiles WHERE id=?", (str(pid or ""),)).fetchone()
+    if not r:
+        raise ScanError(404, "配置不存在")
+    return start_job(r["cidr"], r["scope"], _unseal(r["community_enc"]), r["exclude"], username or r["created_by"],
+                     r["id"])
+
+
+def _finish_profile(conn, profile, scan_id, res, diff):
+    now = int(time.time())
+    conn.execute("UPDATE discovery_profiles SET last_run=?, last_scan_id=?, updated_at=? WHERE id=?",
+                 (now, scan_id, now, profile["id"]))
+    changes = []
+    for h in (diff or {}).get("new") or []:
+        changes.append((h, "new", "发现新设备：" + KIND_LABEL.get(h.get("kind"), h.get("kind", ""))))
+    for h in (diff or {}).get("gone") or []:
+        changes.append((h, "gone", "设备不再响应"))
+    for h in (diff or {}).get("changed") or []:
+        changes.append((h, "changed", h.get("detail") or "识别结果发生变化"))
+    for h, kind, detail in changes[:200]:
+        conn.execute("INSERT INTO discovery_changes(profile_id,scan_id,host,kind,change,detail,created_at,seen) "
+                     "VALUES(?,?,?,?,?,?,?,0)",
+                     (profile["id"], scan_id, h.get("host", ""), h.get("kind", ""), kind, detail, now))
+    conn.execute("DELETE FROM discovery_changes WHERE id NOT IN "
+                 "(SELECT id FROM discovery_changes ORDER BY created_at DESC LIMIT ?)", (KEEP_CHANGES,))
+    conn.commit()
+    if changes:
+        _notify(conn, profile, diff, changes)
+
+
+def _notify(conn, profile, diff, changes):
+    try:
+        import alerts
+        _a, ncfg = alerts.load_settings(conn)
+        if not ((ncfg.get("email") or {}).get("enabled") or (ncfg.get("webhook") or {}).get("enabled")):
+            return
+        c = (diff or {}).get("counts") or {}
+        lines = ["新增 %d 台｜消失 %d 台｜变化 %d 台" % (c.get("new", 0), c.get("gone", 0), c.get("changed", 0))]
+        for h, kind, detail in changes[:8]:
+            lines.append("%s %s（%s）" % ({"new": "＋", "gone": "－", "changed": "△"}[kind], h.get("host", ""), detail))
+        if len(changes) > 8:
+            lines.append("……共 %d 项，请登录查看" % len(changes))
+        alerts.send(ncfg, "【服务器监控】内网扫描发现变化：" + profile["name"], lines,
+                    time.strftime("%Y-%m-%d %H:%M %Z"))
+    except Exception:
+        pass
+
+
+def list_changes(conn, limit=50, unseen_only=False):
+    sql = ("SELECT c.*, p.name AS profile_name FROM discovery_changes c LEFT JOIN discovery_profiles p ON p.id=c.profile_id "
+           + ("WHERE c.seen=0 " if unseen_only else "") + "ORDER BY c.created_at DESC, c.id DESC LIMIT ?")
+    return [dict(r) for r in conn.execute(sql, (max(1, min(200, int(limit or 50))),)).fetchall()]
+
+
+def mark_changes_seen(conn, ids=None):
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        conn.execute("UPDATE discovery_changes SET seen=1 WHERE id IN (%s)" % marks, [int(x) for x in ids])
+    else:
+        conn.execute("UPDATE discovery_changes SET seen=1 WHERE seen=0")
+    conn.commit()
+
+
+# ------------------------------------------------------------------ 定时调度
+_SCHED = [False]
+
+
+def start_scheduler():
+    """由 webapp 启动时调用；每 5 分钟检查一次是否有到期的扫描配置。"""
+    if _SCHED[0]:
+        return
+    _SCHED[0] = True
+    t = threading.Thread(target=_scheduler_loop, name="discovery-scheduler", daemon=True)
+    t.start()
+
+
+def _scheduler_loop():
+    time.sleep(30)
+    while True:
+        try:
+            scheduler_tick()
+        except Exception:
+            pass
+        time.sleep(300)
+
+
+def scheduler_tick(now=None):
+    now = int(now or time.time())
+    conn = mdb.connect()
+    try:
+        ensure_schema(conn)
+        rows = conn.execute("SELECT * FROM discovery_profiles WHERE enabled=1 ORDER BY last_run ASC").fetchall()
+        for r in rows:
+            if r["last_run"] and now - r["last_run"] < max(1, int(r["interval_hours"])) * 3600:
+                continue
+            with _JOBS_LOCK:
+                act = _JOBS.get(_ACTIVE[0]) if _ACTIVE[0] else None
+                if act and act["state"] == "running":
+                    return 0
+            try:
+                start_job(r["cidr"], r["scope"], _unseal(r["community_enc"]), r["exclude"],
+                          r["created_by"] or "scheduler", r["id"])
+                return 1
+            except ScanError:
+                return 0
+        return 0
+    finally:
+        conn.close()
+
+
+def changes_summary(conn):
+    r = conn.execute("SELECT COUNT(*) FROM discovery_changes WHERE seen=0").fetchone()
+    return int(r[0] if r else 0)
+
