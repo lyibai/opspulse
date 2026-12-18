@@ -71,7 +71,7 @@ All `.py` files must stay in the root of the install folder (they import each ot
 | `mfa.py` / `qr.py` / `webauthn.py` | TOTP and recovery codes, QR codes, passkeys |
 | `static/` | Front end in plain JavaScript (no build step): `index.html`, `app.js` (core, routing, overview, sign-in, branding), `admin.js` (administration pages, licence, branding), `devices.js`, `groups.js`, `security.js`, `terminal.js`, `ai.js`, `upload.js`, `agent.js`, `i18n.js`, `style.css` (dark, base styles), `theme-light.css` (Light glass, applied only under `<html data-theme="light">`, colours and effects only), `theme-boot.js` (applies the last style before the page renders); bundled xterm.js (MIT) |
 | `i18n/en.tsv` | English dictionary source (`中文 => English`, `%s` / `%d` patterns) → `tools/build_i18n.py` → `static/lang-en.js` |
-| `tools/` | `build_i18n.py`, `mfa_reset.py`, `password_reset.py`, `config_sync.py`, `license_tool.py` (vendor licence issuing) |
+| `tools/` | `build_i18n.py`, `mfa_reset.py`, `password_reset.py`, `config_sync.py` |
 | `deploy/install.sh` | Install / upgrade / certificate / uninstall / `--instance` |
 | `integrations/opspulse-skill/` | Skill for AI assistants: `SKILL.md`, `references/tools.md`, `scripts/monitor.py` (CLI client), `scripts/mcp_stdio.py` (stdio bridge) |
 

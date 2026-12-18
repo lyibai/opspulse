@@ -96,20 +96,6 @@ def verify_signature(message, signature, n=None, e=None):
     return hmac.compare_digest(em, _emsa(message, k))
 
 
-def sign(message, n, d):
-    """Vendor side (tools/license_tool.py)."""
-    k = (n.bit_length() + 7) // 8
-    return pow(int.from_bytes(_emsa(message, k), "big"), d, n).to_bytes(k, "big")
-
-
-def encode(payload, n, d):
-    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    sig = sign(body, n, d)
-    text = _b64e(body) + "." + _b64e(sig)
-    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
-    return "-----BEGIN OPSPULSE LICENSE-----\n" + "\n".join(lines) + "\n-----END OPSPULSE LICENSE-----\n"
-
-
 def _split_block(raw):
     raw = re.sub(r"\s+", "", raw)
     if raw.count(".") != 1:
@@ -143,14 +129,6 @@ def parse(text, n=None, e=None):
     else:
         p.pop("v", None)
     return p
-
-
-def encode_v2(payload, n, d):
-    """Vendor side (server-monitor licissue, tools/license_tool.py)."""
-    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    text = _b64e(body) + "." + _b64e(sign(V2_DOMAIN + body, n, d))
-    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
-    return "-----BEGIN OPSPULSE LICENSE V2-----\n" + "\n".join(lines) + "\n-----END OPSPULSE LICENSE V2-----\n"
 
 
 def _date(s):
@@ -292,14 +270,6 @@ def parse_revocations(text, n=None, e=None):
     except (ValueError, TypeError, AttributeError):
         raise mdb.ValidationError("吊销清单内容已损坏")
     return {"ids": ids, "issued": str(p.get("issued") or ""), "count": len(ids)}
-
-
-def encode_revocations(ids, n, d, issued=None):
-    body = json.dumps({"ids": sorted(set(ids)), "issued": issued or datetime.date.today().isoformat()},
-                      sort_keys=True, separators=(",", ":")).encode("utf-8")
-    text = _b64e(body) + "." + _b64e(sign(REVOKE_DOMAIN + body, n, d))
-    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
-    return "-----BEGIN OPSPULSE REVOCATIONS-----\n" + "\n".join(lines) + "\n-----END OPSPULSE REVOCATIONS-----\n"
 
 
 def import_revocations(conn, text):
