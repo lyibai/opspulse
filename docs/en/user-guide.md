@@ -56,6 +56,7 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 
 - An administrator first enters an OpenAI-compatible endpoint under "Model settings" (DeepSeek, GLM, OpenAI, a local model, etc.).
 - The input box sits at the bottom and grows with your text. On a computer, Enter sends and Shift+Enter adds a line; on a phone, Enter adds a line and the arrow button sends. While the assistant answers, the arrow becomes a stop button.
+- **Voice** (1.6.10): in Chrome or Edge over HTTPS a microphone button appears at the right of the input box for spoken questions; each answer has a read-aloud button, and auto-read for new replies can be switched on below the input box. Recognition and playback are provided by the browser; the platform does not store recordings.
 - On a phone, the list button at the left of the chat header opens previous chats and + starts a new one; the bottom navigation hides while you type so the input stays above the keyboard.
 - Ask questions such as "Why is CPU high on web-01?" or "Which alerts fired most last week?". The assistant reads monitoring data and, where needed, runs **read-only** commands on the server.
 - For changes (adding a device, generating a template, scheduling maintenance, fixing a security finding) the assistant creates a **confirmation card** by default; what needs confirmation is set by the administrators (see below). Every action, confirmed or automatic, is recorded in the audit log.

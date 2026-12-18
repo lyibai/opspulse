@@ -233,6 +233,7 @@ async function refreshChat(scroll){
     return;
   }
   renderMain(scroll);
+  markSpeakUI();
   if(A.data.status === 'running') schedule();
   else if(A.data.status === 'waiting') schedule(4000);     // 1.6.8: approved elsewhere (pending list, another approver)
   { const c = A.chats.find(x=>x.id === A.cur); if(c && c.status !== A.data.status){ c.status = A.data.status; renderList(); } }
@@ -247,6 +248,102 @@ const STOP_SVG = '<svg viewBox="0 0 20 20" width="16" height="16"><rect x="5" y=
 const LIST_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8"/></svg>';
 const EXPORT_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9M6.5 9l3.5 3.5L13.5 9M4 15.5h12"/></svg>';
 const NEW_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>';
+/* ---------------- 语音：语音输入 + 朗读（Web Speech API，零依赖，不采集不上传音频） ---------------- */
+const MIC_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="6" height="11" rx="3"/><path d="M4.5 9.2a5.5 5.5 0 0 0 11 0M10 14.7V18m-3 0h6"/></svg>';
+const SPK_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 7.5a3.6 3.6 0 0 1 0 5"/></svg>';
+const SPK_OFF_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 8l4 4m0-4l-4 4"/></svg>';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const V = {rec:null, recording:false, stt:!!SR, tts:'speechSynthesis' in window,
+  auto:(function(){ try{ return localStorage.getItem('mon_ai_autospeak') === '1'; }catch(e){ return false; } })(),
+  speaking:false, speakKey:'', lastAuto:''};
+function voiceLang(){ return L() === 'en' ? 'en-AU' : 'zh-CN'; }
+function plainText(t){
+  return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^\s*#{1,6}\s+/gm, '').replace(/^\s*[*-+•]\s+/gm, '')
+    .replace(/\|/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+}
+function clearSpeakUI(){
+  V.speaking = false; V.speakKey = '';
+  document.querySelectorAll('.ai-speak.on').forEach(b=>{ b.classList.remove('on');
+    b.setAttribute('aria-label', tt('朗读', 'Read aloud')); b.title = tt('朗读', 'Read aloud'); });
+}
+function stopSpeak(){ if(V.tts) try{ window.speechSynthesis.cancel(); }catch(e){} clearSpeakUI(); }
+function markSpeakUI(){
+  if(!V.speaking) return;
+  document.querySelectorAll('.ai-speak').forEach(b=>{
+    const node = b.closest('.ai-msg'), t = node && node.querySelector('.ai-md');
+    if(t && plainText(t.textContent).slice(0,120) === V.speakKey){ b.classList.add('on');
+      b.setAttribute('aria-label', tt('停止朗读', 'Stop reading')); b.title = tt('停止朗读', 'Stop reading'); }
+  });
+}
+function speakText(text){
+  if(!V.tts){ M.toast(tt('当前浏览器不支持语音朗读', 'Speech playback is not supported in this browser'), 'err'); return; }
+  const txt = plainText(text).slice(0, 12000); if(!txt) return;
+  stopSpeak();
+  try{
+    const u = new SpeechSynthesisUtterance(txt); u.lang = voiceLang(); u.rate = 1; u.pitch = 1;
+    V.speaking = true; V.speakKey = txt.slice(0, 120);
+    u.onend = u.onerror = clearSpeakUI;
+    window.speechSynthesis.speak(u);
+    markSpeakUI();
+  }catch(e){ clearSpeakUI(); M.toast(e.message, 'err'); }
+}
+function speakButtonClick(btn){
+  if(V.speaking && btn.classList.contains('on')){ stopSpeak(); return; }
+  const node = btn.closest('.ai-msg'), t = node && node.querySelector('.ai-md');
+  speakText(t ? t.textContent : '');
+}
+function autoSpeakIfNew(){
+  if(!V.auto || !V.tts || !A.data || A.data.status !== 'idle') return;
+  const items = A.data.items || []; let last = '';
+  for(const it of items) if(it.t === 'ai' && it.text) last = it.text;
+  if(!last) return;
+  const key = plainText(last).slice(0, 120);
+  if(V.lastAuto === key) return;
+  V.lastAuto = key; speakText(last);
+}
+function toggleAuto(){
+  V.auto = !V.auto;
+  try{ localStorage.setItem('mon_ai_autospeak', V.auto ? '1' : '0'); }catch(e){}
+  if(!V.auto) stopSpeak();
+  updateVoiceButtons();
+  M.toast(V.auto ? tt('已开启：新回复自动朗读', 'On: new replies are read aloud') : tt('已关闭自动朗读', 'Auto-read off'));
+}
+function stopRecording(){
+  if(V.rec){ try{ V.rec.stop(); }catch(e){} }
+  V.recording = false; updateVoiceButtons();
+}
+function toggleRecording(){
+  if(!V.stt){ M.toast(tt('当前浏览器不支持语音输入，请用 Chrome / Edge 并通过 HTTPS 打开', 'Speech input needs Chrome / Edge over HTTPS'), 'err'); return; }
+  if(V.recording){ stopRecording(); return; }
+  const ta = $('aiText'); if(!ta || ta.disabled) return;
+  try{
+    const r = new SR(); V.rec = r;
+    r.lang = voiceLang(); r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
+    let final = '', interim = '';
+    r.onstart = ()=>{ V.recording = true; updateVoiceButtons(); };
+    r.onresult = ev=>{
+      final = ''; interim = '';
+      for(let i = 0; i < ev.results.length; i++){ const x = ev.results[i]; if(x.isFinal) final += x[0].transcript; else interim += x[0].transcript; }
+      ta.value = (final + interim).trim();
+      if(typeof autoGrow === 'function') autoGrow(ta);
+      ta.dispatchEvent(new Event('input', {bubbles:true}));
+    };
+    r.onerror = ev=>{
+      if(ev.error === 'not-allowed' || ev.error === 'service-not-allowed') M.toast(tt('麦克风权限被拒绝，请在浏览器地址栏允许麦克风', 'Microphone permission denied; allow it in the address bar'), 'err');
+      else if(ev.error !== 'aborted') M.toast(tt('语音识别失败：', 'Speech recognition failed: ') + ev.error, 'err');
+    };
+    r.onend = ()=>{ V.recording = false; V.rec = null; updateVoiceButtons(); };
+    r.start();
+  }catch(e){ V.recording = false; V.rec = null; M.toast(e.message, 'err'); }
+}
+function updateVoiceButtons(){
+  const mic = $('aiMic'); if(mic){ mic.classList.toggle('rec', V.recording);
+    mic.setAttribute('aria-label', V.recording ? tt('停止录音', 'Stop listening') : tt('语音输入', 'Voice input')); mic.title = mic.getAttribute('aria-label'); }
+  const tg = $('aiAutoToggle'); if(tg){ tg.classList.toggle('on', V.auto); tg.innerHTML = V.auto ? SPK_SVG : SPK_OFF_SVG;
+    tg.setAttribute('aria-label', V.auto ? tt('自动朗读：开', 'Auto-read on') : tt('自动朗读：关', 'Auto-read off')); tg.title = tg.getAttribute('aria-label'); }
+  if(A.el){ A.el.classList.toggle('voice-stt', V.stt); A.el.classList.toggle('voice-tts', V.tts); }
+}
 const TOUCH = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
 function autoGrow(ta){ ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; }
 function setListOpen(on){ const w = A.el && A.el.querySelector('.ai-wrap'); if(w) w.classList.toggle('list-open', !!on); document.body.classList.toggle('ai-list-open', !!on); }
@@ -268,9 +365,10 @@ function chatShell(){
         <input type="file" id="aiFileInput" multiple hidden>
         <textarea id="aiText" rows="1" maxlength="4000" enterkeyhint="${TOUCH ? 'enter' : 'send'}"
           placeholder="${esc(TOUCH ? tt('输入问题…', 'Ask a question…') : tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"></textarea>
+        <button type="button" class="ai-attach ai-mic" id="aiMic" aria-label="语音输入" title="语音输入">${MIC_SVG}</button>
         <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
       </div>
-      <div class="ai-note" id="aiNote"></div>
+      <div class="ai-foot"><div class="ai-note" id="aiNote"></div><button type="button" class="ai-voice-toggle" id="aiAutoToggle" aria-label="自动朗读" title="自动朗读">${SPK_OFF_SVG}</button></div>
     </form>`;
   const ta = $('aiText');
   $('aiForm').addEventListener('submit', e=>{ e.preventDefault();
@@ -282,6 +380,9 @@ function chatShell(){
   // 键盘收起稍后再恢复底部导航，避免点击发送按钮时布局跳动导致点不中
   ta.addEventListener('blur', ()=>setTimeout(()=>{ if(document.activeElement !== ta) document.body.classList.remove('ai-typing'); }, 200));
   $('aiSend').addEventListener('mousedown', e=>e.preventDefault());   // 点发送时不让输入框失去焦点
+  $('aiMic').addEventListener('click', toggleRecording);
+  $('aiAutoToggle').addEventListener('click', toggleAuto);
+  updateVoiceButtons();
   // v2.17.2 附件：按钮选择、粘贴图片、拖进对话区
   $('aiAttach').addEventListener('click', ()=>{ const inp = $('aiFileInput'); inp.accept = A.accept || ''; inp.click(); });
   $('aiFileInput').addEventListener('change', e=>{ addFiles([...e.target.files]); e.target.value = ''; });
@@ -510,7 +611,7 @@ function itemHtml(it){
   if(it.t === 'user') return `<div class="ai-msg me"><div class="bubble">${(it.files || []).length ? `<div class="ai-msg-files">${it.files.map(f=>f.kind === 'image'
       ? `<a class="ai-mimg" href="/api/ai/files/${esc(f.id)}/raw" target="_blank" rel="noopener"><img src="/api/ai/files/${esc(f.id)}/raw" alt="${esc(f.name)}" loading="lazy"></a>`
       : `<span class="ai-fchip sm" title="${esc(f.note || '')}"><i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i><span class="ai-fname" data-i18n-skip>${esc(f.name)}</span><span class="ai-fmeta">${fmtSize(f.size)}</span></span>`).join('')}</div>` : ''}${secChips(esc(it.text))}</div>${it.redacted ? `<div class="ai-redacted">🔒 ${esc(tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文；配置完成后建议删除这条对话', it.redacted + ' secret(s) hidden automatically; the AI never sees them. Delete this chat when you are done'))}</div>` : ''}</div>`;
-  if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md">${md(it.text)}</div></div>`;
+  if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md">${md(it.text)}</div><button type="button" class="ai-speak" data-speak title="朗读" aria-label="朗读">${SPK_SVG}</button></div>`;
   if(CONFIG_TOOLS[it.name]) return configCard(it);
   if(it.name !== 'run_command'){
     const g = it.args || {}, sid = g.server_id || g.host || '', extra = g.oid || g.path || g.url || (g.fc ? 'FC' + g.fc + ' @' + g.addr : '');
@@ -627,6 +728,7 @@ async function ask(text, ctx, skip){
     history.replaceState(null, '', '#/ai?c=' + r.chat_id);
     if(isNew) await loadList();
     await refreshChat(true);
+    if(V.auto) autoSpeakIfNew();
     renderList();
   }catch(e){
     if(e instanceof M.AuthError){ M.handleError(e); return; }
@@ -765,6 +867,7 @@ async function onClick(e){
   }
   if((b = t.closest('[data-open]'))){ setListOpen(false); openChat(b.dataset.open); return; }
   if((b = t.closest('[data-quick]'))){ const q = QUICK[+b.dataset.quick]; ask(tt(q.zh, q.en), ''); return; }
+  if((b = t.closest('[data-speak]'))){ speakButtonClick(b); return; }
   if(t.closest('[data-stop]')){ stopChat(); return; }
   if((b = t.closest('[data-retry]'))){                     // 1.6.8: run the last turn again
     b.disabled = true;
@@ -1020,5 +1123,5 @@ function editProfile(i){
 }
 
 /* 离开页面时停止轮询 */
-window.addEventListener('hashchange', ()=>{ if(!/^#\/ai/.test(location.hash)) stopPoll(); });
+window.addEventListener('hashchange', ()=>{ if(!/^#\/ai/.test(location.hash)){ stopPoll(); stopSpeak(); if(V.recording) stopRecording(); } });
 })();
