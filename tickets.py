@@ -197,7 +197,7 @@ def token_action(conn, action):
     return token
 
 
-def authenticate(conn, header):
+def authenticate(conn, header, ip=""):
     """Inbound API: 'Bearer tkt_…'. Returns True or raises mdb.ValidationError('…') with code in .code."""
     m = re.match(r"^Bearer\s+(\S+)$", str(header or ""))
     tok = m.group(1) if m else ""
@@ -206,6 +206,15 @@ def authenticate(conn, header):
     if not TOKEN_RE.match(tok) or not i["enabled"] or not i["token_hash"] or \
             not hmac.compare_digest(hashlib.sha256(tok.encode()).hexdigest(), i["token_hash"]):
         return False
+    try:                                              # 2.28: 对外 API 总开关与来源限制
+        import apiadmin
+        ok, why = apiadmin.allowed(conn, ip)
+        if not ok:
+            raise mdb.ValidationError(why)
+    except mdb.ValidationError:
+        raise
+    except Exception:
+        pass
     now = int(time.time())
     with _lock:
         w = _calls.get(i["token_id"])

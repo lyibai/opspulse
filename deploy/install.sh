@@ -44,6 +44,7 @@ REQUIRE_ROOT="${REQUIRE_ROOT:-1}"
 ACTION="install"; DOMAIN=""; EMAIL=""; DIR=""; PORT="8899"; ADMIN="admin"; ADMIN_PASS=""; WEB="auto"; SSL="auto"
 CERT=""; KEY=""; SRC="$SRC_DEFAULT"; DRY=0; ASSUME_YES=0; FIREWALL=1; FORCE=0; PURGE=0; REWRITE_UNITS=0; RECONF_WEB=0
 PYTHON=""; INSTANCE=""; PORT_SET=0
+DB_BACKEND="sqlite"; DB_URL=""; DB_HOST=""; DB_PORT=""; DB_NAME="monitor"; DB_USER=""; DB_PASS=""; DB_SET=0
 
 usage() {
   cat <<'EOF'
@@ -70,6 +71,11 @@ Options
   --cert F --key F    certificate files for --ssl existing
   --source PATH       code to install (default: the repository this script is in)
   --python PATH       Python 3.6+ interpreter (default: python3 from PATH)
+  --db TYPE           平台数据存储：sqlite（默认）| postgres | mysql。外部库会先校验连通性、
+                      建表并记录连接地址，可用 dbstore.py 迁移现有数据（运行时切换见部署文档）
+  --db-url URL        直接给连接地址：postgres://user:pass@host:5432/monitor
+  --db-host H --db-port N --db-name DB --db-user U --db-pass P
+                      分开填写连接参数（不写 --db-url 时用它们拼装）
   --no-firewall       do not open 80/443 in firewalld / ufw
   --rewrite-units     on --upgrade, also rewrite the systemd units
   --reconfigure-web   on --upgrade, also rewrite the Nginx site
@@ -95,6 +101,13 @@ while [ $# -gt 0 ]; do
     --key) KEY="${2:-}"; shift 2 ;;
     --source) SRC="${2:-}"; shift 2 ;;
     --python) PYTHON="${2:-}"; shift 2 ;;
+    --db) DB_BACKEND="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-url) DB_URL="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-host) DB_HOST="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-port) DB_PORT="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-name) DB_NAME="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-user) DB_USER="${2:-}"; DB_SET=1; shift 2 ;;
+    --db-pass) DB_PASS="${2:-}"; DB_SET=1; shift 2 ;;
     --upgrade) ACTION="upgrade"; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
     --renew-cert) ACTION="renew"; shift ;;
@@ -358,6 +371,46 @@ cloud_dir() {                  # 1.6.2: credential files for cloud accounts (fil
   if [ "$DRY" = 1 ]; then info "[dry-run] mkdir -m 700 $MON_ETC/cloud"; return 0; fi
   mkdir -p "$MON_ETC/cloud" && chmod 700 "$MON_ETC/cloud"
 }
+
+configure_db() {               # 1.12: 部署时选择平台数据库（SQLite 默认；外部库校验 + 迁移工具）
+  [ "$DB_SET" = 1 ] || [ "$DB_BACKEND" = "sqlite" ] || return 0
+  step "数据存储"
+  if [ "$DB_BACKEND" = "sqlite" ]; then
+    info "使用 SQLite（默认单文件数据库）：$DIR/monitor.db"
+    return 0
+  fi
+  case "$DB_BACKEND" in postgres|mysql) ;; *) die "--db 只能是 sqlite / postgres / mysql" ;; esac
+  [ -n "$DB_HOST" ] || DB_HOST="127.0.0.1"
+  if [ -z "$DB_PORT" ]; then
+    if [ "$DB_BACKEND" = "postgres" ]; then DB_PORT=5432; else DB_PORT=3306; fi
+  fi
+  [ -n "$DB_USER" ] || die "外部数据库需要用 --db-user 指定账号（或用 --db-url 给完整地址）"
+  local url="$DB_URL"
+  if [ -z "$url" ]; then
+    url="$DB_BACKEND://$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
+  fi
+  if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并记录到 $MON_ETC/db-target（600）"; return 0; fi
+  mkdir_p "$MON_ETC"
+  printf '%s\n' "$url" | write_file "$MON_ETC/db-target" 600
+  if MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" "$DIR/dbstore.py" test --url "$url"; then
+    ok "数据库连接正常：$DB_BACKEND://$DB_HOST:$DB_PORT/$DB_NAME（完整地址见 $MON_ETC/db-target）"
+  else
+    die "数据库连接失败。请检查库是否已创建、账号权限与网络后重跑；运行时可继续用默认 SQLite（--db sqlite）"
+  fi
+  if [ -f "$DIR/monitor.db" ]; then
+    info "把现有 SQLite 数据复制到 $DB_BACKEND（可重复执行；会按行数校验）"
+    MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" "$DIR/dbstore.py" migrate --url "$url" || warn "迁移有失败项，详见上面的输出"
+  else
+    info "新安装还没有数据；首次启动后执行：MONITOR_DB_PASSWORD=… python3 $DIR/dbstore.py migrate --url $url"
+  fi
+  if grep -q '^MONITOR_DB_BACKEND=' "$MON_ETC/monitor.env" 2>/dev/null; then
+    sed -i "s/^MONITOR_DB_BACKEND=.*/MONITOR_DB_BACKEND=$DB_BACKEND/" "$MON_ETC/monitor.env"
+  else
+    printf 'MONITOR_DB_BACKEND=%s\n' "$DB_BACKEND" >> "$MON_ETC/monitor.env"
+  fi
+  warn "本版本运行时仍以 SQLite 为系统库：外部库已建表并完成数据镜像，运行时切换在下一阶段（见 docs/部署指南.md）"
+}
+
 
 write_admin_note() {
   printf 'OpsPulse 初始管理员\n网址：%s\n账号：%s\n密码：%s\n\n首次登录后会要求设置二次验证。请把密码保存到密码管理器，然后删除本文件：rm %s\n' \
@@ -694,6 +747,7 @@ do_install() {
   step "部署程序"
   copy_code
   write_env
+  configure_db
   ensure_ssh_key
   write_units
   restart_services
@@ -722,6 +776,7 @@ do_upgrade() {
   ask "备份并升级？" || die "已取消"
   backup_code
   copy_code
+  if [ "$DB_SET" = 1 ]; then configure_db; fi
   if [ "$REWRITE_UNITS" = 1 ]; then write_env; write_units; fi
   ensure_cloud_env
   restart_services
@@ -785,6 +840,7 @@ summary() {
   printf '  网址：        %s\n' "$(site_url)"
   printf '  管理员：      %s（密码见 %s，仅 root 可读）\n' "$ADMIN" "$MON_ETC/initial-admin.txt"
   printf '  程序目录：    %s\n' "$DIR"
+  printf '  数据存储：    %s\n' "$( [ "$DB_BACKEND" = "sqlite" ] && echo "SQLite（$DIR/monitor.db）" || echo "$DB_BACKEND（配置见 $MON_ETC/db-target）" )"
   printf '  服务：        systemctl status %s %s\n' "$WEB_SVC" "$COL_SVC"
   printf '  监控公钥：    %s/%s.pub（加到被监控服务器的 authorized_keys，或在控制台“服务器管理”里一键部署）\n' "$SSH_DIR" "$KEY_NAME"
   printf '  升级：        bash %s --upgrade%s\n' "$0" "${INSTANCE:+ --instance $INSTANCE}"
