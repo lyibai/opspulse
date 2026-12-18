@@ -4,7 +4,7 @@
 
 开发者：[Lyibai.com](https://lyibai.com) · [English](README.md)
 
-- 被监控端不安装客户端：SSH、SNMP、Redfish、Modbus、HTTP 等方式采集；
+- 以 SSH、SNMP、Redfish、Modbus、HTTP 等方式采集，被监控端默认不安装程序；不方便开 SSH 或只读账号的服务器可选装监控 Agent（1.7）；
 - 后端只用 Python 3.6+ 标准库，一条命令部署；
 - 标准版（约 200 个对象）、千台版（1000 个）、五千台版（5000 个、多站点、热备）三条产品线，同一许可证，可原地升级。
 

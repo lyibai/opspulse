@@ -65,11 +65,18 @@ def _procname(p):
 
 def suggest(server, data, servers, sites=()):
     """Suggestions for one server from its latest snapshot data."""
-    if not data or server.get("conn_type") not in ("ssh", "local", "windows"):
+    if not data or server.get("conn_type") not in ("ssh", "local", "windows", "agent"):
         return []
     sid, host = server["id"], server["host"] if server.get("conn_type") != "local" else "127.0.0.1"
     watched = mdb.watch_of(server)
     have_db = set()
+    if server.get("conn_type") == "agent":                      # 1.7: the agent already reports these databases
+        for db in data.get("databases") or []:
+            try:
+                have_db.add(("127.0.0.1", int(db.get("port") or 0)))
+                have_db.add((host, int(db.get("port") or 0)))
+            except (TypeError, ValueError):
+                continue
     for s in servers:                                           # databases already monitored (direct or via this probe)
         sn = mdb.snmp_of(s) if s.get("conn_type") == "device" else {}
         db = sn.get("db") or {}
