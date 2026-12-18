@@ -37,7 +37,7 @@ const ROUTES = {
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
-  system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'},
+  hostagent:{title:'监控 Agent',admin:true}, system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'},
 };
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
@@ -1126,7 +1126,7 @@ function renderDrawer(){
     ['Swap', d.swap_total ? `${d.swap_used} / ${d.swap_total} MB（${d.swap_pct}%）` : (d.swap_total === 0 ? '未启用' : undefined)],
     ['网络', d.net_rx_rate != null ? `↓ ${fmtRate(d.net_rx_rate)}　↑ ${fmtRate(d.net_tx_rate)}` : undefined],
     ['网卡', d.net_ifaces ? d.net_ifaces.join('、') : undefined], ['TCP 已建立', d.tcp_est],
-    ['进程数', d.procs], ['SSH 服务', d.ssh], ['采集方式', s.conn_type === 'local' ? '本机' : kind === 'windows' ? 'OpenSSH + PowerShell' : 'SSH'],
+    ['进程数', d.procs], ['SSH 服务', d.ssh], ['采集方式', s.conn_type === 'local' ? '本机' : s.conn_type === 'agent' ? '监控 Agent' : kind === 'windows' ? 'OpenSSH + PowerShell' : 'SSH'],
     ['最近采集', validTs(s.ts) ? fmtDate(s.ts) + '（' + fmtAgo(nowSec()-s.ts) + '）' : '--'],
   ].filter(r=>r[1] !== undefined && r[1] !== '' && r[1] !== null);
   if(s.group_id && groupPath(s.group_id)) kv.splice(1, 0, ['分组', groupPath(s.group_id)]);
@@ -1312,6 +1312,10 @@ function appsHtml(d){
   const svcs = d.services || [], ctrs = d.containers || [], key = [], other = [];
   svcs.forEach(x=>(isKeyService(x) ? key : other).push(x));
   let h = '';
+  if((d.apps || []).length) h += `<div class="grp">识别到的应用（${d.apps.length}）</div>` + d.apps.map(a=>
+    `<div class="list-item"><span>${esc(a.name || '')}</span><span>${a.version ? esc(a.version) + ' · ' : ''}${a.port ? '端口 ' + esc(String(a.port)) : ''}</span></div>`).join('');
+  if((d.databases || []).length) h += `<div class="grp">数据库（${d.databases.length}）</div>` + d.databases.map(x=>
+    `<div class="list-item"><span>${esc(x.label || x.engine || '')}</span><span>端口 ${esc(String(x.port || ''))}${x.version ? ' · ' + esc(x.version) : ''}${x.ok ? '' : x.auth === 'required' ? ' · 需要认证' : x.error ? ' · ' + esc(String(x.error).slice(0, 30)) : ''}</span></div>`).join('');
   if(ctrs.length) h += `<div class="grp">Docker 容器（${ctrs.length}）</div>` +
     ctrs.map(c=>`<div class="list-item"><button type="button" class="app-name link" data-ctr="${esc(c.name)}">${esc(c.name)}</button>${(((latestCache[drawerSid]||{}).watch||{}).containers||[]).indexOf(c.name) >= 0 ? '<span class="badge watch">已监控</span>' : ''}<span>${esc(c.status)} ${esc(c.ports)}</span></div>`).join('');
   if(key.length) h += `<div class="grp">关键服务（${key.length}）</div>` + key.map(svcRow).join('');

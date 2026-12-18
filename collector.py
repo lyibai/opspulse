@@ -21,6 +21,7 @@ from datetime import datetime
 
 import alerts
 import baseline
+import hostagent
 import secscan
 import storage
 import snmp_probe
@@ -356,6 +357,8 @@ def win_collect(server):
 
 def collect_one(server):
     try:
+        if server["conn_type"] == "agent":                  # 1.7: pull mode only; push agents write their own snapshots
+            return hostagent.poll_agent(server)
         if server["conn_type"] == "windows":
             return win_collect(server)
         if server["conn_type"] in mdb.PROBED_TYPES:
@@ -370,12 +373,16 @@ def collect_all():
     conn = mdb.connect()
     servers = mdb.list_servers(conn, enabled_only=True)
     servers = licensing.allowed(servers, conn)
+    agent_modes = hostagent.modes(conn) if any(s["conn_type"] == "agent" for s in servers) else {}
     conn.close()
+    pushed = [s for s in servers if s["conn_type"] == "agent" and agent_modes.get(s["id"]) != "pull"]
+    push_ids = {s["id"] for s in pushed}
+    polled = [s for s in servers if s["id"] not in push_ids]
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        results = list(pool.map(collect_one, servers))
+        results = list(pool.map(collect_one, polled))
     conn = mdb.connect()
     c = conn.cursor()
-    for s, (ok, data, error) in zip(servers, results):
+    for s, (ok, data, error) in zip(polled, results):
         if ok and data:
             add_rates(c, s["id"], ts, data)
             if data.get("kind") == "device":
@@ -386,6 +393,14 @@ def collect_all():
                    mdb.trend_metrics(data) if data else None))
         print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
                               s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
+    for s in pushed:                                        # 超过 2 个周期没有上报就记一次失败，离线告警照常
+        try:
+            msg = hostagent.maybe_mark_offline(c, s, ts)
+        except Exception as e:
+            msg = None
+            print("agent check error:", e, flush=True)
+        if msg:
+            print("[%s] %s FAIL %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"), s["id"], msg), flush=True)
     mdb.set_meta(conn, "last_cycle", str(ts))
     conn.commit()
     conn.close()
