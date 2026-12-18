@@ -34,7 +34,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -449,9 +449,12 @@ def clean_server(data, existing_id=None):
         host = host or "127.0.0.1"
     if ct in PROBED_TYPES and not data.get("port"):
         data = dict(data, port=161)
-    if not RE_HOST.match(host):
-        raise ValidationError("服务器地址格式不正确（域名或 IP）")
-    s["host"] = host
+    if ct == "agent" and not host:                     # 2.24: 地址由 Agent 注册时自己上报
+        s["host"] = ""
+    else:
+        if not RE_HOST.match(host):
+            raise ValidationError("服务器地址格式不正确（域名或 IP）")
+        s["host"] = host
     try:
         port = int(data.get("port", 22))
     except (TypeError, ValueError):
