@@ -82,7 +82,7 @@ M.views.ai = {
     if(pre && A.enabled){
       history.replaceState(null, '', '#/ai');
       newChat();
-      const ta = el.querySelector('#aiText'); if(ta){ ta.value = pre; autoGrow(ta); ta.focus(); }
+      const ta = el.querySelector('#aiText'); if(ta){ ta.value = pre; autoGrow(ta); syncPh(); ta.focus(); }
     }else if(ctx && A.enabled){
       history.replaceState(null, '', '#/ai');
       newChat();
@@ -397,6 +397,7 @@ function updateVoiceButtons(){
 }
 const TOUCH = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
 function autoGrow(ta){ ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; }
+function syncPh(){ const ta = $('aiText'), ph = $('aiPh'); if(ta && ph) ph.hidden = !!ta.value.trim(); }
 function setListOpen(on){ const w = A.el && A.el.querySelector('.ai-wrap'); if(w) w.classList.toggle('list-open', !!on); document.body.classList.toggle('ai-list-open', !!on); }
 function chatShell(){
   const main = $('aiMain');
@@ -416,7 +417,9 @@ function chatShell(){
         <button type="button" class="ai-attach" id="aiAttach" aria-label="添加附件" title="添加附件（图片、PDF、Word、Excel、日志等；也可以粘贴或拖进来）">${CLIP_SVG}</button>
         <input type="file" id="aiFileInput" multiple hidden>
         <textarea id="aiText" rows="1" maxlength="4000" enterkeyhint="${TOUCH ? 'enter' : 'send'}"
-          placeholder="${esc(TOUCH ? tt('输入问题…', 'Ask a question…') : tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"></textarea>
+          autocapitalize="off" autocorrect="off" spellcheck="false"
+          ${TOUCH ? '' : `placeholder="${esc(tt('输入问题，Enter 发送，Shift+Enter 换行', 'Ask a question — Enter to send, Shift+Enter for a new line'))}"`}></textarea>
+        ${TOUCH ? `<span class="ai-ph" id="aiPh" aria-hidden="true">${esc(tt('输入问题…', 'Ask a question…'))}</span>` : ''}
         <button type="button" class="ai-attach ai-mic" id="aiMic" aria-label="语音输入" title="语音输入">${MIC_SVG}</button>
         <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
       </div>
@@ -427,7 +430,7 @@ function chatShell(){
     if($('aiSend').dataset.stop){ stopChat(); return; } send(); });
   ta.addEventListener('keydown', e=>{
     if(e.key === 'Enter' && !e.shiftKey && !e.isComposing && !TOUCH){ e.preventDefault(); if(!$('aiSend').dataset.stop) send(); } });
-  ta.addEventListener('input', ()=>{ autoGrow(ta); $('aiSend').classList.toggle('ready', !!ta.value.trim() || A.files.some(f=>f.id)); });
+  ta.addEventListener('input', ()=>{ autoGrow(ta); syncPh(); $('aiSend').classList.toggle('ready', !!ta.value.trim() || A.files.some(f=>f.id)); });
   ta.addEventListener('focus', ()=>{ document.body.classList.add('ai-typing'); setTimeout(()=>{ const b = $('aiMsgs'); if(b && nearBottom(b, 200)) b.scrollTop = b.scrollHeight; }, 250); });
   // 键盘收起稍后再恢复底部导航，避免点击发送按钮时布局跳动导致点不中
   ta.addEventListener('blur', ()=>setTimeout(()=>{ if(document.activeElement !== ta) document.body.classList.remove('ai-typing'); }, 200));
@@ -493,6 +496,7 @@ function renderMain(scroll){
   if(d && d.status === 'running'){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
   else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
   ta.disabled = false;
+  syncPh();
   $('aiNote').textContent = '只读命令自动执行；修改类操作按管理员设置的确认策略处理；所有命令写入操作日志。对话内容（含服务器数据和附件）会发送给所选模型服务商。' +
     (d && d.usage && d.usage.total_tokens ? ` · 本对话用量 ${d.usage.total_tokens} tokens` : '');
   if(scroll !== false && stick) box.scrollTop = box.scrollHeight;
@@ -776,7 +780,7 @@ async function ask(text, ctx, skip){
     const isNew = !A.cur;
     A.cur = r.chat_id;
     A.files = []; renderFiles();
-    if(ta){ ta.value = ''; autoGrow(ta); $('aiSend').classList.remove('ready'); }
+    if(ta){ ta.value = ''; autoGrow(ta); syncPh(); $('aiSend').classList.remove('ready'); }
     history.replaceState(null, '', '#/ai?c=' + r.chat_id);
     if(isNew) await loadList();
     await refreshChat(true);
@@ -784,7 +788,7 @@ async function ask(text, ctx, skip){
     renderList();
   }catch(e){
     if(e instanceof M.AuthError){ M.handleError(e); return; }
-    M.toast(e.message, 'err'); if(ta){ ta.disabled = false; ta.value = text; autoGrow(ta); ta.focus(); }
+    M.toast(e.message, 'err'); if(ta){ ta.disabled = false; ta.value = text; autoGrow(ta); syncPh(); ta.focus(); }
   }
 }
 
