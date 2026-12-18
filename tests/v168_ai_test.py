@@ -204,6 +204,11 @@ def main():
     um = [m for m in model.seen[-1][1] if m["role"] == "user"][-1]["content"]
     check("N2b a data question without page context still gets the live overview",
           "[Page data, JSON]" in um and "Server 1" in um, um[:300])
+    st = ai.tool_data("server_status", {"server_id": "Server 1"})
+    check("N2c server_status accepts the display name", st.get("id") == "s1", st)
+    lst = ai.tool_data("list_servers", {})
+    check("N2d list_servers is brief and names the connection type",
+          lst and "disks" not in lst[0] and lst[0].get("conn_type") == "ssh", lst[:1])
     set_cfg(max_steps=2)
     model.queue = [{"tool": "list_servers", "args": {}}, {"tool": "list_servers", "args": {}}, {"content": "做了两步，还差一步。"}]
     cid = ai.start("admin", "admin", "sA", "zh", "", "慢慢查", None, audit)

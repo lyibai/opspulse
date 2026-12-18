@@ -76,7 +76,7 @@ MAX_PROFILES = 10
 RE_MODEL = re.compile(r"^[A-Za-z0-9._:/@+-]{1,100}$")
 RE_PID = re.compile(r"^[a-f0-9]{8}$")
 MAX_STEPS = 30                # 1.6.8: agent mode - longer multi-step work (was 20)
-TOOL_OUT_MAX = 8000           # characters of one tool result sent to the model
+TOOL_OUT_MAX = 16000          # characters of one tool result sent to the model
 CMD_OUT_MAX = 16 * 1024       # bytes kept from an approved command
 WRITE_TIMEOUT = 120
 TRANSCRIPT_BUDGET = 60000     # characters sent per request; older tool outputs are elided first
@@ -417,12 +417,14 @@ def test_profile(profile):
 TOOLS = [
     {"type": "function", "function": {
         "name": "list_servers",
-        "description": "List all monitored servers with current status, key metrics and active alerts.",
+        "description": "List all monitored servers with id, name, current status, key metrics and active alerts. "
+                       "This is a brief list; call server_status for disks, services, containers, ports and device items.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "server_status",
         "description": "Full latest monitoring snapshot of one server (metrics, disks, services, containers, "
-                       "top processes, listening ports, logged-in users, alerts).",
+                       "top processes, listening ports, logged-in users, alerts). server_id accepts the id from "
+                       "list_servers or the display name.",
         "parameters": {"type": "object", "properties": {"server_id": {"type": "string"}}, "required": ["server_id"]}}},
     {"type": "function", "function": {
         "name": "run_command",
@@ -1145,22 +1147,40 @@ def _age(ts):
     return int(time.time() - ts) if ts else None
 
 
-def compact_server(s):
+def compact_server(s, brief=False, overview=False):
     d = s.get("data") or {}
     keep = ("hostname", "os", "kernel", "uptime", "cpus", "cpu_pct", "cpu_iowait", "mem_pct", "mem_used", "mem_total",
             "swap_pct", "disk_pct", "load1", "load5", "load15", "tcp_est", "procs")
-    return {"id": s["id"], "name": s["name"], "online": bool(s.get("ok")), "data_age_s": _age(s.get("ts")),
-            "error": s.get("error") or "", "metrics": {k: d[k] for k in keep if k in d},
-            "disks": [{k: x.get(k) for k in ("mount", "pct", "used", "size")} for x in (d.get("disks") or [])][:12],
-            "alerts": [{"level": a.get("lv"), "msg": a.get("t")} for a in s.get("alerts") or []],
-            **({"device": {"template": d.get("template"), "items": [
-                {k: x.get(k) for k in ("key", "name", "value", "text", "unit", "lv", "error") if x.get(k) not in (None, "")}
-                if "rows" not in x else {"key": x["key"], "name": x["name"], "rows": [
-                    {k: r.get(k) for k in ("label", "value", "text", "lv") if r.get(k) not in (None, "")} for r in x["rows"][:20]]}
-                for x in d.get("items") or []][:40],
-                "checks": {k: d[k] for k in ("ping", "tcp", "http", "dns", "ntp", "snmp_error") if k in d}}}
-               if d.get("kind") == "device" else {}),
-            "maintenance": (s.get("maint") or {}).get("reason") if s.get("maint") else None}
+    out = {"id": s["id"], "name": s["name"], "conn_type": s.get("conn_type"), "online": bool(s.get("ok")),
+           "data_age_s": _age(s.get("ts")), "error": s.get("error") or "",
+           "metrics": {k: d[k] for k in keep if k in d},
+           "alerts": [{"level": a.get("lv"), "msg": a.get("t")} for a in s.get("alerts") or []]}
+    if brief:                                      # list view: details are one server_status call away
+        return out
+    out["disks"] = [{k: x.get(k) for k in ("mount", "pct", "used", "size")} for x in (d.get("disks") or [])][:12]
+    if overview:                                   # page context: enough for a fleet-wide answer without huge device lists
+        return out
+    out.update({
+        **({"device": {"template": d.get("template"), "items": [
+            {k: x.get(k) for k in ("key", "name", "value", "text", "unit", "lv", "error") if x.get(k) not in (None, "")}
+            if "rows" not in x else {"key": x["key"], "name": x["name"], "rows": [
+                {k: r.get(k) for k in ("label", "value", "text", "lv") if r.get(k) not in (None, "")} for r in x["rows"][:20]]}
+            for x in d.get("items") or []][:40],
+            "checks": {k: d[k] for k in ("ping", "tcp", "http", "dns", "ntp", "snmp_error") if k in d}}}
+           if d.get("kind") == "device" else {}),
+        "maintenance": (s.get("maint") or {}).get("reason") if s.get("maint") else None})
+    return out
+
+
+def server_by_ref(scope, ref):
+    """A server from its id or its display name (the model often passes the name it just read)."""
+    ref = str(ref or "").strip()
+    latest = PROVIDERS["latest"](scope)
+    s = latest.get(ref)
+    if s or not ref:
+        return s
+    low = ref.lower()
+    return next((x for x in latest.values() if (x.get("name") or "").strip().lower() == low), None)
 
 
 def _issue_brief(i, full=False):
@@ -1314,11 +1334,14 @@ def tool_data(name, args, scope=None):
         return dict(x["cfg"], id=x["id"]) if x else {"error": "unknown screen id"}
     if name == "list_servers":
         latest = PROVIDERS["latest"](scope)
-        return [compact_server(s) for s in sorted(latest.values(), key=lambda x: (x.get("sort", 0), x["id"]))]
+        full = bool(args.get("full"))                 # page context needs disks; a tool call can ask for them too
+        overview = bool(args.get("overview"))
+        return [compact_server(s, brief=not (full or overview), overview=overview)
+                for s in sorted(latest.values(), key=lambda x: (x.get("sort", 0), x["id"]))]
     if name == "server_status":
-        s = PROVIDERS["latest"](scope).get(str(args.get("server_id", "")))
+        s = server_by_ref(scope, args.get("server_id"))
         if not s:
-            return {"error": "unknown server_id"}
+            return {"error": "unknown server_id or name: %s" % args.get("server_id")}
         out = compact_server(s)
         d = s.get("data") or {}
         for k in ("services", "containers", "top", "ports", "users", "net"):
@@ -1331,9 +1354,13 @@ def tool_data(name, args, scope=None):
             days = max(1, min(int(args.get("days") or 7), 30))
         except (TypeError, ValueError):
             days = 7
+        sid = str(args.get("server_id") or "")
+        if sid:
+            s = server_by_ref(scope, sid)
+            sid = s["id"] if s else sid
         conn = mdb.connect()
         try:
-            items = history.incidents(conn, int(time.time()) - days * 86400, server=str(args.get("server_id") or ""))
+            items = history.incidents(conn, int(time.time()) - days * 86400, server=sid)
             if scope is not None:
                 import groups
                 sids, tids = groups.visible_server_ids(conn, scope), groups.visible_site_ids(conn, scope)
@@ -1359,6 +1386,9 @@ def tool_data(name, args, scope=None):
         import baseline
         import secscan
         sid = str(args.get("server_id") or "")
+        if sid:
+            s = server_by_ref(scope, sid)
+            sid = s["id"] if s else sid
         conn = mdb.connect()
         try:
             servers = [s for s in mdb.list_servers(conn, enabled_only=True) if (not sid or s["id"] == sid)
@@ -1482,7 +1512,13 @@ def context_data(ctx, scope=None):
     """Data injected with a page-summary request (saves the model a tool round-trip)."""
     ctx = str(ctx or "")
     if ctx == "overview":
-        return {"servers": tool_data("list_servers", {}, scope), "sites": tool_data("list_sites", {}, scope)}
+        return {"servers": tool_data("list_servers", {"overview": True}, scope), "sites": tool_data("list_sites", {}, scope)}
+    if ctx == "inventory":                         # small, always safe: the model learns the ids and names
+        latest = PROVIDERS["latest"](scope)
+        return {"servers": [{"id": s["id"], "name": s["name"], "conn_type": s.get("conn_type"),
+                             "online": bool(s.get("ok")), "error": s.get("error") or ""}
+                            for s in sorted(latest.values(), key=lambda x: (x.get("sort", 0), x["id"]))],
+                "sites": [{"name": x["name"], "url": x["url"]} for x in PROVIDERS["sites"](scope).get("sites", [])]}
     if ctx.startswith("server:"):
         return tool_data("server_status", {"server_id": ctx[7:]}, scope)
     if ctx == "history":
@@ -2055,7 +2091,9 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, s
         content = message
         scope_now = user_scope(username, role)
         data = context_data(ctx, scope_now) if ctx else None
-        if data is None and DATA_Q.search(message):
+        if data is None:                             # no page context: give the model a small inventory / live overview
+            data = context_data("overview" if DATA_Q.search(message) else "inventory", scope_now)
+        elif isinstance(data, dict) and data.get("error") and DATA_Q.search(message):
             data = context_data("overview", scope_now)
         if data is not None:
             content = message + "\n\n[Page data, JSON]\n" + _clip(data, 24000)
@@ -2127,11 +2165,13 @@ def _tool_call(conn, cfg, chat, tc, username, role, audit):
     """Executes one tool call. Returns the tool message dict (with _pending for held commands)."""
     fn = tc.get("function") or {}
     name = fn.get("name") or ""
-    try:
-        args = json.loads(fn.get("arguments") or "{}")
-        if not isinstance(args, dict):
+    args = fn.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args or "{}")
+        except ValueError:
             args = {}
-    except ValueError:
+    if not isinstance(args, dict):
         args = {}
     msg = {"role": "tool", "tool_call_id": tc.get("id") or ""}
     if name == "update_plan":                                # 1.6.8: agent plan, nothing runs
@@ -2193,6 +2233,11 @@ def _tool_call(conn, cfg, chat, tc, username, role, audit):
     sid, command = str(args.get("server_id") or ""), str(args.get("command") or "").strip()
     reason = str(args.get("reason") or "")[:500]
     server = mdb.get_server(conn, sid)
+    if not server and sid:                         # the model may pass the display name
+        server = next((x for x in mdb.list_servers(conn)
+                       if (x.get("name") or "").strip().lower() == sid.strip().lower()), None)
+        if server:
+            sid = server["id"]
     sc = user_scope(username, role)
     if server and sc is not None and not sc.sees(server):
         server = None                                   # outside this user's groups: treat as unknown
