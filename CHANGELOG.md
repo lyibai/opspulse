@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.31.0 — 19/12/2026
+
+- Reorganised system settings into Security & access, Appearance & data, Customization & AI, Operations and Integrations. Customization no longer has a separate navigation item. Fixed the frontend API object used by upgrade, external API and storage panels, and added the required step-up verification when creating an API token. Licence and collector-node panels remain product-line specific.
+  系统设置重组为安全与访问、外观与数据、定制与 AI、系统运维、接口集成五类，定制服务不再单独占用导航；修复升级、对外 API 和存储面板的前端接口对象，创建 API 令牌补齐二次验证。许可证与采集节点继续保留各产品线差异。
+- Added an AI designer for big screens. It builds an editable prompt from real objects, groups, alert counts and websites, removes credentials and sensitive URL parts, and supplies the four built-in demo layouts as validated references. New and update modes use the existing assistant and `save_screen`; an administrator must still approve every change.
+  监控大屏新增 AI 设计：根据真实对象、分组、告警数量和网站生成可编辑提示词，剔除凭据和敏感 URL 部分，以四块内置 demo 大屏作为经校验的参考样式；新建与修改均沿用 AI 助手和 `save_screen`，管理员审批后才保存。
+- Unified the platform, server-side Agent and client Agent release number to 2.31.0 on all three product lines.
+  三条产品线的平台、服务端 Agent 与客户端 Agent 统一为 2.31.0。
+
 ## 2.30.1 — 19/12/2026
 
 - Unified the platform and Agent release number to 2.30.1 across Standard, Scale 1000 and Scale 5000. Product-line limits and branch-specific scaling features are unchanged.
