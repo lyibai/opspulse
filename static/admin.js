@@ -455,7 +455,6 @@ function networkScanDlg(){
 
 /* 2.26: 定时扫描配置与变更记录 */
 async function discoveryProfilesDlg(after){
-  const probes = S.list.filter(x=>(x.conn_type === 'ssh' || x.conn_type === 'local') && x.enabled);
   let profiles = [], changes = [], unseen = 0;
   const d = M.dialog({title:'内网定时扫描', wide:true, html:`
     <div id="dp_changes"></div>
@@ -516,12 +515,6 @@ async function discoveryProfilesDlg(after){
           <option value="standard" ${!p || p.scope !== 'deep' ? 'selected' : ''}>标准</option>
           <option value="deep" ${p && p.scope === 'deep' ? 'selected' : ''}>深度</option></select></div>
         <div class="field"><label for="dp_excl">排除地址</label><input class="input mono" id="dp_excl" value="${p ? esc(p.exclude) : ''}" placeholder="可选"></div>
-        <div class="field"><label for="dp_prefix">名称前缀</label><input class="input" id="dp_prefix" maxlength="20" value="${p ? esc(p.prefix) : ''}" placeholder="可选"></div>
-      </div>
-      <div class="row3">
-        <div class="field"><label for="dp_group">加入分组</label><select class="input" id="dp_group">${groupOptions(p ? p.group_id : null)}</select></div>
-        <div class="field"><label for="dp_probe">采集位置</label><select class="input" id="dp_probe">
-          <option value="">平台直连</option>${probes.map(x=>`<option value="${esc(x.id)}" ${p && p.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}</option>`).join('')}</select></div>
         <div class="field"><label for="dp_comm">SNMP 团体字</label><input class="input mono" id="dp_comm" type="password"
           autocomplete="new-password" placeholder="${p && p.has_community ? '已保存，留空保持不变' : '可选，用于识别网络设备'}">
           <span class="hint">加密保存，接口不回显</span></div>
@@ -535,8 +528,7 @@ async function discoveryProfilesDlg(after){
       try{
         await M.api('/api/admin/discover/profiles', {id:p ? p.id : '', name:q('#dp_name').value.trim(),
           cidr:q('#dp_cidr').value.trim(), scope:q('#dp_scope').value, exclude:q('#dp_excl').value.trim(),
-          interval_hours:+q('#dp_int').value, prefix:q('#dp_prefix').value.trim(), group_id:q('#dp_group').value || null,
-          probe:q('#dp_probe').value, community:q('#dp_comm').value, enabled:q('#dp_enabled').checked});
+          interval_hours:+q('#dp_int').value, community:q('#dp_comm').value, enabled:q('#dp_enabled').checked});
         M.toast(p ? '配置已保存' : '已创建定时扫描配置');
         q('#dp_form').hidden = true; await load(); if(after) after();
       }catch(err){ if(!authFail(err)) q('#dp_msg').innerHTML = `<span style="color:var(--err)">${esc(err.message)}</span>`; }
