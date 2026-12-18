@@ -95,11 +95,11 @@ function lastHtml(s){
 }
 const SSH_CT = ['ssh', 'windows'];
 const SRV_METRICS = [                                   // 1.6.7 metrics that can be switched off per server
-  {k:'cpu', label:'CPU 使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp']},
-  {k:'mem', label:'内存使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp']},
-  {k:'disk', label:'磁盘使用率（每个分区，%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp']},
-  {k:'load', label:'负载（CPU 核数的倍数）', max:20, step:0.1, ct:['ssh', 'local']},
-  {k:'swap', label:'Swap / 页面文件使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local']}];
+  {k:'cpu', label:'CPU 使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp', 'agent']},
+  {k:'mem', label:'内存使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp', 'agent']},
+  {k:'disk', label:'磁盘使用率（每个分区，%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'snmp', 'agent']},
+  {k:'load', label:'负载（CPU 核数的倍数）', max:20, step:0.1, ct:['ssh', 'local', 'agent']},
+  {k:'swap', label:'Swap / 页面文件使用率（%）', max:100, step:1, ct:['ssh', 'windows', 'local', 'agent']}];
 const VENDORS = [['', '自动识别'], ['h3c', 'H3C'], ['huawei', '华为'], ['cisco', 'Cisco'], ['fortinet', '飞塔 FortiGate'], ['other', '其他（标准 MIB）']];
 /* v2.13 分组：管理员可选任意分组或“未分组”；分组管理员只能选自己管理的分组 */
 function groupOptions(cur){
@@ -119,6 +119,13 @@ function devChecks(sn){
 }
 function connCell(s){
   if(s.conn_type === 'local') return '<span class="badge info">本机</span>';
+  if(s.conn_type === 'agent'){
+    const a = s.agent || {};
+    const st = !a.id ? '<span class="badge warn">未接入</span>' : a.revoked ? '<span class="badge err">已吊销</span>'
+      : a.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">未上报</span>';
+    return `${st} <span class="badge">Agent</span> <span class="mono">${esc(a.ip || s.host || '')}</span>
+      <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · 平台拉取' : ' · 主动推送'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.ago != null ? ' · ' + M.fmtAgo(a.ago) + '上报' : ''}</span>`;
+  }
   if(s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine){
     const sn = s.snmp, db = sn.db, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
     const eng = (S.dbEngines || []).find(e=>e.id === db.engine);
@@ -159,7 +166,7 @@ function renderServerTable(){
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
       <button class="btn sm" type="button" data-act="test">测试</button>
       <button class="btn sm" type="button" data-act="edit">编辑</button>
-      ${['ssh', 'windows', 'local'].includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="discover" title="查找这台主机上的数据库、Web 服务、容器，单独加入监控">发现应用</button>' : ''}
+      ${['ssh', 'windows', 'local', 'agent'].includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="discover" title="查找这台主机上的数据库、Web 服务、容器，单独加入监控">发现应用</button>' : ''}
       ${SSH_CT.includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="deploy">部署公钥</button><button class="btn sm" type="button" data-act="trust">信任指纹</button>' : ''}
       <button class="btn sm" type="button" data-act="toggle">${s.enabled ? '停用' : '启用'}</button>
       <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`; }).join('');
@@ -263,7 +270,10 @@ function serverForm(s, pre){
         <label><input type="radio" name="f_ct" value="snmp" ${s.conn_type==='snmp'?'checked':''}> 网络设备（SNMP v2c）</label>
         <label><input type="radio" name="f_ct" value="device" ${s.conn_type==='device' && !isDb ?'checked':''}> 通用设备（UPS、打印机、NAS、BMC、电表等）</label>
         <label><input type="radio" name="f_ct" value="db" ${isDb ?'checked':''}> 数据库 / 缓存 / 中间件（MySQL、Oracle、Redis、MongoDB、ClickHouse 等 50 种）</label>
+        ${s.conn_type === 'agent' ? `<label><input type="radio" name="f_ct" value="agent" checked> 监控 Agent（被监控服务器主动上报）</label>` : ''}
         ${M.isAdmin() || s.conn_type === 'local' ? `<label><input type="radio" name="f_ct" value="local" ${s.conn_type==='local'?'checked':''}> 本机（监控平台所在服务器）</label>` : ''}</div></div>
+      <div id="agentHint" class="callout" hidden>这台服务器通过安装监控 Agent 接入，不需要给平台开 SSH 账号。地址、登录账号由 Agent 自己上报，
+        这里只改显示名称、分组、告警开关和阈值；重新安装或吊销密钥请到“监控 Agent”页。</div>
       <div id="winHint" class="callout" hidden>Windows Server 2019 及以上自带 OpenSSH Server（2016 需另装）。先按交接说明在 Windows 上开启 OpenSSH Server；
         自动部署公钥时，管理员账号写入 <span class="mono">C:\ProgramData\ssh\administrators_authorized_keys</span>，普通账号写入其用户目录下的 <span class="mono">.ssh\authorized_keys</span>。</div>
       <div id="snmpFields" hidden>
@@ -410,11 +420,12 @@ function serverForm(s, pre){
   const body = d.body, q = sel => body.querySelector(sel);
   const syncCt = ()=>{
     const ct = body.querySelector('input[name=f_ct]:checked').value;
-    q('#sshFields').hidden = !SSH_CT.includes(ct);
+    q('#sshFields').hidden = !SSH_CT.includes(ct) && ct !== 'agent';
     q('#snmpFields').hidden = ct !== 'snmp';
     q('#devFields').hidden = ct !== 'device';
     q('#dbFields').hidden = ct !== 'db';
-    q('#metricFields').hidden = !['ssh', 'windows', 'local', 'snmp'].includes(ct);
+    q('#metricFields').hidden = !['ssh', 'windows', 'local', 'snmp', 'agent'].includes(ct);
+    if(q('#agentHint')) q('#agentHint').hidden = ct !== 'agent';
     body.querySelectorAll('#metricFields tr[data-m]').forEach(tr=>{ const m = SRV_METRICS.find(x=>x.k === tr.dataset.m); tr.hidden = !m.ct.includes(ct); });
     if(ct === 'db') loadDb();
     q('#winHint').hidden = ct !== 'windows';
@@ -486,7 +497,10 @@ function serverForm(s, pre){
       else{ v.snmp.items_on = []; v.snmp.thr = {}; }
       if(n('#f_dmbp') || n('#f_dmbu')) v.snmp.modbus = {port: parseInt(n('#f_dmbp'), 10) || 502, unit: n('#f_dmbu') === '' ? 1 : parseInt(n('#f_dmbu'), 10)};
     }
-    if(['ssh', 'windows', 'local', 'snmp'].includes(ct)){             // 1.6.7 chosen metrics + own thresholds
+    if(ct === 'agent'){
+      v.host = s.host || v.host; v.port = s.port || 22; v.user = ''; v.jump = '';
+    }
+    if(['ssh', 'windows', 'local', 'snmp', 'agent'].includes(ct)){             // 1.6.7 chosen metrics + own thresholds
       const thr = {off: []};
       body.querySelectorAll('#metricFields tr[data-m]').forEach(tr=>{
         const k = tr.dataset.m, w = tr.querySelector('[data-mw]').value.trim(), c = tr.querySelector('[data-mc]').value.trim(), dv = (S.thrDef || {})[k] || [];
@@ -1962,4 +1976,127 @@ M.views.account = {
     });
   }
 };
+
+/* ============================== 监控 Agent（1.7） ============================== */
+const HA = {el:null, data:null, install:{}};
+M.views.hostagent = {
+  async enter(el){ HA.el = el; await haLoad(); }
+};
+async function haLoad(){
+  const r = await guard(()=>M.api('/api/admin/hostagent'));
+  if(!r) return;
+  HA.data = r; HA.install = r.install || {}; haRender();
+}
+function haState(a){
+  if(a.revoked) return '<span class="badge err">已吊销</span>';
+  return a.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">未上报</span>';
+}
+function haCmd(label, key, placeholder){
+  const text = (HA.install[key] || '').replace(/__TOKEN__/g, placeholder);
+  return `<div class="field"><label>${label}</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(text)}</code>
+    <button class="btn" type="button" data-copy="${key}">复制</button></div></div>`;
+}
+function haRender(){
+  const r = HA.data;
+  const tokRows = (r.tokens || []).map(t=>{
+    const st = t.active ? '<span class="badge ok">可用</span>' : t.revoked ? '<span class="badge muted">已吊销</span>'
+      : t.expired ? '<span class="badge muted">已过期</span>' : '<span class="badge muted">已用完</span>';
+    return `<tr>
+      <td data-l="名称">${esc(t.name || '')}</td>
+      <td data-l="状态">${st}</td>
+      <td data-l="创建">${M.fmtFull(t.created_at)}<span class="sub">${esc(t.created_by || '')}</span></td>
+      <td data-l="有效期至">${t.expires ? M.fmtFull(t.expires) : '长期'}</td>
+      <td data-l="已用">${t.used} / ${t.uses}</td>
+      <td class="actions">${t.active ? `<button class="btn sm danger" type="button" data-tok="${esc(t.id)}">吊销</button>` : ''}</td></tr>`;
+  }).join('');
+  const agentRows = (r.agents || []).map(a=>`<tr>
+    <td data-l="状态">${haState(a)} ${a.mode === 'pull' ? '<span class="badge">拉取</span>' : ''}</td>
+    <td data-l="服务器"><b>${esc(a.server_name || a.name || a.server_id)}</b><span class="sub mono">${esc(a.server_id)}</span></td>
+    <td data-l="系统">${esc(a.os || '-')}<span class="sub">${esc(a.arch || '')}${a.kernel ? ' · ' + esc(a.kernel) : ''}</span></td>
+    <td data-l="版本">${esc(a.agent_version || '-')}</td>
+    <td data-l="地址">${esc(a.ip || '-')}</td>
+    <td data-l="最近上报">${a.last_seen ? M.fmtFull(a.last_seen) : '从未'}<span class="sub">${a.ago != null ? M.fmtAgo(a.ago) : ''}${a.reports ? ' · 共 ' + a.reports + ' 次' : ''}</span></td>
+    <td class="actions"><div class="btn-group" style="justify-content:flex-end">
+      <button class="btn sm" type="button" data-open="${esc(a.server_id)}">监控对象</button>
+      ${a.server_enabled === 0 ? '<span class="badge muted">已停用</span>' : ''}
+      ${a.revoked ? '' : `<button class="btn sm danger" type="button" data-agent="${esc(a.id)}">吊销密钥</button>`}
+    </div></td></tr>`).join('');
+  HA.el.innerHTML = `
+    <div class="section"><div class="section-head"><h2>接入令牌</h2>
+      <div class="tools"><button class="btn primary" type="button" id="haNew">＋ 生成接入令牌</button></div></div>
+      <div class="panel table-wrap"><table class="tbl stack">
+        <thead><tr><th>名称</th><th>状态</th><th>创建</th><th>有效期至</th><th>已用</th><th class="actions">操作</th></tr></thead>
+        <tbody>${tokRows || '<tr><td colspan="6" class="empty">还没有接入令牌。生成后把安装命令贴到被监控服务器上执行即可。</td></tr>'}</tbody></table></div>
+      <p class="muted" style="font-size:12px;margin-top:8px">令牌只在生成时显示一次，平台只保存哈希。默认 24 小时有效、可安装 1 台；一台服务器一个令牌，用完或过期后重新生成。</p>
+    </div>
+    <div class="section"><div class="section-head"><h2>安装 Agent</h2></div>
+      <div class="panel panel-pad">
+        <p class="muted" style="font-size:12.5px">在要监控的服务器上以 root / 管理员执行。下面的命令里 <span class="mono">&lt;令牌&gt;</span> 需要换成刚生成的接入令牌；
+          生成令牌时会直接给出填好令牌的完整命令。</p>
+        ${haCmd('Linux / FreeBSD / macOS · 主动上报（推荐）', 'linux', '<令牌>')}
+        ${haCmd('Linux / FreeBSD / macOS · 平台拉取（Agent 监听 9100）', 'linux_pull', '<令牌>')}
+        ${haCmd('Windows Server 2016 及以上 · 管理员 PowerShell', 'windows', '<令牌>')}
+        <details class="dev-more"><summary>离线安装（服务器不能访问外网）</summary>
+          <pre class="mono db-example">${esc((HA.install.offline || '').replace(/__TOKEN__/g, '<令牌>'))}</pre></details>
+        <div class="callout" style="margin-top:10px">Agent 只读采集，不需要给平台开 SSH 账号或数据库只读账号；采集结果用 HTTPS 上报（失败时本地暂存、恢复后补发）。
+          拉取模式由平台每 5 分钟来取一次，请只在可信网络 / VPN 内使用，并在防火墙上限制来源地址。</div>
+      </div></div>
+    <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
+      <div class="panel table-wrap"><table class="tbl stack">
+        <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
+        <tbody>${agentRows || '<tr><td colspan="7" class="empty">还没有 Agent 接入。生成接入令牌并安装后，这里会自动出现。</td></tr>'}</tbody></table></div>
+      <p class="muted" style="font-size:12px;margin-top:8px">Agent 注册时会自动在“监控对象”里建一条记录，总览、历史、告警、周报、分组权限都与其他服务器一样使用。
+        “未上报”超过 2 个采集周期会显示为离线并触发告警。</p>
+    </div>`;
+  HA.el.querySelector('#haNew').addEventListener('click', haNewToken);
+  HA.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
+    const text = (HA.install[b.dataset.copy] || '').replace(/__TOKEN__/g, '<令牌>');
+    if(text) copyText(text);
+  }));
+  HA.el.querySelectorAll('[data-tok]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('吊销接入令牌', '吊销后不能再用于安装新 Agent；已经安装的 Agent 不受影响。', '吊销', true)) return;
+    if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tok + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
+  }));
+  HA.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；需要重新生成接入令牌、重新安装 Agent 才能恢复。', '吊销', true)) return;
+    if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
+  }));
+  HA.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
+    location.hash = '#/servers?edit=' + encodeURIComponent(b.dataset.open);
+  }));
+}
+function haNewToken(){
+  const d = M.dialog({title:'生成接入令牌', html:`
+    <div class="field"><label for="ha_name">用途备注</label><input class="input" id="ha_name" maxlength="40" placeholder="如 生产 Web 服务器"></div>
+    <div class="row2">
+      <div class="field"><label for="ha_hours">有效期（小时）</label><input class="input" id="ha_hours" type="number" min="1" max="2160" value="24"></div>
+      <div class="field"><label for="ha_uses">可安装台数</label><input class="input" id="ha_uses" type="number" min="1" max="50" value="1">
+        <span class="hint">一台服务器一个令牌，便于单独吊销</span></div>
+    </div>
+    <div class="form-err" id="ha_err"></div>`,
+    buttons:[{label:'取消'}, {label:'生成', cls:'primary', onClick: async (dd, btn)=>{
+      const err = dd.body.querySelector('#ha_err'); err.textContent = '';
+      btn.disabled = true;
+      try{
+        const r = await M.api('/api/admin/hostagent/tokens', {name: dd.body.querySelector('#ha_name').value.trim(),
+          hours: Number(dd.body.querySelector('#ha_hours').value) || 24, uses: Number(dd.body.querySelector('#ha_uses').value) || 1});
+        dd.close(); haShowToken(r.token, r.install); haLoad();
+      }catch(e){ if(!authFail(e)) err.textContent = e.message; }
+      finally{ btn.disabled = false; }
+    }}]});
+  return d;
+}
+function haShowToken(tok, install){
+  const fill = s => String(s || '').replace(/__TOKEN__/g, tok);
+  const d = M.dialog({title:'接入令牌（只显示这一次）', wide:true, html:`
+    <div class="callout warn">关闭后令牌不再显示，请立即复制并妥善保管。令牌：<span class="mono" style="word-break:break-all">${esc(tok)}</span></div>
+    <div class="field"><label>Linux / FreeBSD / macOS</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.linux))}</code>
+      <button class="btn" type="button" data-ha="linux">复制</button></div></div>
+    <div class="field"><label>Windows（管理员 PowerShell）</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.windows))}</code>
+      <button class="btn" type="button" data-ha="windows">复制</button></div></div>
+    <p class="hint">安装完成后约 1 分钟，这台服务器会自动出现在“监控对象”和本页列表中；linux 命令已包含自动安装开机服务。</p>`,
+    buttons:[{label:'完成', cls:'primary'}]});
+  d.body.querySelectorAll('[data-ha]').forEach(b=>b.addEventListener('click', ()=>copyText(fill(install[b.dataset.ha]))));
+  return d;
+}
 })();

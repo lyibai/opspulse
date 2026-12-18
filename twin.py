@@ -84,7 +84,7 @@ def kind_of(server):
 
     def has(*words):
         return any(w in probe for w in words)
-    if ct in ("ssh", "windows"):
+    if ct in ("ssh", "windows", "agent"):
         return "server"
     if ct == "snmp":
         if has("fw", "firewall", "防火墙", "fortigate", "asa"):

@@ -34,11 +34,11 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.0.15"
+VERSION = "2.1.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
-CONN_TYPES = ("ssh", "local", "windows", "snmp", "device")
+CONN_TYPES = ("ssh", "local", "windows", "snmp", "device", "agent")
 PROBED_TYPES = ("snmp", "device")       # polled from here or through a probe; settings in the `snmp` column
 SSH_TYPES = ("ssh", "windows")          # reached over SSH with the monitoring key (jump host, host key, deploy key)
 SNMP_VENDORS = ("", "h3c", "huawei", "cisco", "fortinet", "other")
@@ -255,6 +255,8 @@ def init_db():
     import tickets
     tickets.ensure_schema(conn)
     screens.ensure_schema(conn)
+    import hostagent                              # 1.7: installed agents, tokens
+    hostagent.ensure_schema(conn)
     import rollup                                 # 1.5.0: long-term trend summaries
     rollup.ensure_schema(conn)
     import twin                                   # 1.6.0: digital twin
@@ -458,7 +460,9 @@ def clean_server(data, existing_id=None):
         raise ValidationError("端口必须在 1~65535 之间")
     s["port"] = port
     user = str(data.get("user", "root") or "").strip()
-    if ct in PROBED_TYPES:
+    if ct == "agent":
+        user = ""                                 # 1.7: the agent reports on its own, no login account is stored
+    elif ct in PROBED_TYPES:
         user = ""
     elif ct == "windows":
         user = user or "Administrator"
@@ -473,6 +477,8 @@ def clean_server(data, existing_id=None):
         if not m or (m.group(3) and not 1 <= int(m.group(3)) <= 65535):
             raise ValidationError("跳板机格式应为 账号@地址:端口，如 root@jump.example.com:22")
     else:
+        jump = ""
+    if ct == "agent":
         jump = ""
     s["jump"] = jump
     note = str(data.get("note", "") or "").strip()
@@ -1211,6 +1217,9 @@ def public_key():
 
 
 def test_connection(server):
+    if server["conn_type"] == "agent":                 # 1.7: online means "reported recently", no SSH involved
+        import hostagent
+        return hostagent.agent_status(server)
     if server["conn_type"] == "device":
         import snmp_probe
         return snmp_probe.test_device(server)

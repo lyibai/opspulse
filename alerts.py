@@ -267,7 +267,7 @@ def evaluate(server, snap, thr, now=None):
     except (TypeError, ValueError):
         load, cores = 0.0, 1
     ratio = load / cores
-    lv = _grade(ratio, thr["load"]) if server.get("conn_type") in ("ssh", "local", None) and "load" not in off else None
+    lv = _grade(ratio, thr["load"]) if server.get("conn_type") in ("ssh", "local", "agent", None) and "load" not in off else None
     if lv:
         out.append({"key": "load", "lv": lv, "t": "负载 %.2f，为 CPU 核数的 %.1f 倍（%d 核，阈值 %g 倍）" % (load, ratio, cores, thr["load"][0 if lv == "warn" else 1])})
     watched = mdb.watch_of(server)
@@ -294,6 +294,13 @@ def evaluate(server, snap, thr, now=None):
                             else "VPN 隧道 %s 不存在（状态：%s）" % (name, st)})
     if d.get("kind") == "device":                                                       # v2.12 generic devices
         out += device_alerts(d)
+    for db in d.get("databases") or []:                                                 # 1.7: databases found by the agent
+        if db.get("ok") is False:
+            out.append({"key": "agentdb:%s:%s" % (db.get("engine"), db.get("port")), "lv": "crit",
+                        "t": "数据库 %s（端口 %s）不可用：%s" % (db.get("label") or db.get("engine"), db.get("port"),
+                                                          db.get("error") or "连接失败")})
+    for name in (d.get("failed_services") or [])[:10]:                                  # 1.7: systemd units in failed state
+        out.append({"key": "failed:" + str(name), "lv": "warn", "t": "服务 %s 启动失败" % str(name).replace(".service", "")})
     if d.get("reboot_pending"):
         out.append({"key": "reboot", "lv": "info", "t": "Windows 更新后等待重启"})
     if "passwordauthentication yes" in str(d.get("auth") or "").lower():

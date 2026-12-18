@@ -22,6 +22,7 @@ from datetime import datetime
 
 import alerts
 import baseline
+import hostagent
 import secscan
 import storage
 import snmp_probe
@@ -381,6 +382,8 @@ def win_collect(server):
 
 def collect_one(server):
     try:
+        if server["conn_type"] == "agent":                  # 1.7: pull mode only; push agents write their own snapshots
+            return hostagent.poll_agent(server)
         if server["conn_type"] == "windows":
             return win_collect(server)
         if server["conn_type"] in mdb.PROBED_TYPES:
@@ -391,11 +394,40 @@ def collect_one(server):
 
 
 def due_servers():
-    """Objects the central collector collects: enabled, within the licence, not assigned to a collector node (2.0)."""
+    """Objects the central collector collects: enabled, within the licence, not assigned to a collector node (2.0);
+    pushed agents write their own snapshots, so they are not dispatched."""
     conn = mdb.connect()
     try:
         servers = mdb.list_servers(conn, enabled_only=True)
-        return [x for x in licensing.allowed(servers, conn) if not x.get("node")]
+        servers = licensing.allowed(servers, conn)
+        modes = hostagent.modes(conn) if any(s["conn_type"] == "agent" for s in servers) else {}
+        return [x for x in servers if not x.get("node")
+                and (x["conn_type"] != "agent" or modes.get(x["id"]) == "pull")]
+    finally:
+        conn.close()
+
+
+def mark_pushed_agents(ts):
+    """超过 2 个周期没有上报的推送模式 Agent 记一次失败快照，离线告警照常工作。"""
+    conn = mdb.connect()
+    try:
+        servers = [s for s in licensing.allowed(mdb.list_servers(conn, enabled_only=True), conn)
+                   if s["conn_type"] == "agent"]
+        if not servers:
+            return
+        modes = hostagent.modes(conn)
+        c = conn.cursor()
+        for s in servers:
+            if modes.get(s["id"]) == "pull":
+                continue
+            try:
+                msg = hostagent.maybe_mark_offline(c, s, ts)
+            except Exception as e:
+                print("agent check error:", e, flush=True)
+                continue
+            if msg:
+                print("[%s] %s FAIL %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"), s["id"], msg), flush=True)
+        conn.commit()
     finally:
         conn.close()
 
@@ -471,6 +503,10 @@ class Scheduler(object):
         self._ensure_pool(len(servers))
         self.round_no += 1
         ts = int(time.time())
+        try:
+            mark_pushed_agents(ts)
+        except Exception as e:
+            print("agent check error:", e, flush=True)
         self.round_ts, self.round_futs = ts, []
         skipped = 0
         for s in servers:
