@@ -12,6 +12,9 @@
   * 数据库发现：按进程、监听端口和协议探测（MySQL 握手 / Redis INFO / Memcached stats / MongoDB /
     PostgreSQL / ClickHouse / Elasticsearch）。能免密读到内部指标就读（root 本机、debian.cnf、
     ~/.my.cnf、未设密码的 Redis），读不到只报告“需要认证”，不会尝试口令。
+  * SQLite 发现：SQLite 是文件数据库，没有进程和端口，按配置目录（默认 /opt、/srv、/data、/var/lib、
+    /var/www、/www、/home）查找 .db / .sqlite / .sqlite3，校验文件头后只读打开统计表数量，
+    不上报文件内容，也不会修改数据库。
   * 只用固定的命令白名单，不经过 shell；不记录任何口令。
 
 用法
@@ -35,6 +38,10 @@ import platform
 import re
 import socket
 import socketserver
+try:
+    import sqlite3
+except ImportError:                 # 极简系统可能裁掉了 sqlite3 模块，此时只上报文件不打开
+    sqlite3 = None
 import ssl
 import struct
 import subprocess
@@ -1409,6 +1416,104 @@ def discover_databases(procs, ports, cfg):
     return out
 
 
+# ------------------------------------------------------------------ SQLite 文件发现
+SQLITE_SUFFIX = (".db", ".sqlite", ".sqlite3")
+SQLITE_SKIP = {"node_modules", ".git", ".svn", ".hg", "__pycache__", "proc", "sys", "dev",
+               "run", "snap", "docker", "containers", "overlay2", "lost+found"}
+SQLITE_MAX_FILES = 60
+SQLITE_MAX_DEPTH = 4
+SQLITE_RESCAN = 1800                       # 默认半小时扫一次，避免每轮采集都遍历目录
+_sqlite_cache = {"ts": 0.0, "dirs": (), "files": []}
+
+
+def _sqlite_dirs(cfg):
+    want = cfg.get("sqlite_dirs") if isinstance(cfg.get("sqlite_dirs"), list) else []
+    want = [str(x).strip() for x in want if str(x).strip()]
+    if want:
+        return want
+    if IS_WIN:
+        return [r"C:\ProgramData", r"C:\inetpub", r"C:\Users"]
+    return ["/opt", "/srv", "/data", "/var/lib", "/var/www", "/www", "/home"]
+
+
+def _sqlite_entry(path):
+    entry = {"engine": "sqlite", "label": "SQLite", "path": path, "size": 0, "wal": 0, "shm": 0,
+             "mtime": 0, "tables": 0, "ok": None, "error": ""}
+    try:
+        st = os.stat(path)
+        entry["size"], entry["mtime"] = int(st.st_size), int(st.st_mtime)
+        for suffix, key in (("-wal", "wal"), ("-shm", "shm")):
+            try:
+                entry[key] = int(os.stat(path + suffix).st_size)
+            except OSError:
+                entry[key] = 0
+    except OSError as e:
+        entry["error"] = str(e)
+        return entry
+    if sqlite3 is None:
+        entry["error"] = "Python 缺少 sqlite3 模块"
+        return entry
+    try:
+        from urllib.request import pathname2url
+        conn = sqlite3.connect("file:%s?mode=ro" % pathname2url(path), uri=True, timeout=2)
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()
+            entry["tables"] = int(row[0]) if row else 0
+            entry["ok"] = True
+        finally:
+            conn.close()
+    except Exception as e:                      # 打不开只记录原因（权限、加密库等）
+        entry["ok"] = False
+        entry["error"] = "%s: %s" % (type(e).__name__, e)
+    return entry
+
+
+def discover_sqlite(cfg=None, limit=SQLITE_MAX_FILES):
+    """文件型数据库没有进程和端口，按目录找 SQLite 文件；只读打开，不上报内容。"""
+    cfg = cfg or {}
+    roots = _sqlite_dirs(cfg)
+    try:
+        ttl = int(cfg.get("sqlite_interval") or SQLITE_RESCAN)
+    except (TypeError, ValueError):
+        ttl = SQLITE_RESCAN
+    ttl = max(60, min(86400, ttl))
+    now = time.time()
+    if _sqlite_cache["dirs"] == tuple(roots) and now - _sqlite_cache["ts"] < ttl:
+        return [dict(x) for x in _sqlite_cache["files"]][:limit]
+    out, seen = [], set()
+    for root in roots:
+        if len(out) >= limit or not os.path.isdir(root):
+            continue
+        base = os.path.abspath(root).rstrip(os.sep)
+        for cur, subdirs, files in os.walk(root, followlinks=False):
+            depth = cur.rstrip(os.sep).count(os.sep) - base.count(os.sep)
+            subdirs[:] = sorted(x for x in subdirs if x.lower() not in SQLITE_SKIP and not x.startswith("."))
+            if depth >= SQLITE_MAX_DEPTH:
+                subdirs[:] = []
+            for fn in sorted(files):
+                if not fn.lower().endswith(SQLITE_SUFFIX):
+                    continue
+                path = os.path.abspath(os.path.join(cur, fn))
+                if path in seen:
+                    continue
+                seen.add(path)
+                try:
+                    if not os.path.isfile(path):
+                        continue
+                    with open(path, "rb") as f:             # 防止把普通文件当成数据库
+                        if f.read(16) != b"SQLite format 3\x00":
+                            continue
+                except OSError:
+                    continue
+                out.append(_sqlite_entry(path))
+                if len(out) >= limit:
+                    break
+            if len(out) >= limit:
+                break
+    _sqlite_cache.update({"ts": now, "dirs": tuple(roots), "files": [dict(x) for x in out]})
+    return out
+
+
 # ------------------------------------------------------------------ 采集入口
 def collect(cfg=None):
     cfg = cfg or {}
@@ -1454,6 +1559,7 @@ def collect(cfg=None):
         d["containers"] = containers()
         d["apps"] = discover_apps(procs, ports)
         d["databases"] = discover_databases(procs, ports, cfg)
+        d["sqlite"] = discover_sqlite(cfg)
         d["watch"] = watch_states(cfg)
         d["reboot_pending"] = reboot_pending()
         d["stopped_auto"] = []
@@ -1939,8 +2045,10 @@ def cmd_discover(args):
     ports = listening_ports(procs)
     apps = discover_apps(procs, ports)
     dbs = discover_databases(procs, ports, cfg)
+    sqlite_files = discover_sqlite(cfg)
     if args.json:
-        print(json.dumps({"apps": apps, "databases": dbs, "ports": ports[:100]}, ensure_ascii=False, indent=2))
+        print(json.dumps({"apps": apps, "databases": dbs, "sqlite": sqlite_files, "ports": ports[:100]},
+                         ensure_ascii=False, indent=2))
         return 0
     print("应用：")
     for a in apps:
@@ -1954,6 +2062,12 @@ def cmd_discover(args):
             "" if d.get("ok") else (d.get("error") or "")))
     if not dbs:
         print("  没有识别到数据库")
+    print("SQLite 文件：")
+    for d in sqlite_files:
+        print("  %-60s %8.1f MB  表 %-4s %s" % (d["path"], d["size"] / 1048576.0, d["tables"] or "-",
+                                                d["error"] or ("正常" if d["ok"] else "")))
+    if not sqlite_files:
+        print("  没有找到 SQLite 文件")
     return 0
 
 
