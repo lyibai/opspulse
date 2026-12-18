@@ -253,7 +253,8 @@ const MIC_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" str
 const SPK_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 7.5a3.6 3.6 0 0 1 0 5"/></svg>';
 const SPK_OFF_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 8l4 4m0-4l-4 4"/></svg>';
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const V = {rec:null, recording:false, stt:!!SR, tts:'speechSynthesis' in window,
+const V = {rec:null, recording:false, stt:!!SR,
+  tts:'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window,
   auto:(function(){ try{ return localStorage.getItem('mon_ai_autospeak') === '1'; }catch(e){ return false; } })(),
   speaking:false, speakKey:'', lastAuto:''};
 function voiceLang(){ return L() === 'en' ? 'en-AU' : 'zh-CN'; }
@@ -267,7 +268,7 @@ function clearSpeakUI(){
   document.querySelectorAll('.ai-speak.on').forEach(b=>{ b.classList.remove('on');
     b.setAttribute('aria-label', tt('朗读', 'Read aloud')); b.title = tt('朗读', 'Read aloud'); });
 }
-function stopSpeak(){ if(V.tts) try{ window.speechSynthesis.cancel(); }catch(e){} clearSpeakUI(); }
+function stopSpeak(){ V.speakGen = (V.speakGen || 0) + 1; if(V.tts) try{ window.speechSynthesis.cancel(); }catch(e){} clearSpeakUI(); }
 function markSpeakUI(){
   if(!V.speaking) return;
   document.querySelectorAll('.ai-speak').forEach(b=>{
@@ -276,17 +277,61 @@ function markSpeakUI(){
       b.setAttribute('aria-label', tt('停止朗读', 'Stop reading')); b.title = tt('停止朗读', 'Stop reading'); }
   });
 }
+function pickVoice(lang){
+  try{
+    const vs = window.speechSynthesis.getVoices() || [], pre = String(lang || '').slice(0, 2).toLowerCase();
+    return vs.find(v=>v.lang === lang) || vs.find(v=>String(v.lang || '').toLowerCase().slice(0, 2) === pre) || null;
+  }catch(e){ return null; }
+}
+function speechChunks(text){
+  const s = String(text || '').replace(/\s+/g, ' ').trim(); if(!s) return [];
+  const out = []; let buf = '';
+  for(const ch of s){
+    buf += ch;
+    if(buf.length >= 220 || /[。！？；.!?;]/.test(ch)){ if(buf.trim()) out.push(buf.trim()); buf = ''; }
+  }
+  if(buf.trim()) out.push(buf.trim());
+  return out;
+}
+function lastAnswer(){
+  const items = (A.data && A.data.items) || [];
+  for(let i = items.length - 1; i >= 0; i--) if(items[i].t === 'ai' && items[i].text) return items[i].text;
+  return '';
+}
 function speakText(text){
   if(!V.tts){ M.toast(tt('当前浏览器不支持语音朗读', 'Speech playback is not supported in this browser'), 'err'); return; }
   const txt = plainText(text).slice(0, 12000); if(!txt) return;
+  const parts = speechChunks(txt); if(!parts.length) return;
   stopSpeak();
-  try{
-    const u = new SpeechSynthesisUtterance(txt); u.lang = voiceLang(); u.rate = 1; u.pitch = 1;
-    V.speaking = true; V.speakKey = txt.slice(0, 120);
-    u.onend = u.onerror = clearSpeakUI;
-    window.speechSynthesis.speak(u);
-    markSpeakUI();
-  }catch(e){ clearSpeakUI(); M.toast(e.message, 'err'); }
+  const gen = V.speakGen = (V.speakGen || 0) + 1;
+  V.speaking = true; V.speakKey = txt.slice(0, 120);
+  let i = 0, started = false;
+  const next = ()=>{
+    if(!V.speaking || gen !== V.speakGen) return;
+    if(i >= parts.length){ clearSpeakUI(); return; }
+    try{
+      const u = new SpeechSynthesisUtterance(parts[i++]);
+      u.lang = voiceLang(); u.rate = 1; u.pitch = 1;
+      const v = pickVoice(u.lang); if(v) u.voice = v;
+      u.onstart = ()=>{ if(gen === V.speakGen) started = true; };
+      u.onend = ()=>{ if(gen === V.speakGen) next(); };
+      u.onerror = ev=>{ if(gen !== V.speakGen || (ev && (ev.error === 'canceled' || ev.error === 'interrupted'))) return; clearSpeakUI(); };
+      window.speechSynthesis.speak(u);
+    }catch(e){ clearSpeakUI(); M.toast(e.message, 'err'); }
+  };
+  const start = ()=>{
+    try{ window.speechSynthesis.resume(); }catch(e){}
+    next(); markSpeakUI();
+    setTimeout(()=>{ if(V.speaking && !started && !window.speechSynthesis.speaking && !window.speechSynthesis.pending){
+      clearSpeakUI(); M.toast(tt('浏览器没有开始朗读，请检查系统语音和静音设置', 'The browser did not start reading; check the system voice and silent mode'), 'err');
+    } }, 1500);
+  };
+  if(!(window.speechSynthesis.getVoices() || []).length && 'onvoiceschanged' in window.speechSynthesis){
+    let fired = false;
+    const h = ()=>{ if(fired) return; fired = true; try{ window.speechSynthesis.onvoiceschanged = null; }catch(e){} start(); };
+    try{ window.speechSynthesis.onvoiceschanged = h; }catch(e){}
+    setTimeout(h, 600);
+  }else start();
 }
 function speakButtonClick(btn){
   if(V.speaking && btn.classList.contains('on')){ stopSpeak(); return; }
@@ -305,9 +350,15 @@ function autoSpeakIfNew(){
 function toggleAuto(){
   V.auto = !V.auto;
   try{ localStorage.setItem('mon_ai_autospeak', V.auto ? '1' : '0'); }catch(e){}
-  if(!V.auto) stopSpeak();
   updateVoiceButtons();
-  M.toast(V.auto ? tt('已开启：新回复自动朗读', 'On: new replies are read aloud') : tt('已关闭自动朗读', 'Auto-read off'));
+  if(V.auto){
+    const last = lastAnswer();
+    if(last){ V.lastAuto = plainText(last).slice(0, 120); speakText(last); }
+    else M.toast(tt('已开启：新回复自动朗读', 'On: new replies are read aloud'));
+  }else{
+    stopSpeak();
+    M.toast(tt('已关闭自动朗读', 'Auto-read off'));
+  }
 }
 function stopRecording(){
   if(V.rec){ try{ V.rec.stop(); }catch(e){} }
@@ -355,6 +406,7 @@ function chatShell(){
       <button type="button" class="ai-hbtn ai-list-btn" data-list aria-label="对话列表" title="对话列表">${LIST_SVG}</button>
       <b class="ai-title" id="aiTitle"></b>
       <span class="ai-model" id="aiModelChip"></span>
+      <button type="button" class="ai-hbtn ai-voice-toggle" id="aiAutoToggle" aria-label="自动朗读" title="自动朗读">${SPK_OFF_SVG}</button>
       <button type="button" class="ai-hbtn" data-export aria-label="导出对话" title="导出对话（Markdown）">${EXPORT_SVG}</button>
       <button type="button" class="ai-hbtn" data-new aria-label="新对话" title="新对话">${NEW_SVG}</button></div>
     <div class="ai-msgs" id="aiMsgs"></div>
@@ -368,7 +420,7 @@ function chatShell(){
         <button type="button" class="ai-attach ai-mic" id="aiMic" aria-label="语音输入" title="语音输入">${MIC_SVG}</button>
         <button type="submit" class="ai-send" id="aiSend" aria-label="发送" title="发送">${SEND_SVG}</button>
       </div>
-      <div class="ai-foot"><div class="ai-note" id="aiNote"></div><button type="button" class="ai-voice-toggle" id="aiAutoToggle" aria-label="自动朗读" title="自动朗读">${SPK_OFF_SVG}</button></div>
+      <div class="ai-foot"><div class="ai-note" id="aiNote"></div></div>
     </form>`;
   const ta = $('aiText');
   $('aiForm').addEventListener('submit', e=>{ e.preventDefault();
@@ -611,7 +663,7 @@ function itemHtml(it){
   if(it.t === 'user') return `<div class="ai-msg me"><div class="bubble">${(it.files || []).length ? `<div class="ai-msg-files">${it.files.map(f=>f.kind === 'image'
       ? `<a class="ai-mimg" href="/api/ai/files/${esc(f.id)}/raw" target="_blank" rel="noopener"><img src="/api/ai/files/${esc(f.id)}/raw" alt="${esc(f.name)}" loading="lazy"></a>`
       : `<span class="ai-fchip sm" title="${esc(f.note || '')}"><i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i><span class="ai-fname" data-i18n-skip>${esc(f.name)}</span><span class="ai-fmeta">${fmtSize(f.size)}</span></span>`).join('')}</div>` : ''}${secChips(esc(it.text))}</div>${it.redacted ? `<div class="ai-redacted">🔒 ${esc(tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文；配置完成后建议删除这条对话', it.redacted + ' secret(s) hidden automatically; the AI never sees them. Delete this chat when you are done'))}</div>` : ''}</div>`;
-  if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md">${md(it.text)}</div><button type="button" class="ai-speak" data-speak title="朗读" aria-label="朗读">${SPK_SVG}</button></div>`;
+  if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md"><button type="button" class="ai-speak" data-speak title="朗读" aria-label="朗读">${SPK_SVG}</button>${md(it.text)}</div></div>`;
   if(CONFIG_TOOLS[it.name]) return configCard(it);
   if(it.name !== 'run_command'){
     const g = it.args || {}, sid = g.server_id || g.host || '', extra = g.oid || g.path || g.url || (g.fc ? 'FC' + g.fc + ' @' + g.addr : '');
@@ -866,7 +918,10 @@ async function onClick(e){
     return;
   }
   if((b = t.closest('[data-open]'))){ setListOpen(false); openChat(b.dataset.open); return; }
-  if((b = t.closest('[data-quick]'))){ const q = QUICK[+b.dataset.quick]; ask(tt(q.zh, q.en), ''); return; }
+  if((b = t.closest('[data-quick]'))){
+    const i = +b.dataset.quick, q = QUICK[i], ctx = ['overview', 'overview', 'history', 'overview', 'overview'][i] || 'overview';
+    ask(tt(q.zh, q.en), ctx); return;
+  }
   if((b = t.closest('[data-speak]'))){ speakButtonClick(b); return; }
   if(t.closest('[data-stop]')){ stopChat(); return; }
   if((b = t.closest('[data-retry]'))){                     // 1.6.8: run the last turn again

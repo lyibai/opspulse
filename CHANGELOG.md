@@ -3,6 +3,17 @@
 Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
 三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
 
+## Standard 1.6.11 · Scale 1000 1.7.11 · Scale 5000 2.0.10 — 18/12/2026
+
+- AI assistant: the read-aloud control moved to the chat header and reads the current answer immediately; longer replies are read in chunks with a voice that matches the interface language, and playback failures show a clear message. Data questions without page context get a live overview, and the assistant is told to call the matching tool before saying there is no data.
+  AI 助手：朗读开关移到对话顶部，开启时立即朗读当前回答；长回答分段朗读并匹配界面语言音色，播放失败会给出提示。没有页面上下文的数据问题会自动带上实时概览，并强制先调用对应工具再回答“没有数据”。
+- Discovery: `ss` listening-port parsing keeps the process name (both output layouts), databases on the same engine but different ports are all suggested, and docker-proxy / hidden processes fall back to well-known database ports.
+  应用发现：修正 `ss` 监听端口解析并保留进程名；同一引擎不同端口的数据库全部列出；docker-proxy 或隐藏进程按常用数据库端口识别。
+- Database: MySQL/MariaDB retry with TLS when the server requires a secure connection, support `sha256_password`, fall back between `SHOW SLAVE STATUS` and `SHOW REPLICA STATUS`, and give clearer hints for access-denied / TLS errors.
+  数据库：MySQL/MariaDB 服务器要求安全连接时自动改用 TLS；支持 `sha256_password`；在主从状态语句之间自动回退；账号权限与 TLS 错误给出更明确的提示。
+- Database / discovery forms: a missing port falls back to the engine default, discovered monitor IDs include the port, and long names are truncated to the allowed length.
+  数据库与发现表单：端口为空时使用引擎默认端口；发现的监控 ID 带端口；过长名称按长度限制截断。
+
 ## Standard 1.6.10 · Scale 1000 1.7.10 · Scale 5000 2.0.9 — 18/12/2026
 
 - AI assistant voice: speak a question with the microphone button and have answers read aloud, either one answer at a time or automatically for new replies; the buttons appear only when the browser supports the feature and the page is opened over HTTPS. Audio is handled by the browser and is not stored by the platform.

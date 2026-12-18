@@ -12,6 +12,7 @@ Host keys are verified (StrictHostKeyChecking=yes); new hosts are trusted when t
 import base64
 import json
 import os
+import re
 import shlex
 import sqlite3
 import threading
@@ -197,8 +198,15 @@ def parse_remote(text):
     ports = []
     for l in sections.get("ports", [])[1:]:
         p = l.split()
-        if len(p) >= 4:
-            ports.append({"addr": p[3], "proc": p[6] if len(p) > 6 else ""})
+        if len(p) < 4:
+            continue
+        # ss prints either "LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",...))"
+        # or, with the Netid column, "tcp LISTEN 0 4096 0.0.0.0:22 ...".
+        ai = 3 if p[0] == "LISTEN" else 4
+        if len(p) <= ai:
+            continue
+        m = re.search(r'users:\(\("([^"]+)"', l)
+        ports.append({"addr": p[ai], "proc": m.group(1) if m else ""})
     data["ports"] = ports[:30]
 
     top = []
