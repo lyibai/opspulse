@@ -253,6 +253,15 @@ async def run():
         check("F6 administrators see the request on the account list", ok)
 
         # ---- mobile: the bottom bar makes way, the AI page uses the whole screen
+        await pg.goto(BASE + "/#/ai")
+        await pg.wait_for_timeout(800)
+        check("M0 the composer never uses a native placeholder (browsers had replaced it with a stray label)",
+              await pg.evaluate("""() => { const ta = document.querySelector('#aiText'), ph = document.querySelector('#aiPh');
+                return !!ta && !ta.hasAttribute('placeholder') && !!ph && !ph.hidden && ph.textContent.indexOf('输入问题') === 0; }"""))
+        await pg.fill("#aiText", "测试")
+        check("M0 typing hides the hint", await pg.evaluate("document.querySelector('#aiPh').hidden"))
+        await pg.fill("#aiText", "")
+        check("M0 clearing the box brings the hint back", await pg.evaluate("!document.querySelector('#aiPh').hidden"))
         mctx = await b.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, device_scale_factor=2)
         mp = await mctx.new_page()
         mp.on("pageerror", lambda e: errs.append(str(e)))
@@ -264,12 +273,12 @@ async def run():
             return {w: Math.round(b.width), h: Math.round(b.height)} };
           const ta = document.querySelector('#aiText'), ph = document.querySelector('#aiPh');
           return {topW: r('.topbar').w, wrapW: r('.ai-wrap').w, wrapH: r('.ai-wrap').h, tabH: r('.tabbar').h,
-                  vh: innerHeight, ph: !!ph && !ph.hidden, placeholder: ta ? ta.placeholder : null};
+                  vh: innerHeight, ph: !!ph && !ph.hidden, placeholder: ta ? ta.hasAttribute('placeholder') : null};
         }""")
         check("M1 mobile AI page: no page title bar, the chat is full width", v["topW"] == 0 and v["wrapW"] == 390, v)
         check("M2 mobile AI page: the chat fills the screen above the bottom bar",
               abs(v["wrapH"] - (v["vh"] - v["tabH"])) <= 2, v)
-        check("M3 the composer hint does not rely on the native placeholder", v["ph"] and v["placeholder"] == "", v)
+        check("M3 the composer hint is a page element, with no native placeholder to be replaced", v["ph"] and v["placeholder"] is False, v)
         await mp.click("#aiText")
         await mp.wait_for_timeout(500)
         v2 = await mp.evaluate("""() => ({
