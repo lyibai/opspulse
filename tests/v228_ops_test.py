@@ -285,6 +285,15 @@ check("安装脚本提供 --db 选项", "--db TYPE" in help_txt and "--db-url" i
 sh = open(os.path.join(ROOT, "deploy", "install.sh"), encoding="utf-8").read()
 check("安装脚本写入 db-target（600）", "db-target" in sh and "configure_db" in sh, "configure_db" in sh)
 
+# 2.31：系统设置分组与运维面板必须真正加载接口，不再只剩空标题。
+ops_js = open(os.path.join(ROOT, "static", "opsadmin.js"), encoding="utf-8").read()
+admin_js = open(os.path.join(ROOT, "static", "admin.js"), encoding="utf-8").read()
+index_html = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+check("系统升级与对外 API 使用正确前端接口对象", "M.Mon.api" not in ops_js and
+      all(x in ops_js for x in ("M.api('/api/admin/upgrade/status')", "M.api('/api/admin/api')")))
+check("定制服务并入分组系统设置", 'data-sys-pane="customize"' in admin_js and 'id="sysCustom"' in admin_js and
+      "M.views.custom.enter" in admin_js and 'data-route="custom"' not in index_html)
+
 CONN.close()
 shutil.rmtree(WORK, ignore_errors=True)
 print("\n%d/%d passed" % (sum(R), len(R)))
