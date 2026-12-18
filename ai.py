@@ -416,6 +416,14 @@ def test_profile(profile):
 # ------------------------------------------------------------------ tools
 TOOLS = [
     {"type": "function", "function": {
+        "name": "usage_guide",
+        "description": "The product's own usage guide (使用说明). Call it before answering any 'how do I …', 'what is the "
+                       "difference between …', 'where do I configure …' question. Returns the matching sections with "
+                       "steps. Query: the user's question or a few keywords (e.g. 'Agent', '告警通知', '大屏分享').",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "question or keywords"}},
+            "required": ["query"]}}},
+    {"type": "function", "function": {
         "name": "list_servers",
         "description": "List all monitored servers with id, name, current status, key metrics and active alerts. "
                        "This is a brief list; call server_status for disks, services, containers, ports and device items.",
@@ -960,6 +968,17 @@ CONFIG_TOOLS += [
         "parameters": {"type": "object", "properties": {
             "enabled": _B, "hours": _I, "viewer": _B, "idle_minutes": _I, "allow_ips": _S, "reason": _S},
             "required": ["reason"]}}},
+    {"type": "function", "function": {
+        "name": "apply_customization",
+        "description": "Generate and save a monitoring big screen and/or a digital twin for selected monitored objects in one "
+                       "go (定制服务). Use it when the user asks to create a screen / twin for 'these systems' without "
+                       "designing it by hand. servers: object ids from list_servers (empty = all objects). screen / twin "
+                       "default to true. theme: auto / cyan / violet / emerald / amber / glacier.",
+        "parameters": {"type": "object", "properties": {
+            "servers": {"type": "array", "items": {"type": "string"}, "description": "object ids, empty = all"},
+            "screen": _B, "twin": _B, "title": _S,
+            "theme": {"type": "string", "enum": ["auto", "cyan", "violet", "emerald", "amber", "glacier"]},
+            "refresh": _I, "reason": _S}, "required": ["reason"]}}},
 ]
 CONFIG_NAMES = {t["function"]["name"] for t in CONFIG_TOOLS} - {"get_config", "get_auth_config", "test_auth", "get_screens",
                                                                  "get_screen", "get_twins", "get_twin", "get_clouds", "get_settings"}
@@ -970,6 +989,7 @@ CONFIG_LABEL = {"add_server": "添加监控对象", "update_server": "修改监�
                 "configure_login_provider": "配置第三方 / SAML 登录", "configure_ldap": "配置 AD / LDAP 登录",
                 "configure_radius": "配置 RADIUS 登录", "set_login_policy": "修改登录规则", "set_user_login": "修改账号登录方式",
                 "save_screen": "保存大屏布局", "create_ticket": "新建工单", "update_ticket": "修改工单",
+                "apply_customization": "定制大屏与数字孪生",
                 "save_twin": "保存数字孪生站点", "generate_twins": "按分组生成数字孪生",
                 "save_cloud_template": "保存云管理模板", "configure_cloud_account": "配置云账号", "cloud_action": "云服务器操作",
                 "configure_notifications": "配置告警通知", "set_weekly_report": "设置周报", "set_retention": "修改数据保留",
@@ -1048,6 +1068,8 @@ def command_auto(cfg, command):
 
 
 def config_risk(name, args):
+    if name == "apply_customization":
+        return "生成并保存大屏 / 数字孪生（不会改动监控数据）"
     if name == "delete_server":
         return "从监控中删除%s" % ("，并清除历史数据" if args.get("purge_history") else "")
     if name == "update_server" and args.get("enabled") is False:
@@ -1257,6 +1279,14 @@ def user_scope(username, role):
 
 def tool_data(name, args, scope=None):
     """Read-only data tools. Returns a JSON-able object. scope limits servers / sites to what the user may see."""
+    if name == "usage_guide":                                   # 2.24: 系统使用说明
+        import guide
+        hits = guide.search(str(args.get("query") or ""))
+        if not hits:
+            return {"note": "没有匹配的章节，下面是全部主题；可以换个关键词再查",
+                    "topics": [{"title": s["title"], "group": s["group"], "summary": s["summary"]} for s in guide.SECTIONS]}
+        return {"sections": [{"title": s["title"], "group": s["group"], "summary": s["summary"],
+                              "body": s["body"], "steps": s["steps"]} for s in hits]}
     if name == "get_config":
         return PROVIDERS["get_config"]()
     if name == "get_settings":                                  # 1.6.3
@@ -2168,10 +2198,11 @@ def _system_msg(cfg, username, role, lang):
     name = assistant_name(cfg, username)
     nick = ("" if not name else ("\n你的名字（昵称）是“%s”，用户这样称呼你时就是在叫你；自我介绍时使用这个名字。" % name if lang == "zh"
             else "\nYour name (nickname) is \"%s\"; the user calls you by it, and you introduce yourself with it." % name))
+    import guide
     return {"role": "system", "content": SYSTEM[lang] + nick + RULES.format(
         now=time.strftime("%Y-%m-%d %H:%M %Z"), user=username, role=role, write_rule=_role_rule(cfg, role),
         config_rule=(SEC_RULE if role == "admin" else "") + (CONFIG_RULE if role == "admin" and cfg.get("config", True) else "")
-        + FORM_RULE)}
+        + FORM_RULE) + ("" if lang == "en" else "\n" + guide.for_ai())}
 
 
 def _tool_call(conn, cfg, chat, tc, username, role, audit):
