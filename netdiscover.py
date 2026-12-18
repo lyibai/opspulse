@@ -16,7 +16,6 @@
 Python 3.6+，仅标准库。
 """
 import ipaddress
-import json
 import re
 import secrets
 import socket
@@ -335,6 +334,8 @@ def probe_host(host, ports, community="", timeout=CONNECT_TIMEOUT):
         info["snmp"] = sn
         info["sys_descr"] = sn.get(OID_DESCR, "")
         info["sys_name"] = sn.get(OID_NAME, "")
+    if not open_ports and not info["snmp"]:
+        return None
     text = " ".join([info["ssh"], info["http"].get("server", ""), info["sys_descr"], info["sys_name"]]).lower()
     vendor = _vendor_of(text, (info["snmp"] or {}).get(OID_OBJECT, ""))
     info["vendor"] = vendor
