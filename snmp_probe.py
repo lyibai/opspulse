@@ -421,6 +421,8 @@ def test_device(server, tpl=None):
     if db is not None:
         parts.append("数据库连接正常（%s，%s ms）" % (db.get("version") or "-", db.get("conn_ms")) if db.get("ok")
                      else "数据库连接失败：%s" % (db.get("error") or ""))
+        if db.get("ok") and db.get("error"):
+            parts.append(db["error"])
     vals = d.get("values") or {}
     if vals:
         bad = [k for k, v in vals.items() if isinstance(v, dict)]

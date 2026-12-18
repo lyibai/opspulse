@@ -471,10 +471,10 @@ function serverForm(s, pre){
     }
     if(ct === 'db'){
       const e = dbEng(), n = id => q(id).value.trim();
+      if(!e){ v._err = '请选择数据库类型'; return v; }
       v.conn_type = 'device'; v.host = n('#f_bhost'); v.user = ''; v.jump = '';
       const port = parseInt(n('#f_bport'), 10) || 0;
       v.port = port || e.port || 161;
-      if(!e){ v._err = '请选择数据库类型'; return v; }
       const {on, thr} = itemPickRead(q('#f_bitems'), e.items);
       if(!on.length){ v._err = '请至少勾选一个监控指标'; return v; }
       const tls = q('#f_btls').checked;
