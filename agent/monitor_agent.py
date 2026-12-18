@@ -1,0 +1,2041 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""服务器监控 Agent（被监控服务器上运行的采集程序）。
+
+特点
+  * 只依赖 Python 3.6+ 标准库，Linux / FreeBSD / OpenBSD / macOS / Windows 通用。
+  * 默认主动推送：把采集结果用 HTTPS POST 给监控平台；失败时本地暂存，网络恢复后补发。
+  * 也可以“平台拉取”：本程序在 9100 端口提供一个只读接口（Bearer 密钥），平台每 5 分钟来取一次，
+    适合服务器不能主动外连的网络。配置 tls_cert / tls_key 后该接口走 HTTPS。
+  * 采集操作系统、CPU、内存、Swap、负载、磁盘与磁盘 IO、网络、进程、服务、端口、容器、Web 服务、
+    应用与数据库；不需要平台登录，也不需要管理员或只读账号。
+  * 数据库发现：按进程、监听端口和协议探测（MySQL 握手 / Redis INFO / Memcached stats / MongoDB /
+    PostgreSQL / ClickHouse / Elasticsearch）。能免密读到内部指标就读（root 本机、debian.cnf、
+    ~/.my.cnf、未设密码的 Redis），读不到只报告“需要认证”，不会尝试口令。
+  * 只用固定的命令白名单，不经过 shell；不记录任何口令。
+
+用法
+  monitor_agent.py enroll --server https://monitor.example.com --token agt_xxx [--mode pull]
+  monitor_agent.py run                      # 常驻，按周期采集上报
+  monitor_agent.py once [--push]            # 采一次，打印 JSON 或立即上报
+  monitor_agent.py discover                 # 只看发现了哪些应用和数据库
+  monitor_agent.py status
+  monitor_agent.py install-service | uninstall-service
+  monitor_agent.py version
+"""
+import argparse
+import ctypes
+import gzip
+import hmac
+import http.server
+import io
+import json
+import os
+import platform
+import re
+import socket
+import socketserver
+import ssl
+import struct
+import subprocess
+import sys
+import time
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+VERSION = "1.0.0"
+IS_WIN = os.name == "nt"
+IS_LINUX = sys.platform.startswith("linux")
+IS_MAC = sys.platform == "darwin"
+IS_BSD = "bsd" in sys.platform or IS_MAC
+MAX_REPORT = 8 * 1024 * 1024
+MIN_INTERVAL, MAX_INTERVAL = 60, 3600
+SERVICE_NAME = "monitor-agent"
+
+PATH_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
+             "/opt/homebrew/bin", "/usr/local/etc/rc.d")
+_BIN = {}
+_PROBE_CACHE = {}
+
+
+# ------------------------------------------------------------------ 基础工具
+def now():
+    return int(time.time())
+
+
+def run(argv, timeout=8, env=None, text=True):
+    """执行一个固定命令（argv 列表，不经过 shell），返回 (返回码, 标准输出, 标准错误)。"""
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env)
+    except (OSError, ValueError) as e:
+        return 127, "", str(e)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+        except OSError:
+            pass
+        return 124, "", "timeout"
+    if text:
+        return p.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    return p.returncode, out, err
+
+
+def which(name):
+    if name in _BIN:
+        return _BIN[name]
+    found = ""
+    if os.path.isabs(name) and os.path.isfile(name):
+        found = name
+    elif IS_WIN:
+        for ext in (".exe", ".bat", ".cmd", ""):
+            p = _which_path(name + ext)
+            if p:
+                found = p
+                break
+    else:
+        found = _which_path(name)
+    _BIN[name] = found
+    return found
+
+
+def _which_path(name):
+    for d in PATH_DIRS + tuple(os.environ.get("PATH", "").split(os.pathsep)):
+        if not d:
+            continue
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def read_file(path, limit=65536):
+    try:
+        with io.open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(limit)
+    except (IOError, OSError):
+        return ""
+
+
+def read_bytes(path, limit=65536):
+    try:
+        with io.open(path, "rb") as f:
+            return f.read(limit)
+    except (IOError, OSError):
+        return b""
+
+
+def num(v, default=0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def human_kb(kb):
+    kb = float(kb or 0)
+    for unit in ("K", "M", "G", "T"):
+        if kb < 1024 or unit == "T":
+            return ("%.0f%s" % (kb, unit)) if kb >= 10 or unit == "K" else ("%.1f%s" % (kb, unit))
+        kb /= 1024.0
+    return "%.0fT" % kb
+
+
+def human_bytes(n):
+    n = float(n or 0)
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return "%.0f%s" % (n, unit)
+        n /= 1024.0
+    return "%.0fT" % n
+
+
+def pct(part, total):
+    return round(part * 100.0 / total, 1) if total else 0.0
+
+
+def clip(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+# ------------------------------------------------------------------ 配置
+def default_config_path():
+    env = os.environ.get("MONITOR_AGENT_CONFIG")
+    if env:
+        return env
+    if IS_WIN:
+        base = os.environ.get("ProgramData") or "C:\\ProgramData"
+        return os.path.join(base, "MonitorAgent", "agent.json")
+    return "/etc/monitor-agent/agent.json"
+
+
+def default_state_dir():
+    if IS_WIN:
+        base = os.environ.get("ProgramData") or "C:\\ProgramData"
+        return os.path.join(base, "MonitorAgent", "state")
+    return "/var/lib/monitor-agent"
+
+
+def load_config(path=None):
+    path = path or default_config_path()
+    try:
+        with io.open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (IOError, OSError):
+        raise SystemExit("找不到配置文件 %s，请先执行 enroll" % path)
+    except ValueError as e:
+        raise SystemExit("配置文件格式错误：%s" % e)
+    if not isinstance(cfg, dict) or not cfg.get("agent_id") or not cfg.get("secret"):
+        raise SystemExit("配置文件缺少 agent_id / secret，请重新 enroll")
+    cfg.setdefault("interval", 300)
+    cfg.setdefault("mode", "push")
+    cfg.setdefault("state_dir", default_state_dir())
+    return cfg
+
+
+def save_config(path, cfg):
+    d = os.path.dirname(os.path.abspath(path))
+    if d and not os.path.isdir(d):
+        os.makedirs(d)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    if os.path.exists(path):
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    os.replace(tmp, path) if sys.version_info >= (3, 3) else os.rename(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def state_dir(cfg):
+    d = cfg.get("state_dir") or default_state_dir()
+    if not os.path.isdir(d):
+        try:
+            os.makedirs(d)
+        except OSError:
+            pass
+    return d
+
+
+# ------------------------------------------------------------------ 身份信息
+def os_name():
+    if IS_WIN:
+        try:
+            return platform.platform().replace("Windows-", "Windows ").replace("-", " ")[:80]
+        except Exception:
+            return "Windows"
+    if IS_LINUX:
+        txt = read_file("/etc/os-release")
+        m = re.search(r'^PRETTY_NAME="?([^"\n]+)"?', txt or "", re.M)
+        if m:
+            return m.group(1)[:80]
+        txt = read_file("/etc/issue")
+        return txt.strip().splitlines()[0][:80] if txt.strip() else "Linux"
+    if IS_MAC:
+        rc, out, _ = run(["/usr/bin/sw_vers", "-productVersion"])
+        return ("macOS " + out.strip()) if rc == 0 else "macOS"
+    rc, out, _ = run(["/usr/bin/uname", "-sr"])
+    if rc != 0:
+        rc, out, _ = run(["/bin/uname", "-sr"])
+    return out.strip()[:80] or platform.system()
+
+
+def kernel():
+    try:
+        return platform.release()[:80]
+    except Exception:
+        return ""
+
+
+def arch():
+    try:
+        return platform.machine()[:20]
+    except Exception:
+        return ""
+
+
+def hostname():
+    try:
+        return socket.gethostname()[:64]
+    except Exception:
+        return ""
+
+
+def primary_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except Exception:
+        return ""
+
+
+def identity():
+    return {"hostname": hostname(), "os": os_name(), "arch": arch(), "kernel": kernel(), "version": VERSION}
+
+
+# ------------------------------------------------------------------ 操作系统指标
+def _linux_cpu_times():
+    parts = read_file("/proc/stat").splitlines()[0].split()
+    vals = [int(x) for x in parts[1:9]]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return sum(vals), idle
+
+
+def cpu_pct():
+    if IS_LINUX:
+        try:
+            t1, i1 = _linux_cpu_times()
+            time.sleep(0.4)
+            t2, i2 = _linux_cpu_times()
+            dt = t2 - t1
+            return round((dt - (i2 - i1)) * 100.0 / dt, 1) if dt > 0 else 0.0
+        except Exception:
+            return 0.0
+    if IS_WIN:
+        try:
+            class FT(ctypes.Structure):
+                _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+
+            def ft(v):
+                return (v.high << 32) | v.low
+            idle, kern, user = FT(), FT(), FT()
+            k32 = ctypes.windll.kernel32
+            if not k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+                return 0.0
+            i1, k1, u1 = ft(idle), ft(kern), ft(user)
+            time.sleep(0.4)
+            k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+            di, dk, du = ft(idle) - i1, ft(kern) - k1, ft(user) - u1
+            total = dk + du
+            return round((total - di) * 100.0 / total, 1) if total > 0 else 0.0
+        except Exception:
+            return 0.0
+    rc, out, _ = run(["ps", "-A", "-o", "pcpu="], timeout=6)
+    total = sum(num(x) for x in out.split())
+    return round(min(total, 100.0 * max(1, os.cpu_count() or 1)), 1)
+
+
+def cpus():
+    try:
+        return int(os.cpu_count() or os.environ.get("NUMBER_OF_PROCESSORS") or 1)
+    except Exception:
+        return 1
+
+
+def load_avg():
+    try:
+        l1, l5, l15 = os.getloadavg()
+        return round(l1, 2), round(l5, 2), round(l15, 2)
+    except (OSError, AttributeError):
+        return 0.0, 0.0, 0.0
+
+
+def uptime_seconds():
+    if IS_LINUX:
+        try:
+            return int(float(read_file("/proc/uptime").split()[0]))
+        except Exception:
+            return 0
+    if IS_WIN:
+        try:
+            return int(ctypes.windll.kernel32.GetTickCount64() / 1000)
+        except Exception:
+            return 0
+    rc, out, _ = run(["/usr/sbin/sysctl", "-n", "kern.boottime"])
+    if rc != 0:
+        rc, out, _ = run(["/sbin/sysctl", "-n", "kern.boottime"])
+    m = re.search(r"sec\s*=\s*(\d+)", out or "")
+    return max(0, now() - int(m.group(1))) if m else 0
+
+
+def pretty_uptime(sec):
+    if not sec:
+        return ""
+    d, rem = divmod(int(sec), 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    if d:
+        return "%d 天 %d 小时" % (d, h)
+    if h:
+        return "%d 小时 %d 分钟" % (h, m)
+    return "%d 分钟" % max(1, m)
+
+
+def memory():
+    """返回 (总内存 MB, 已用 MB, 空闲 MB, Swap 总 MB, Swap 已用 MB)。"""
+    if IS_LINUX:
+        info = {}
+        for line in read_file("/proc/meminfo").splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                info[k] = int(num(v.strip().split()[0]))
+        total = info.get("MemTotal", 0) // 1024
+        avail = info.get("MemAvailable")
+        if avail is None:
+            avail = info.get("MemFree", 0) + info.get("Buffers", 0) + info.get("Cached", 0)
+        avail //= 1024
+        swap = info.get("SwapTotal", 0) // 1024
+        swap_used = swap - info.get("SwapFree", 0) // 1024
+        return total, max(0, total - avail), avail, swap, max(0, swap_used)
+    if IS_WIN:
+        try:
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = MS()
+            m.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            mb = 1024 * 1024
+            total = int(m.ullTotalPhys // mb)
+            used = int((m.ullTotalPhys - m.ullAvailPhys) // mb)
+            swap = max(0, int((m.ullTotalPageFile - m.ullTotalPhys) // mb))
+            swap_used = max(0, int(((m.ullTotalPageFile - m.ullTotalPhys) - (m.ullAvailPageFile - m.ullAvailPhys)) // mb))
+            return total, used, total - used, swap, swap_used
+        except Exception:
+            return 0, 0, 0, 0, 0
+    if IS_MAC:
+        rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.memsize"])
+        total = int(num(out.strip()) // (1024 * 1024))
+        free = 0
+        rc, vm, _ = run(["/usr/bin/vm_stat"])
+        m = re.search(r"page size of (\d+) bytes", vm or "")
+        psize = int(m.group(1)) if m else 4096
+        for key in ("Pages free", "Pages inactive", "Pages speculative"):
+            m = re.search(r"%s:\s+(\d+)" % key, vm or "")
+            if m:
+                free += int(m.group(1))
+        free_mb = int(free * psize // (1024 * 1024))
+        swap = swap_used = 0
+        rc, sw, _ = run(["/usr/sbin/sysctl", "-n", "vm.swapusage"])
+        m = re.search(r"total\s*=\s*([\d.]+)([MG])", sw or "")
+        if m:
+            swap = int(float(m.group(1)) * (1024 if m.group(2) == "G" else 1))
+        m = re.search(r"used\s*=\s*([\d.]+)([MG])", sw or "")
+        if m:
+            swap_used = int(float(m.group(1)) * (1024 if m.group(2) == "G" else 1))
+        return total, max(0, total - free_mb), free_mb, swap, swap_used
+    # FreeBSD / OpenBSD
+    rc, out, _ = run(["/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
+                      "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
+    if rc != 0:
+        rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
+                          "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
+    vals = [num(x) for x in (out or "").split()]
+    if len(vals) >= 3:
+        total = int(vals[0] // (1024 * 1024))
+        psize = vals[1] or 4096
+        free = int((vals[2] + (vals[3] if len(vals) > 3 else 0)) * psize // (1024 * 1024))
+        swap = swap_used = 0
+        rc, sw, _ = run(["/sbin/swapinfo", "-k"], timeout=6)
+        for line in (sw or "").splitlines()[1:]:
+            p = line.split()
+            if len(p) >= 3 and p[0] != "Total":
+                swap += int(num(p[1]))
+                swap_used += int(num(p[2]))
+        return total, max(0, total - free), free, swap // 1024, swap_used // 1024
+    return 0, 0, 0, 0, 0
+
+
+FS_OK = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "ufs", "apfs", "hfs", "ntfs", "ntfs3", "vfat",
+         "exfat", "fuseblk", "nfs", "nfs4", "cifs", "smbfs", "fuse.sshfs")
+
+
+def disks():
+    out = []
+    if IS_WIN:
+        try:
+            k32 = ctypes.windll.kernel32
+            mask = k32.GetLogicalDrives()
+            free = ctypes.c_ulonglong()
+            total = ctypes.c_ulonglong()
+            for i in range(26):
+                if not (mask >> i) & 1:
+                    continue
+                root = "%s:\\" % chr(65 + i)
+                if not k32.GetDiskFreeSpaceExW(ctypes.c_wchar_p(root), ctypes.byref(free), ctypes.byref(total), None):
+                    continue
+                if total.value <= 0:
+                    continue
+                used = total.value - free.value
+                out.append({"mount": root[:2], "size": human_bytes(total.value), "used": human_bytes(used),
+                            "pct": "%d%%" % round(pct(used, total.value))})
+        except Exception:
+            pass
+        return out[:24]
+    if IS_LINUX:
+        seen = set()
+        for line in read_file("/proc/mounts", 200000).splitlines():
+            p = line.split()
+            if len(p) < 3:
+                continue
+            dev, mnt, fs = p[0], p[1].replace("\\040", " "), p[2]
+            if fs not in FS_OK or mnt in seen:
+                continue
+            if re.search(r"/(docker|overlay2|snap|proc|sys|dev)", mnt):
+                continue
+            try:
+                st = os.statvfs(mnt)
+            except OSError:
+                continue
+            total = st.f_blocks * st.f_frsize
+            if total <= 0:
+                continue
+            used = (st.f_blocks - st.f_bfree) * st.f_frsize
+            real = (st.f_blocks - st.f_bavail) * st.f_frsize
+            seen.add(mnt)
+            out.append({"mount": mnt, "size": human_bytes(total), "used": human_bytes(real),
+                        "pct": "%d%%" % round(pct(real, total)), "avail": human_bytes(total - real)})
+        return out[:24]
+    rc, text, _ = run(["/bin/df", "-kP"], timeout=8)
+    if rc != 0:
+        rc, text, _ = run(["/usr/bin/df", "-kP"], timeout=8)
+    for line in (text or "").splitlines()[1:]:
+        p = line.split()
+        if len(p) < 6 or not p[1].isdigit():
+            continue
+        total_k, used_k = int(p[1]), int(p[2])
+        mount = p[-1]
+        if mount.startswith("/dev") or mount in ("/System/Volumes/Data",):
+            continue
+        out.append({"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k),
+                    "pct": "%d%%" % round(pct(used_k, total_k))})
+    return out[:24]
+
+
+def disk_io():
+    if not IS_LINUX:
+        return None
+    read_b = write_b = 0
+    for line in read_file("/proc/diskstats", 200000).splitlines():
+        p = line.split()
+        if len(p) < 10:
+            continue
+        name = p[2]
+        if not re.match(r"^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+|md\d+)$", name):
+            continue
+        read_b += int(num(p[5])) * 512
+        write_b += int(num(p[9])) * 512
+    return {"read_bytes": read_b, "write_bytes": write_b}
+
+
+VIRTUAL_IF = ("lo", "docker", "veth", "ifb", "br-", "virbr", "cni", "flannel", "tailscale", "tun", "wg",
+              "vnet", "kube", "utun", "awdl", "llw", "bridge")
+
+
+def net_counters():
+    rx = tx = 0
+    ifaces = []
+    if IS_LINUX:
+        for line in read_file("/proc/net/dev").splitlines()[2:]:
+            if ":" not in line:
+                continue
+            name, rest = line.split(":", 1)
+            name = name.strip()
+            p = rest.split()
+            if len(p) < 9 or name.startswith(VIRTUAL_IF):
+                continue
+            rx += int(num(p[0]))
+            tx += int(num(p[8]))
+            ifaces.append(name)
+        return rx, tx, ifaces[:20]
+    if IS_WIN:
+        rc, out, _ = run(["netstat", "-e"], timeout=8)
+        for line in (out or "").splitlines():
+            p = line.split()
+            if len(p) >= 4 and p[0].lower() == "bytes":
+                try:
+                    return int(p[1]), int(p[2]), ["*"]
+                except ValueError:
+                    pass
+        return 0, 0, []
+    rc, out, _ = run(["/usr/bin/netstat", "-ibn"], timeout=8)
+    if rc != 0:
+        rc, out, _ = run(["/sbin/netstat", "-ibn"], timeout=8)
+    header = None
+    seen = set()
+    for line in (out or "").splitlines():
+        p = line.split()
+        if not p:
+            continue
+        if "Ibytes" in line and "Obytes" in line:
+            header = p
+            continue
+        if not header or len(p) < len(header) or p[0] == "lo0":
+            continue
+        try:
+            ib, ob = int(p[header.index("Ibytes")]), int(p[header.index("Obytes")])
+        except (ValueError, IndexError):
+            continue
+        key = (p[0], ib, ob)
+        if key in seen:
+            continue
+        seen.add(key)
+        rx += ib
+        tx += ob
+        ifaces.append(p[0])
+    return rx, tx, ifaces[:20]
+
+
+def tcp_established():
+    if IS_LINUX:
+        n = 0
+        for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+            for line in read_file(fn, 500000).splitlines()[1:]:
+                p = line.split()
+                if len(p) > 3 and p[3] == "01":
+                    n += 1
+        return n
+    if IS_WIN:
+        rc, out, _ = run(["netstat", "-an"], timeout=12)
+        return sum(1 for line in (out or "").splitlines() if "ESTABLISHED" in line)
+    rc, out, _ = run(["/usr/bin/netstat", "-an", "-p", "tcp"], timeout=8)
+    if rc != 0:
+        rc, out, _ = run(["/sbin/netstat", "-an", "-p", "tcp"], timeout=8)
+    n = 0
+    for line in (out or "").splitlines():
+        if "ESTABLISHED" in line:
+            n += 1
+    return n
+
+
+def process_count():
+    if IS_LINUX:
+        try:
+            return sum(1 for p in os.listdir("/proc") if p.isdigit())
+        except OSError:
+            return 0
+    if IS_WIN:
+        rc, out, _ = run(["tasklist", "/fo", "csv", "/nh"], timeout=12)
+        return len([x for x in (out or "").splitlines() if x.strip()])
+    rc, out, _ = run(["/bin/ps", "-A"], timeout=8)
+    if rc != 0:
+        rc, out, _ = run(["ps", "-A"], timeout=8)
+    return max(0, len((out or "").splitlines()) - 1)
+
+
+# ------------------------------------------------------------------ 进程
+def list_processes():
+    """返回 [{pid, name, cmdline}]，Linux 读 /proc，其他系统用 ps，Windows 用 tasklist。"""
+    procs = []
+    if IS_LINUX:
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return procs
+        for d in names:
+            if not d.isdigit():
+                continue
+            comm = read_file("/proc/%s/comm" % d, 200).strip()
+            cmd = read_bytes("/proc/%s/cmdline" % d, 4096).replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+            procs.append({"pid": d, "name": comm, "cmdline": cmd})
+            if len(procs) > 3000:
+                break
+        return procs
+    if IS_WIN:
+        rc, out, _ = run(["tasklist", "/fo", "csv", "/nh"], timeout=12)
+        for line in (out or "").splitlines():
+            p = [x.strip('"') for x in line.split('","')]
+            if len(p) >= 2:
+                procs.append({"pid": p[1], "name": p[0].replace(".exe", ""), "cmdline": ""})
+        return procs
+    rc, out, _ = run(["/bin/ps", "-axo", "pid=,comm=,args="], timeout=8)
+    if rc != 0:
+        rc, out, _ = run(["ps", "-axo", "pid=,comm=,args="], timeout=8)
+    for line in (out or "").splitlines():
+        p = line.strip().split(None, 2)
+        if len(p) < 2 or not p[0].isdigit():
+            continue
+        procs.append({"pid": p[0], "name": os.path.basename(p[1]), "cmdline": p[2] if len(p) > 2 else ""})
+    return procs
+
+
+def _hex_ip(h):
+    try:
+        if len(h) == 8:
+            b = bytes(bytearray.fromhex(h))[::-1]
+            return ".".join(str(x) for x in b)
+        return "[::]" if h.strip("0") == "" else "[::1]" if h.endswith("00000000000000000000000000000001") else "[::]"
+    except Exception:
+        return "?"
+
+
+def listening_ports(procs):
+    """监听中的 TCP 端口与进程名。Linux 直接读 /proc，不依赖 ss / netstat。"""
+    if IS_LINUX:
+        inodes = {}
+        for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+            for line in read_file(fn, 2000000).splitlines()[1:]:
+                p = line.split()
+                if len(p) < 10 or p[3] != "0A":
+                    continue
+                try:
+                    addr, port = p[1].rsplit(":", 1)
+                    inodes[p[9]] = (_hex_ip(addr), int(port, 16))
+                except (ValueError, IndexError):
+                    continue
+        owners = {}
+        if inodes:
+            for pr in procs:
+                try:
+                    fds = os.listdir("/proc/%s/fd" % pr["pid"])
+                except OSError:
+                    continue
+                for fd in fds:
+                    try:
+                        t = os.readlink("/proc/%s/fd/%s" % (pr["pid"], fd))
+                    except OSError:
+                        continue
+                    if t.startswith("socket:["):
+                        ino = t[8:-1]
+                        if ino in inodes and ino not in owners:
+                            owners[ino] = pr["name"]
+        out, seen = [], set()
+        for ino, (addr, port) in inodes.items():
+            key = (addr, port)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"addr": "%s:%d" % (addr, port), "proc": owners.get(ino, "")})
+        return out[:300]
+    if IS_WIN:
+        rc, out, _ = run(["netstat", "-ano"], timeout=15)
+        names = dict((p["pid"], p["name"]) for p in procs)
+        rows, seen = [], set()
+        for line in (out or "").splitlines():
+            p = line.split()
+            if len(p) >= 5 and p[1].upper().startswith("TCP") and p[3].upper() == "LISTENING":
+                key = p[1]
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append({"addr": p[1].replace("0.0.0.0", "0.0.0.0"), "proc": names.get(p[4], "")})
+        return rows[:300]
+    rc, out, _ = run(["/usr/bin/sockstat", "-l4", "-P", "tcp"], timeout=8)
+    rows, seen = [], set()
+    for line in (out or "").splitlines()[1:]:
+        p = line.split()
+        if len(p) >= 6:
+            addr = "%s:%s" % (p[4], p[5])
+            if addr not in seen:
+                seen.add(addr)
+                rows.append({"addr": addr, "proc": p[0]})
+    if rows:
+        return rows[:300]
+    rc, out, _ = run(["/usr/bin/netstat", "-an", "-p", "tcp"], timeout=8)
+    if rc != 0:
+        rc, out, _ = run(["/sbin/netstat", "-an", "-p", "tcp"], timeout=8)
+    for line in (out or "").splitlines():
+        if "LISTEN" not in line:
+            continue
+        p = line.split()
+        if len(p) >= 4 and p[3].endswith(".0.0") or len(p) >= 4:
+            rows.append({"addr": p[3], "proc": ""})
+    return rows[:300]
+
+
+def top_processes(procs, meminfo):
+    total_mb = meminfo[0] or 1
+    if IS_LINUX or IS_BSD:
+        rc, out, _ = run(["/bin/ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"], timeout=8)
+        if rc != 0:
+            rc, out, _ = run(["ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"], timeout=8)
+        rows = []
+        for line in (out or "").splitlines()[:20]:
+            p = line.split()
+            if len(p) >= 5:
+                rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
+        if rows:
+            return rows[:10]
+        rc, out, _ = run(["ps", "-axo", "pid=,comm=,pcpu=,pmem="], timeout=8)
+        rows = []
+        for line in (out or "").splitlines():
+            p = line.split()
+            if len(p) >= 4:
+                rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
+        rows.sort(key=lambda x: num(x["cpu"]), reverse=True)
+        if rows:
+            return rows[:10]
+    if IS_WIN:
+        rc, out, _ = run(["tasklist", "/fo", "csv", "/nh"], timeout=15)
+        rows = []
+        for line in (out or "").splitlines():
+            p = [x.strip('"') for x in line.split('","')]
+            if len(p) < 5:
+                continue
+            mem_kb = int(num(p[4].replace(",", "").replace(" K", "").replace("K", "")))
+            rows.append({"name": p[0], "pid": p[1], "mem_kb": mem_kb})
+        rows.sort(key=lambda x: x["mem_kb"], reverse=True)
+        return [{"pid": x["pid"], "name": x["name"], "cpu": "0.0",
+                 "mem": "%.1f" % pct(x["mem_kb"] / 1024.0, total_mb)} for x in rows[:10]]
+    return []
+
+
+def logged_in_users():
+    if IS_WIN:
+        rc, out, _ = run(["quser"], timeout=8)
+        return [{"raw": line.strip()[:120]} for line in (out or "").splitlines()[1:12] if line.strip()]
+    rc, out, _ = run(["/usr/bin/who"], timeout=6)
+    if rc != 0:
+        rc, out, _ = run(["/bin/who"], timeout=6)
+    return [{"raw": line.strip()[:120]} for line in (out or "").splitlines()[:20] if line.strip()]
+
+
+# ------------------------------------------------------------------ 服务 / 容器 / 端口
+def running_services():
+    if IS_LINUX:
+        p = which("systemctl")
+        if p:
+            rc, out, _ = run([p, "list-units", "--type=service", "--state=running", "--no-pager",
+                              "--no-legend", "--plain"], timeout=10)
+            names = [line.split()[0] for line in (out or "").splitlines() if line.strip()]
+            if names:
+                return names[:300]
+        p = which("rc-status")
+        if p:
+            rc, out, _ = run([p, "-s"], timeout=10)
+            return [line.split("[")[0].strip() for line in (out or "").splitlines()
+                    if "started" in line][:300]
+        return []
+    if IS_WIN:
+        rc, out, _ = run(["sc", "query", "type=", "service", "state=", "all"], timeout=20)
+        names, cur = [], ""
+        for line in (out or "").splitlines():
+            line = line.strip()
+            up = line.upper()
+            if "SERVICE_NAME" in up and ":" in line:
+                cur = line.split(":", 1)[1].strip()
+            elif "RUNNING" in up and cur:                   # 不依赖语言：RUNNING 在各语言版本里都保留
+                names.append(cur)
+                cur = ""
+        return names[:300]
+    # FreeBSD / macOS：没有统一的“运行中服务”清单，只列 watch 里明确关注的服务
+    return []
+
+
+def service_state(name):
+    if IS_WIN:
+        rc, out, _ = run(["sc", "query", name], timeout=8)
+        text = (out or "").upper()
+        if "1060" in text or "DOES NOT EXIST" in text:
+            return "missing"
+        if "RUNNING" in text:
+            return "active"
+        if "STOPPED" in text:
+            return "inactive"
+        if "START_PENDING" in text or "CONTINUE_PENDING" in text:
+            return "activating"
+        if "STOP_PENDING" in text:
+            return "deactivating"
+        return "unknown"
+    p = which("systemctl")
+    if p:
+        rc, out, _ = run([p, "is-active", name], timeout=6)
+        state = (out or "").strip().splitlines()[0] if (out or "").strip() else ""
+        if state in ("active", "inactive", "failed", "activating", "deactivating", "reloading"):
+            return state
+    p = which("service")
+    if p:
+        rc, out, _ = run([p, name, "onestatus" if IS_BSD and not IS_MAC else "status"], timeout=8)
+        if rc == 0:
+            return "active"
+        if "not found" in (out or "").lower() or "unrecognized" in (out or "").lower():
+            return "missing"
+        return "inactive"
+    return "unknown"
+
+
+def containers():
+    p = which("docker") or which("podman")
+    if not p:
+        return []
+    rc, out, _ = run([p, "ps", "--format", "{{.Names}}|{{.Status}}|{{.Ports}}"], timeout=12)
+    rows = []
+    for line in (out or "").splitlines()[:100]:
+        parts = line.split("|")
+        if len(parts) >= 2:
+            rows.append({"name": parts[0], "status": parts[1], "ports": parts[2] if len(parts) > 2 else ""})
+    return rows
+
+
+def container_state(name):
+    p = which("docker") or which("podman")
+    if not p:
+        return "unknown"
+    rc, out, _ = run([p, "inspect", "-f", "{{.State.Status}}", name], timeout=8)
+    if rc != 0:
+        return "missing"
+    return (out or "").strip() or "unknown"
+
+
+def failed_services():
+    p = which("systemctl")
+    if not p or not IS_LINUX:
+        return []
+    rc, out, _ = run([p, "list-units", "--type=service", "--state=failed", "--no-pager", "--no-legend",
+                      "--plain"], timeout=10)
+    return [line.split()[0] for line in (out or "").splitlines() if line.strip()][:60]
+
+
+def reboot_pending():
+    if IS_WIN:
+        p = which("reg")
+        if not p:
+            return False
+        rc1, _, _ = run([p, "query",
+                         r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"],
+                        timeout=8)
+        rc2, _, _ = run([p, "query",
+                         r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"],
+                        timeout=8)
+        return rc1 == 0 or rc2 == 0
+    return os.path.exists("/var/run/reboot-required") or os.path.exists("/boot/nextboot.conf")
+
+
+def ssh_state():
+    if IS_WIN:
+        return service_state("sshd")
+    for name in ("sshd", "ssh"):
+        st = service_state(name)
+        if st != "missing":
+            return st
+    return "unknown"
+
+
+def watch_states(cfg):
+    w = cfg.get("watch") or {}
+    out = []
+    for name in (w.get("services") or [])[:50]:
+        out.append({"kind": "svc", "name": name, "state": service_state(name)})
+    for name in (w.get("containers") or [])[:50]:
+        out.append({"kind": "ctr", "name": name, "state": container_state(name)})
+    return out
+
+
+# ------------------------------------------------------------------ 应用发现
+APP_LABELS = {
+    "nginx": "Nginx", "httpd": "Apache", "apache2": "Apache", "php-fpm": "PHP-FPM", "haproxy": "HAProxy",
+    "caddy": "Caddy", "traefik": "Traefik", "tomcat": "Tomcat", "java": "Java", "node": "Node.js",
+    "gunicorn": "Gunicorn", "uwsgi": "uWSGI", "postfix": "Postfix", "dovecot": "Dovecot",
+    "vsftpd": "vsftpd", "jenkins": "Jenkins", "rabbitmq-server": "RabbitMQ", "kafka": "Kafka",
+    "zookeeper": "ZooKeeper", "prometheus": "Prometheus", "grafana-server": "Grafana", "dockerd": "Docker",
+    "containerd": "containerd", "sshd": "OpenSSH", "redis-server": "Redis", "mysqld": "MySQL",
+    "mariadbd": "MariaDB", "postgres": "PostgreSQL", "mongod": "MongoDB", "memcached": "Memcached",
+    "clickhouse-server": "ClickHouse", "elasticsearch": "Elasticsearch", "nginx.conf": "Nginx",
+}
+VERSION_ARGS = {
+    "nginx": ["-v"], "httpd": ["-v"], "apache2": ["-v"], "php-fpm": ["-v"], "caddy": ["version"],
+    "haproxy": ["-v"], "redis-server": ["--version"], "mysqld": ["--version"], "mariadbd": ["--version"],
+    "mongod": ["--version"], "postgres": ["--version"], "memcached": ["-h"], "sshd": ["-V"],
+}
+RE_VERSION = re.compile(r"(\d+\.\d+(?:\.\d+)?)")
+
+
+def _proc_binary(pid):
+    if IS_LINUX:
+        try:
+            return os.readlink("/proc/%s/exe" % pid)
+        except OSError:
+            return ""
+    return ""
+
+
+def _app_version(path, name):
+    key = (path, name)
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    ver = ""
+    args = VERSION_ARGS.get(name)
+    if path and args:
+        rc, out, err = run([path] + args, timeout=5)
+        m = RE_VERSION.search((out or "") + " " + (err or ""))
+        if m:
+            ver = m.group(1)
+    _PROBE_CACHE[key] = ver
+    return ver
+
+
+def discover_apps(procs, ports):
+    port_by_proc = {}
+    for x in ports:
+        if x.get("proc") and x["proc"] not in port_by_proc:
+            try:
+                port_by_proc[x["proc"]] = int(str(x.get("addr", "")).rsplit(":", 1)[1])
+            except (ValueError, IndexError):
+                pass
+    seen, out = set(), []
+    for pr in procs:
+        name = (pr.get("name") or "").lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        label = APP_LABELS.get(name)
+        if not label or name in seen:
+            continue
+        seen.add(name)
+        path = _proc_binary(pr.get("pid")) or which(name)
+        m = re.search(r"--port[= ](\d+)", pr.get("cmdline") or "")
+        port = port_by_proc.get(name) or (int(m.group(1)) if m else 0)
+        out.append({"name": label, "proc": name, "pid": pr.get("pid"), "port": port,
+                    "version": _app_version(path, name)})
+        if len(out) >= 60:
+            break
+    return out
+
+
+# ------------------------------------------------------------------ 数据库发现
+DB_PROC = {
+    "mysqld": "mysql", "mariadbd": "mariadb", "postgres": "postgresql", "postmaster": "postgresql",
+    "redis-server": "redis", "memcached": "memcached", "mongod": "mongodb", "tnslsnr": "oracle",
+    "sqlservr": "sqlserver", "clickhouse-server": "clickhouse", "clickhouse": "clickhouse",
+    "elasticsearch": "elasticsearch", "influxd": "influxdb", "prometheus": "prometheus",
+}
+DB_LABEL = {"mysql": "MySQL", "mariadb": "MariaDB", "postgresql": "PostgreSQL", "redis": "Redis",
+            "memcached": "Memcached", "mongodb": "MongoDB", "oracle": "Oracle", "sqlserver": "SQL Server",
+            "clickhouse": "ClickHouse", "elasticsearch": "Elasticsearch", "influxdb": "InfluxDB",
+            "prometheus": "Prometheus"}
+DB_PORT = {"mysql": 3306, "mariadb": 3306, "postgresql": 5432, "redis": 6379, "memcached": 11211,
+           "mongodb": 27017, "oracle": 1521, "sqlserver": 1433, "clickhouse": 8123, "elasticsearch": 9200,
+           "influxdb": 8086, "prometheus": 9090}
+# 只按端口推断常见数据库；监控类服务（Prometheus、InfluxDB 等）必须有进程才认定，避免误报
+PORT_DB = {3306: "mysql", 3307: "mysql", 5432: "postgresql", 6379: "redis", 11211: "memcached",
+           27017: "mongodb", 1521: "oracle", 1433: "sqlserver", 8123: "clickhouse", 9200: "elasticsearch"}
+
+
+def _local_only(addr):
+    a = str(addr or "")
+    return a.startswith("127.") or a.startswith("[::1]") or a.startswith("::1")
+
+
+def _probe_mysql(host, port, entry, cfg_dbs):
+    # 1) 握手包里的版本号，不需要账号
+    version = ""
+    sock_path = entry.get("socket") or ""
+    try:
+        s = socket.create_connection((host, port), 3)
+        s.settimeout(3)
+        head = s.recv(5)
+        if len(head) >= 5:
+            n = struct.unpack("<I", head[:3] + b"\x00")[0]
+            body = b""
+            while len(body) < min(n, 4096):
+                chunk = s.recv(min(n, 4096) - len(body))
+                if not chunk:
+                    break
+                body += chunk
+            if body[:1] == b"\x0a":
+                version = body[1:].split(b"\x00", 1)[0].decode("utf-8", "replace")
+        s.close()
+    except Exception:
+        version = ""
+    if version:
+        entry["version"] = version
+    client = which("mysql") or which("mariadb")
+    if not client:
+        return
+    sql = ("SELECT 'version', VERSION();"
+           "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running',"
+           "'Queries','Slow_queries','Aborted_connects','Innodb_buffer_pool_reads');")
+    attempts = []
+    conf = next((d for d in cfg_dbs if d.get("engine") in ("mysql", "mariadb")
+                 and (not d.get("port") or int(d.get("port")) == int(port))), None)
+    if conf and conf.get("user"):
+        env = dict(os.environ)
+        env["MYSQL_PWD"] = str(conf.get("password") or "")
+        attempts.append(([client, "-h", host, "-P", str(port), "-u", str(conf["user"]), "-N", "-B",
+                          "--connect-timeout=3", "-e", sql], env, "readonly"))
+    base = [client, "-N", "-B", "--connect-timeout=3"]
+    if sock_path:
+        base = [client, "-N", "-B", "--socket=" + sock_path]
+    attempts.append((base + ["-e", sql], None, "none"))
+    if os.path.isfile("/etc/mysql/debian.cnf"):
+        attempts.append(([client, "--defaults-file=/etc/mysql/debian.cnf", "-N", "-B", "--connect-timeout=3",
+                          "-e", sql], None, "none"))
+    if os.path.isfile("/root/.my.cnf"):
+        attempts.append(([client, "--defaults-file=/root/.my.cnf", "-N", "-B", "--connect-timeout=3",
+                          "--socket=" + sock_path, "-e", sql] if sock_path else
+                         [client, "--defaults-file=/root/.my.cnf", "-h", host, "-P", str(port), "-N", "-B",
+                          "--connect-timeout=3", "-e", sql], None, "none"))
+    last_err = ""
+    for argv, env, how in attempts:
+        rc, out, err = run(argv, timeout=8, env=env)
+        if rc != 0:
+            last_err = (err or out).strip().splitlines()[-1][:200] if (err or out).strip() else "命令失败"
+            continue
+        metrics = {}
+        for line in (out or "").splitlines():
+            p = line.split("\t")
+            if len(p) >= 2:
+                metrics[p[0].strip().lower()] = p[1].strip()
+        if metrics:
+            entry["metrics"] = metrics
+            entry["version"] = entry.get("version") or metrics.get("version", "")
+            entry["auth"] = how
+            entry["ok"] = True
+            entry["error"] = ""
+            return
+    if not entry.get("metrics"):
+        entry["auth"] = "required"
+        entry["error"] = last_err or "需要监控账号（没有可免密读取的本地配置）"
+
+
+def _redis_reader(f):
+    line = f.readline()
+    if not line:
+        raise IOError("连接已关闭")
+    t, rest = line[:1], line[1:].strip()
+    if t == b"+":
+        return rest.decode("utf-8", "replace")
+    if t == b"-":
+        raise RuntimeError(rest.decode("utf-8", "replace"))
+    if t == b":":
+        return int(rest)
+    if t == b"$":
+        n = int(rest)
+        if n < 0:
+            return None
+        data = f.read(n + 2)
+        return data[:-2].decode("utf-8", "replace")
+    if t == b"*":
+        return [_redis_reader(f) for _ in range(int(rest))]
+    raise RuntimeError("无法识别的响应")
+
+
+def _redis_cmd(f, *args):
+    buf = ("*%d\r\n" % len(args)).encode()
+    for a in args:
+        b = str(a).encode("utf-8")
+        buf += b"$%d\r\n" % len(b) + b + b"\r\n"
+    f.write(buf)
+    f.flush()
+    return _redis_reader(f)
+
+
+def _probe_redis(host, port, entry, cfg_dbs):
+    s = socket.create_connection((host, port), 3)
+    s.settimeout(3)
+    f = s.makefile("rwb")
+    conf = next((d for d in cfg_dbs if d.get("engine") == "redis"
+                 and (not d.get("port") or int(d.get("port")) == int(port))), None)
+    try:
+        try:
+            info = _redis_cmd(f, "INFO")
+        except RuntimeError as e:
+            if "NOAUTH" not in str(e) and "AUTH" not in str(e).upper():
+                raise
+            if not (conf and conf.get("password")):
+                entry["auth"] = "required"
+                entry["error"] = "Redis 需要密码，请在 Agent 配置的 databases 中填写只读账号"
+                return
+            _redis_cmd(f, "AUTH", conf["password"])
+            info = _redis_cmd(f, "INFO")
+            entry["auth"] = "readonly"
+        metrics = {}
+        for line in str(info or "").splitlines():
+            if ":" in line and not line.startswith("#"):
+                k, v = line.split(":", 1)
+                metrics[k.strip()] = v.strip()
+        keep = ("redis_version", "redis_mode", "uptime_in_seconds", "connected_clients", "blocked_clients",
+                "used_memory_human", "used_memory", "used_memory_peak_human", "maxmemory",
+                "instantaneous_ops_per_sec", "keyspace_hits", "keyspace_misses", "evicted_keys",
+                "rejected_connections", "expired_keys", "total_connections_received", "role")
+        entry["metrics"] = dict((k, metrics[k]) for k in keep if k in metrics)
+        if metrics.get("redis_version"):
+            entry["version"] = metrics["redis_version"]
+        entry["ok"] = True
+        entry["error"] = ""
+        if not entry.get("auth"):
+            entry["auth"] = "none"
+    finally:
+        try:
+            f.close()
+            s.close()
+        except Exception:
+            pass
+
+
+def _probe_memcached(host, port, entry):
+    s = socket.create_connection((host, port), 3)
+    s.settimeout(3)
+    try:
+        s.sendall(b"stats\r\n")
+        data = b""
+        while b"END\r\n" not in data and len(data) < 65536:
+            chunk = s.recv(8192)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        s.close()
+    metrics = {}
+    for line in data.decode("utf-8", "replace").splitlines():
+        p = line.split()
+        if len(p) >= 3 and p[0] == "STAT":
+            metrics[p[1]] = p[2]
+    if not metrics:
+        entry["error"] = "Memcached 没有返回 stats"
+        return
+    keep = ("version", "uptime", "curr_connections", "total_connections", "cmd_get", "cmd_set", "get_hits",
+            "get_misses", "evictions", "bytes", "limit_maxbytes", "curr_items", "total_items",
+            "rejected_connections")
+    entry["metrics"] = dict((k, metrics[k]) for k in keep if k in metrics)
+    entry["version"] = metrics.get("version") or entry.get("version", "")
+    entry["ok"] = True
+    entry["auth"] = "none"
+    entry["error"] = ""
+
+
+def _probe_mongo(host, port, entry, cfg_dbs):
+    client = which("mongosh") or which("mongo")
+    if not client:
+        entry["error"] = "未安装 mongosh / mongo，只能识别到进程与端口"
+        return
+    conf = next((d for d in cfg_dbs if d.get("engine") == "mongodb"
+                 and (not d.get("port") or int(d.get("port")) == int(port))), None)
+    argv = [client, "--quiet", "--host", host, "--port", str(port)]
+    if conf and conf.get("user"):
+        argv += ["--username", str(conf["user"]), "--password", str(conf.get("password") or ""),
+                 "--authenticationDatabase", str(conf.get("database") or "admin")]
+    try:
+        rc, out, err = run(argv + ["--eval", "JSON.stringify(db.serverStatus())"], timeout=12)
+        if rc != 0 or "{" not in (out or ""):
+            rc2, ver, err2 = run(argv + ["--eval", "db.version()"], timeout=10)
+            if rc2 == 0 and (ver or "").strip():
+                entry["version"] = (ver or "").strip().splitlines()[-1][:40]
+                entry["auth"] = "readonly" if (conf and conf.get("user")) else "required"
+                entry["error"] = "需要只读账号才能读取内部指标"
+            else:
+                entry["auth"] = "required"
+                entry["error"] = (err or err2 or "需要认证").strip().splitlines()[-1][:200]
+            return
+        body = json.loads((out or "").strip().splitlines()[-1])
+        m = {"connections.current": (body.get("connections") or {}).get("current"),
+             "connections.available": (body.get("connections") or {}).get("available"),
+             "uptime": body.get("uptime"),
+             "mem.resident": (body.get("mem") or {}).get("resident"),
+             "opcounters.query": (body.get("opcounters") or {}).get("query"),
+             "opcounters.insert": (body.get("opcounters") or {}).get("insert"),
+             "opcounters.update": (body.get("opcounters") or {}).get("update"),
+             "opcounters.delete": (body.get("opcounters") or {}).get("delete")}
+        entry["metrics"] = dict((k, v) for k, v in m.items() if v is not None)
+        entry["ok"] = True
+        entry["auth"] = "readonly" if (conf and conf.get("user")) else "none"
+        entry["error"] = ""
+        rc2, ver, _ = run(argv + ["--eval", "db.version()"], timeout=10)
+        if rc2 == 0 and (ver or "").strip():
+            entry["version"] = (ver or "").strip().splitlines()[-1][:40]
+    except Exception as e:
+        entry["auth"] = "required"
+        entry["error"] = "无法读取内部指标：%s" % e
+
+
+def _probe_pg(host, port, entry, cfg_dbs):
+    # 用启动包判断是否需要认证（不提交任何账号密码）
+    try:
+        s = socket.create_connection((host, port), 3)
+        s.settimeout(3)
+        s.sendall(struct.pack("!ii", 8, 80877103))
+        resp = s.recv(1)
+        if resp != b"S":
+            payload = b"user\x00postgres\x00database\x00postgres\x00\x00"
+            s.sendall(struct.pack("!i", len(payload) + 4) + payload)
+            head = s.recv(5)
+            if len(head) == 5 and head[:1] == b"R":
+                entry["auth"] = "required"
+            elif len(head) == 5 and head[:1] == b"E":
+                msg = s.recv(4096).decode("utf-8", "replace")
+                entry["auth"] = "required" if "authentication" in msg or "pg_hba" in msg else "none"
+                m = re.search(r"server version ([0-9.]+)", msg)
+                if m:
+                    entry["version"] = m.group(1)
+        s.close()
+    except Exception:
+        pass
+    client = which("psql")
+    if not client:
+        if not entry.get("error"):
+            entry["error"] = "未安装 psql，只能识别到进程与端口"
+        return
+    conf = next((d for d in cfg_dbs if d.get("engine") == "postgresql"
+                 and (not d.get("port") or int(d.get("port")) == int(port))), None)
+    env = dict(os.environ)
+    env["PGCONNECT_TIMEOUT"] = "3"
+    argv = [client, "-h", host, "-p", str(port), "-At", "-c",
+            "select version(); select count(*) from pg_stat_activity;"]
+    if conf and conf.get("user"):
+        argv[1:1] = ["-U", str(conf["user"]), "-d", str(conf.get("database") or "postgres")]
+        env["PGPASSWORD"] = str(conf.get("password") or "")
+    else:
+        argv[1:1] = ["-U", "postgres", "-d", "postgres"]
+    rc, out, err = run(argv, timeout=10, env=env)
+    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
+    if rc == 0 and len(lines) >= 2:
+        m = re.search(r"PostgreSQL ([0-9.]+)", lines[0]) or re.match(r"([0-9.]+)", lines[0])
+        entry["version"] = m.group(1) if m else ""
+        entry["metrics"] = {"connections": lines[-1]}
+        entry["ok"] = True
+        entry["auth"] = "readonly" if (conf and conf.get("user")) else "none"
+        entry["error"] = ""
+    elif not entry.get("error"):
+        entry["auth"] = "required"
+        entry["error"] = (err or out or "需要认证").strip().splitlines()[-1][:200] if (err or out).strip() else "需要认证"
+
+
+def _http_json(url, timeout=4):
+    req = urlrequest.Request(url, headers={"User-Agent": "monitor-agent/" + VERSION})
+    with urlrequest.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read(200000).decode("utf-8", "replace"))
+
+
+def _probe_http_db(host, port, entry, engine):
+    base = "http://%s:%d" % (host, port)
+    try:
+        if engine == "elasticsearch":
+            info = _http_json(base + "/")
+            entry["version"] = str((info.get("version") or {}).get("number") or "")
+            m = {}
+            try:
+                health = _http_json(base + "/_cluster/health")
+                m["status"] = health.get("status")
+                m["number_of_nodes"] = health.get("number_of_nodes")
+                m["active_shards"] = health.get("active_shards")
+                m["unassigned_shards"] = health.get("unassigned_shards")
+            except Exception:
+                pass
+            entry["metrics"] = dict((k, v) for k, v in m.items() if v is not None)
+            entry["ok"] = True
+            entry["auth"] = "none"
+            entry["error"] = ""
+            return
+        if engine == "clickhouse":
+            req = urlrequest.Request(base + "/?query=SELECT%20version()",
+                                     headers={"User-Agent": "monitor-agent/" + VERSION})
+            with urlrequest.urlopen(req, timeout=4) as r:
+                entry["version"] = r.read(200).decode("utf-8", "replace").strip()
+            entry["ok"] = True
+            entry["auth"] = "none"
+            entry["error"] = ""
+    except Exception as e:
+        entry["error"] = "HTTP 探测失败：%s" % e
+
+
+def discover_databases(procs, ports, cfg):
+    cfg_dbs = cfg.get("databases") if isinstance(cfg.get("databases"), list) else []
+    found = {}
+    port_of_proc = {}
+    for x in ports:
+        name = (x.get("proc") or "").lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        try:
+            port_of_proc.setdefault(name, int(str(x.get("addr", "")).rsplit(":", 1)[1]))
+        except (ValueError, IndexError):
+            continue
+    for pr in procs:
+        name = (pr.get("name") or "").lower()
+        if name not in DB_PROC:
+            continue
+        engine = DB_PROC[name]
+        cmd = pr.get("cmdline") or ""
+        m = re.search(r"--port[= ](\d+)", cmd) or re.search(r"-p\s*(\d+)", cmd)
+        cmd_port = int(m.group(1)) if m else 0
+        port = port_of_proc.get(name) or cmd_port or DB_PORT.get(engine, 0)
+        key = (engine, port)
+        if key in found:
+            continue
+        entry = {"engine": engine, "label": DB_LABEL.get(engine, engine), "port": port,
+                 "host": "127.0.0.1", "version": "", "auth": "", "ok": None, "error": "",
+                 "local": True, "proc": name, "metrics": {}}
+        ms = re.search(r"--socket[= ](\S+)", cmd)
+        if ms and engine in ("mysql", "mariadb"):
+            entry["socket"] = ms.group(1).strip("'\"")
+        found[key] = entry
+    for x in ports:
+        try:
+            port = int(str(x.get("addr", "")).rsplit(":", 1)[1])
+        except (ValueError, IndexError):
+            continue
+        engine = PORT_DB.get(port)
+        if not engine:
+            continue
+        key = (engine, port)
+        if key in found:
+            found[key]["local"] = found[key]["local"] and _local_only(x.get("addr"))
+            continue
+        found[key] = {"engine": engine, "label": DB_LABEL.get(engine, engine), "port": port,
+                      "host": "127.0.0.1", "version": "", "auth": "", "ok": None, "error": "",
+                      "local": _local_only(x.get("addr")), "proc": x.get("proc") or "", "metrics": {}}
+    local_by_port = {}
+    for x in ports:
+        try:
+            p_no = int(str(x.get("addr", "")).rsplit(":", 1)[1])
+        except (ValueError, IndexError):
+            continue
+        local_by_port.setdefault(p_no, []).append(_local_only(x.get("addr")))
+    for entry in found.values():
+        if entry["port"] in local_by_port:
+            entry["local"] = all(local_by_port[entry["port"]])
+    out = []
+    for (engine, port), entry in list(found.items())[:40]:
+        try:
+            if engine in ("mysql", "mariadb"):
+                _probe_mysql("127.0.0.1", port, entry, cfg_dbs)
+            elif engine == "redis":
+                _probe_redis("127.0.0.1", port, entry, cfg_dbs)
+            elif engine == "memcached":
+                _probe_memcached("127.0.0.1", port, entry)
+            elif engine == "mongodb":
+                _probe_mongo("127.0.0.1", port, entry, cfg_dbs)
+            elif engine == "postgresql":
+                _probe_pg("127.0.0.1", port, entry, cfg_dbs)
+            elif engine in ("elasticsearch", "clickhouse"):
+                _probe_http_db("127.0.0.1", port, entry, engine)
+        except Exception as e:
+            entry["error"] = "%s: %s" % (type(e).__name__, e)
+            entry["ok"] = None if entry.get("ok") is None else entry["ok"]
+        out.append(entry)
+    return out
+
+
+# ------------------------------------------------------------------ 采集入口
+def collect(cfg=None):
+    cfg = cfg or {}
+    t0 = time.time()
+    d = {"kind": "agent", "os": os_name(), "hostname": hostname(), "kernel": kernel(), "arch": arch(),
+         "ip": primary_ip(), "agent": {"version": VERSION, "mode": cfg.get("mode") or "push",
+                                       "interval": cfg.get("interval") or 300}}
+    try:
+        l1, l5, l15 = load_avg()
+        d["load1"], d["load5"], d["load15"] = l1, l5, l15
+        d["cpus"] = cpus()
+        d["cpu_pct"] = cpu_pct()
+        up = uptime_seconds()
+        d["uptime_sec"] = up
+        d["uptime"] = pretty_uptime(up)
+        total, used, free, swap, swap_used = memory()
+        d["mem_total"], d["mem_used"], d["mem_free"] = total, used, free
+        d["mem_pct"] = pct(used, total)
+        d["swap_total"], d["swap_used"] = swap, swap_used
+        d["swap_pct"] = pct(swap_used, swap)
+        d["disks"] = disks()
+        if d["disks"]:
+            sysd = d["disks"][0]
+            d["disk_total"], d["disk_used"], d["disk_pct"] = sysd.get("size"), sysd.get("used"), sysd.get("pct")
+        else:
+            d["disk_pct"] = "?"
+        io = disk_io()
+        if io:
+            d["disk_io"] = io
+        rx, tx, ifaces = net_counters()
+        d["net_rx_bytes"], d["net_tx_bytes"] = rx, tx
+        d["net_ifaces"] = ifaces
+        d["tcp_est"] = tcp_established()
+        d["procs"] = process_count()
+        procs = list_processes()
+        d["top_procs"] = top_processes(procs, (total, used, free))
+        d["users"] = logged_in_users()
+        d["services"] = running_services()
+        d["failed_services"] = failed_services()
+        d["ssh"] = ssh_state()
+        ports = listening_ports(procs)
+        d["ports"] = ports
+        d["containers"] = containers()
+        d["apps"] = discover_apps(procs, ports)
+        d["databases"] = discover_databases(procs, ports, cfg)
+        d["watch"] = watch_states(cfg)
+        d["reboot_pending"] = reboot_pending()
+        d["stopped_auto"] = []
+    except Exception as e:
+        d["collect_error"] = "%s: %s" % (type(e).__name__, e)
+    d["collect_ms"] = int((time.time() - t0) * 1000)
+    return d
+
+
+# ------------------------------------------------------------------ 上报
+def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, ca_file=""):
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    h = {"Content-Type": "application/json", "User-Agent": "monitor-agent/" + VERSION,
+         "Accept": "application/json"}
+    h.update(headers or {})
+    if len(body) > 1024:
+        body = gzip.compress(body, 6)
+        h["Content-Encoding"] = "gzip"
+    req = urlrequest.Request(url, data=body, headers=h)
+    ctx = None
+    if url.lower().startswith("https"):
+        ctx = ssl.create_default_context()
+        if insecure:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        if ca_file and os.path.isfile(ca_file):
+            ctx.load_verify_locations(cafile=ca_file)
+    try:
+        r = urlrequest.urlopen(req, timeout=timeout, context=ctx)
+        raw = r.read(2 * 1024 * 1024)
+        return r.status if hasattr(r, "status") else r.getcode(), raw
+    except urlerror.HTTPError as e:
+        raw = b""
+        try:
+            raw = e.read(8192)
+        except Exception:
+            pass
+        return e.code, raw
+    except urlerror.URLError as e:
+        return 0, str(getattr(e, "reason", e)).encode("utf-8", "replace")
+    except Exception as e:
+        return 0, ("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")
+
+
+def _json_or_text(raw):
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return {"error": raw.decode("utf-8", "replace")[:300]}
+
+
+def auth_header(cfg):
+    return {"Authorization": "Bearer %s.%s" % (cfg["agent_id"], cfg["secret"])}
+
+
+def send_report(cfg, payload):
+    url = cfg["server_url"].rstrip("/") + "/api/agent/report"
+    code, raw = _http_json_request(url, payload, headers=auth_header(cfg), timeout=30,
+                                   insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "")
+    return code, _json_or_text(raw)
+
+
+def spool_save(cfg, payload):
+    d = os.path.join(state_dir(cfg), "spool")
+    if not os.path.isdir(d):
+        try:
+            os.makedirs(d)
+        except OSError:
+            return
+    files = sorted(x for x in os.listdir(d) if x.endswith(".json.gz"))
+    while len(files) >= 200:
+        try:
+            os.remove(os.path.join(d, files.pop(0)))
+        except OSError:
+            break
+    name = os.path.join(d, "%d-%s.json.gz" % (int(payload.get("ts") or now()), cfg["agent_id"][:6]))
+    try:
+        with gzip.open(name, "wb") as f:
+            f.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        try:
+            os.chmod(name, 0o600)
+        except OSError:
+            pass
+    except (IOError, OSError):
+        pass
+
+
+def spool_list(cfg):
+    d = os.path.join(state_dir(cfg), "spool")
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, x) for x in os.listdir(d) if x.endswith(".json.gz"))
+
+
+def spool_flush(cfg, limit=3):
+    sent = 0
+    for path in spool_list(cfg)[:limit]:
+        try:
+            with gzip.open(path, "rb") as f:
+                payload = json.loads(f.read().decode("utf-8"))
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            continue
+        code, body = send_report(cfg, payload)
+        if code == 200:
+            sent += 1
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        elif code in (401, 403, 410):
+            print("上报被拒绝：%s" % (body.get("error") or code), flush=True)
+            return sent
+        else:
+            break
+    return sent
+
+
+def write_last(cfg, ok, message):
+    path = os.path.join(state_dir(cfg), "last.json")
+    try:
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": now(), "ok": ok, "message": message}, ensure_ascii=False))
+        os.chmod(path, 0o600)
+    except (IOError, OSError):
+        pass
+
+
+def read_last(cfg):
+    try:
+        with io.open(os.path.join(state_dir(cfg), "last.json"), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def apply_server_config(cfg, body):
+    """把平台返回的上报周期和关注清单更新到本地配置（只有这几项，其他以本地为准）。"""
+    changed = False
+    iv = body.get("interval")
+    if isinstance(iv, int) and MIN_INTERVAL <= iv <= MAX_INTERVAL and iv != cfg.get("interval"):
+        cfg["interval"] = iv
+        changed = True
+    w = body.get("watch")
+    if isinstance(w, dict) and w != cfg.get("watch"):
+        cfg["watch"] = {"services": [str(x)[:120] for x in (w.get("services") or [])][:50],
+                        "containers": [str(x)[:120] for x in (w.get("containers") or [])][:50]}
+        changed = True
+    if changed:
+        save_config(cfg.get("_path") or default_config_path(), cfg)
+    return changed
+
+
+def cmd_run(cfg_path):
+    cfg = load_config(cfg_path)
+    cfg["_path"] = cfg_path or default_config_path()
+    if (cfg.get("mode") or "push") == "pull":
+        return serve_pull(cfg)
+    interval = clip(int(cfg.get("interval") or 300), MIN_INTERVAL, MAX_INTERVAL)
+    print("监控 Agent %s 已启动：推送模式，每 %d 秒上报；平台 %s" % (VERSION, interval, cfg["server_url"]), flush=True)
+    failures = 0
+    while True:
+        started = time.time()
+        try:
+            cfg = load_config(cfg_path)
+            cfg["_path"] = cfg_path or default_config_path()
+            spool_flush(cfg)
+            data = collect(cfg)
+            payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION,
+                       "hostname": data.get("hostname"), "os": data.get("os"), "arch": data.get("arch"),
+                       "kernel": data.get("kernel"), "data": data}
+            code, body = send_report(cfg, payload)
+            if code == 200:
+                failures = 0
+                write_last(cfg, True, "上报成功")
+                apply_server_config(cfg, body)
+                interval = clip(int(cfg.get("interval") or interval), MIN_INTERVAL, MAX_INTERVAL)
+                if body.get("stored") is False:
+                    print("已上报（平台按去重规则未重复入库）", flush=True)
+            elif code in (401, 403, 410):
+                write_last(cfg, False, body.get("error") or str(code))
+                print("上报被拒绝：%s。请检查 Agent 是否已吊销，必要时重新生成接入令牌并安装。" %
+                      (body.get("error") or code), flush=True)
+            else:
+                failures += 1
+                msg = body.get("error") or str(code) or "网络不可达"
+                write_last(cfg, False, msg)
+                spool_save(cfg, payload)
+                print("上报失败（第 %d 次）：%s，已本地暂存，下一轮重试" % (failures, msg), flush=True)
+        except KeyboardInterrupt:
+            print("已停止", flush=True)
+            return 0
+        except Exception as e:
+            print("采集或上报出错：%s: %s" % (type(e).__name__, e), flush=True)
+        elapsed = time.time() - started
+        time.sleep(max(5, interval - elapsed))
+
+
+# ------------------------------------------------------------------ 拉取模式
+_CACHE = {"ts": 0, "data": None}
+
+
+def serve_pull(cfg):
+    port = clip(int(cfg.get("pull_port") or 9100), 1024, 65535)
+    secret = "%s.%s" % (cfg["agent_id"], cfg["secret"])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "monitor-agent/" + VERSION
+        sys_version = ""
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8", gz=False):
+            if isinstance(body, dict):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            if gz and len(body) > 1024:
+                body = gzip.compress(body, 5)
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            if gz and len(body) > 1024:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except Exception:
+                pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/health":
+                return self._send(200, {"ok": True, "version": VERSION, "hostname": hostname()})
+            if path != "/metrics":
+                return self._send(404, {"error": "not found"})
+            got = self.headers.get("Authorization") or ""
+            if not got.lower().startswith("bearer ") or not hmac.compare_digest(got[7:].strip(), secret):
+                return self._send(401, {"error": "unauthorized"})
+            if _CACHE["data"] is None or time.time() - _CACHE["ts"] > 5:
+                cfg2 = load_config(cfg.get("_path"))
+                cfg2["_path"] = cfg.get("_path")
+                _CACHE["data"] = collect(cfg2)
+                _CACHE["ts"] = time.time()
+            body = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION, "data": _CACHE["data"]}
+            accept = (self.headers.get("Accept-Encoding") or "").lower()
+            raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            return self._send(200, raw, gz=("gzip" in accept))
+
+    class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    httpd = Server(("0.0.0.0", port), Handler)
+    cert, key = cfg.get("tls_cert"), cfg.get("tls_key")
+    if cert and key and os.path.isfile(cert) and os.path.isfile(key):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+            print("监控 Agent %s：拉取模式（HTTPS :%d）" % (VERSION, port), flush=True)
+        except Exception as e:
+            print("加载证书失败，退回 HTTP：%s" % e, flush=True)
+    if not (cert and key):
+        print("监控 Agent %s：拉取模式（HTTP :%d），请只在可信网络或 VPN 内使用；"
+              "平台地址 %s" % (VERSION, port, cfg["server_url"]), flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+# ------------------------------------------------------------------ 服务安装
+def _unit_linux(cfg_path, user=""):
+    return """[Unit]
+Description=Server Monitor Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+%sExecStart=%s %s --config %s run
+Restart=always
+RestartSec=15
+Nice=10
+# 只读采集：不监听端口（推送模式），不修改被监控的系统
+ProtectHome=read-only
+NoNewPrivileges=no
+
+[Install]
+WantedBy=multi-user.target
+""" % (("User=%s\n" % user) if user else "", sys.executable, os.path.abspath(__file__), cfg_path)
+
+
+def install_service(cfg_path, user=""):
+    cfg_path = cfg_path or default_config_path()
+    py = sys.executable
+    script = os.path.abspath(__file__)
+    if IS_WIN:
+        cmd = '"%s" "%s" --config "%s" run' % (py.replace("python.exe", "pythonw.exe"), script, cfg_path)
+        rc, out, err = run(["schtasks", "/Create", "/TN", "MonitorAgent", "/TR", cmd, "/SC", "ONSTART",
+                            "/RU", "SYSTEM", "/RL", "HIGHEST", "/F"], timeout=30)
+        if rc != 0:
+            return False, (err or out).strip()[:300]
+        run(["schtasks", "/Run", "/TN", "MonitorAgent"], timeout=20)
+        return True, "已创建计划任务 MonitorAgent（开机启动，SYSTEM 账号）"
+    if IS_LINUX and (os.path.isdir("/run/systemd/system") or os.path.exists("/etc/systemd/system")):
+        unit = "/etc/systemd/system/%s.service" % SERVICE_NAME
+        with io.open(unit, "w", encoding="utf-8") as f:
+            f.write(_unit_linux(cfg_path, user))
+        run(["systemctl", "daemon-reload"], timeout=30)
+        run(["systemctl", "enable", SERVICE_NAME], timeout=30)
+        rc, out, err = run(["systemctl", "restart", SERVICE_NAME], timeout=60)
+        if rc != 0:
+            return False, (err or out).strip()[:300]
+        return True, "已安装并启动 systemd 服务 %s" % SERVICE_NAME
+    if IS_LINUX:
+        init = "/etc/init.d/%s" % SERVICE_NAME
+        body = """#!/sbin/openrc-run
+name="monitor-agent"
+description="Server Monitor Agent"
+command="%s"
+command_args="%s --config %s run"
+command_user="%s"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/monitor-agent.log"
+error_log="/var/log/monitor-agent.log"
+depend() { need net; after firewall; }
+""" % (py, script, cfg_path, user or "root")
+        with io.open(init, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.chmod(init, 0o755)
+        run(["rc-update", "add", SERVICE_NAME, "default"], timeout=30)
+        rc, out, err = run(["rc-service", SERVICE_NAME, "restart"], timeout=60)
+        return rc == 0, (out or err).strip()[:300] or "已安装 OpenRC 服务"
+    if IS_BSD and not IS_MAC:
+        init = "/usr/local/etc/rc.d/monitor_agent"
+        body = """#!/bin/sh
+# PROVIDE: monitor_agent
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+. /etc/rc.subr
+name="monitor_agent"
+rcvar="monitor_agent_enable"
+command="%s"
+command_args="%s --config %s run >/var/log/monitor-agent.log 2>&1 &"
+pidfile="/var/run/monitor_agent.pid"
+load_rc_config $name
+: ${monitor_agent_enable:="YES"}
+run_rc_command "$1"
+""" % (py, script, cfg_path)
+        with io.open(init, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.chmod(init, 0o755)
+        run(["sysrc", "monitor_agent_enable=YES"], timeout=20)
+        rc, out, err = run(["service", "monitor_agent", "restart"], timeout=60)
+        return rc == 0, (out or err).strip()[:300] or "已安装 rc.d 服务"
+    if IS_MAC:
+        plist = "/Library/LaunchDaemons/com.monitor.agent.plist"
+        body = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.monitor.agent</string>
+  <key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>--config</string><string>%s</string><string>run</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+""" % (py, script, cfg_path)
+        with io.open(plist, "w", encoding="utf-8") as f:
+            f.write(body)
+        run(["launchctl", "unload", plist], timeout=20)
+        rc, out, err = run(["launchctl", "load", plist], timeout=30)
+        return rc == 0, (out or err).strip()[:300] or "已安装 launchd 服务"
+    return False, "无法识别系统，请用 run 命令自行拉起"
+
+
+def uninstall_service():
+    if IS_WIN:
+        run(["schtasks", "/End", "/TN", "MonitorAgent"], timeout=20)
+        rc, out, err = run(["schtasks", "/Delete", "/TN", "MonitorAgent", "/F"], timeout=20)
+        return rc == 0, (out or err).strip()[:300]
+    if IS_LINUX and os.path.exists("/etc/systemd/system/%s.service" % SERVICE_NAME):
+        run(["systemctl", "stop", SERVICE_NAME], timeout=40)
+        run(["systemctl", "disable", SERVICE_NAME], timeout=30)
+        try:
+            os.remove("/etc/systemd/system/%s.service" % SERVICE_NAME)
+        except OSError:
+            pass
+        run(["systemctl", "daemon-reload"], timeout=20)
+        return True, "已停止并删除 systemd 服务"
+    if IS_LINUX and os.path.exists("/etc/init.d/%s" % SERVICE_NAME):
+        run(["rc-service", SERVICE_NAME, "stop"], timeout=40)
+        run(["rc-update", "del", SERVICE_NAME, "default"], timeout=20)
+        try:
+            os.remove("/etc/init.d/%s" % SERVICE_NAME)
+        except OSError:
+            pass
+        return True, "已停止并删除 OpenRC 服务"
+    if IS_BSD and not IS_MAC and os.path.exists("/usr/local/etc/rc.d/monitor_agent"):
+        run(["service", "monitor_agent", "stop"], timeout=40)
+        run(["sysrc", "monitor_agent_enable=NO"], timeout=20)
+        try:
+            os.remove("/usr/local/etc/rc.d/monitor_agent")
+        except OSError:
+            pass
+        return True, "已停止并删除 rc.d 服务"
+    if IS_MAC and os.path.exists("/Library/LaunchDaemons/com.monitor.agent.plist"):
+        run(["launchctl", "unload", "/Library/LaunchDaemons/com.monitor.agent.plist"], timeout=30)
+        try:
+            os.remove("/Library/LaunchDaemons/com.monitor.agent.plist")
+        except OSError:
+            pass
+        return True, "已停止并删除 launchd 服务"
+    return False, "没有找到已安装的服务"
+
+
+# ------------------------------------------------------------------ 命令行
+def cmd_enroll(args):
+    server = (args.server or "").strip().rstrip("/")
+    if not re.match(r"^https?://[A-Za-z0-9._:\[\]-]{3,200}$", server):
+        raise SystemExit("--server 需要完整地址，如 https://monitor.example.com")
+    if not re.match(r"^agt_[A-Za-z0-9_-]{20,80}$", args.token or ""):
+        raise SystemExit("--token 格式不正确，请从控制台“监控 Agent”页复制完整命令")
+    mode = args.mode if args.mode in ("push", "pull") else "push"
+    payload = identity()
+    payload.update({"token": args.token, "mode": mode, "pull_port": clip(args.pull_port, 1024, 65535)})
+    code, raw = _http_json_request(server + "/api/agent/enroll", payload, timeout=30, insecure=args.insecure,
+                                   ca_file=args.ca_file or "")
+    body = _json_or_text(raw)
+    if code != 200:
+        raise SystemExit("接入失败（%s）：%s" % (code, body.get("error") or raw[:200]))
+    cfg_path = args.config or default_config_path()
+    cfg = {"server_url": server, "agent_id": body["agent_id"], "secret": body["secret"],
+           "mode": mode, "interval": clip(args.interval or body.get("interval") or 300, MIN_INTERVAL, MAX_INTERVAL),
+           "pull_port": clip(args.pull_port, 1024, 65535), "insecure": bool(args.insecure),
+           "watch": body.get("watch") or {"services": [], "containers": []},
+           "state_dir": args.state_dir or default_state_dir(), "databases": []}
+    if args.ca_file:
+        cfg["ca_file"] = args.ca_file
+    save_config(cfg_path, cfg)
+    print("接入成功：")
+    print("  监控对象   %s（%s）" % (body.get("name"), body.get("server_id")))
+    print("  配置文件   %s（权限 600）" % cfg_path)
+    print("  上报方式   %s，每 %d 秒" % ("平台拉取（监听 %d）" % cfg["pull_port"] if mode == "pull" else "主动推送",
+                                   cfg["interval"]))
+    if args.no_service:
+        print("未安装开机服务，可手动运行：\n  %s %s --config %s run" % (sys.executable, os.path.abspath(__file__), cfg_path))
+        return 0
+    ok, msg = install_service(cfg_path, args.user)
+    print(("  开机服务   " + msg) if ok else ("  开机服务未安装：" + msg))
+    if not ok:
+        print("  可手动运行：%s %s --config %s run" % (sys.executable, os.path.abspath(__file__), cfg_path))
+        return 1
+    return 0
+
+
+def cmd_once(args):
+    cfg = load_config(args.config)
+    data = collect(cfg)
+    if not args.push:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION,
+               "hostname": data.get("hostname"), "os": data.get("os"), "arch": data.get("arch"),
+               "kernel": data.get("kernel"), "data": data}
+    code, body = send_report(cfg, payload)
+    print("上报结果：%s %s" % (code, body.get("error") or body.get("stored", "")))
+    return 0 if code == 200 else 1
+
+
+def cmd_discover(args):
+    cfg = {}
+    try:
+        cfg = load_config(args.config)
+    except SystemExit:
+        pass
+    procs = list_processes()
+    ports = listening_ports(procs)
+    apps = discover_apps(procs, ports)
+    dbs = discover_databases(procs, ports, cfg)
+    if args.json:
+        print(json.dumps({"apps": apps, "databases": dbs, "ports": ports[:100]}, ensure_ascii=False, indent=2))
+        return 0
+    print("应用：")
+    for a in apps:
+        print("  %-14s %-10s 端口 %-6s 进程 %s" % (a["name"], a["version"] or "-", a["port"] or "-", a["proc"]))
+    if not apps:
+        print("  没有识别到常见应用")
+    print("数据库：")
+    for d in dbs:
+        print("  %-12s 端口 %-6s 版本 %-12s 认证 %-9s %s" % (
+            d["label"], d["port"], d["version"] or "-", d["auth"] or "-",
+            "" if d.get("ok") else (d.get("error") or "")))
+    if not dbs:
+        print("  没有识别到数据库")
+    return 0
+
+
+def cmd_status(args):
+    cfg = load_config(args.config)
+    last = read_last(cfg)
+    print("监控 Agent %s" % VERSION)
+    print("  平台       %s" % cfg["server_url"])
+    print("  监控对象   %s" % cfg["agent_id"])
+    print("  方式       %s，每 %d 秒" % ("平台拉取 :%d" % cfg.get("pull_port", 9100)
+                                        if (cfg.get("mode") or "push") == "pull" else "主动推送", cfg.get("interval", 300)))
+    print("  配置文件   %s" % (args.config or default_config_path()))
+    print("  待补发     %d 条" % len(spool_list(cfg)))
+    if last:
+        print("  最近上报   %s %s（%s）" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last.get("ts") or 0)),
+                                          "成功" if last.get("ok") else "失败", last.get("message") or ""))
+    else:
+        print("  最近上报   -")
+    print("  系统       %s / %s / Python %s" % (os_name(), arch(), platform.python_version()))
+    return 0
+
+
+def cmd_install(args):
+    cfg = load_config(args.config)
+    del cfg
+    ok, msg = install_service(args.config or default_config_path(), args.user)
+    print(msg)
+    return 0 if ok else 1
+
+
+def cmd_uninstall(args):
+    ok, msg = uninstall_service()
+    print(msg)
+    return 0 if ok else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="服务器监控 Agent")
+    ap.add_argument("--config", default="", help="配置文件路径，默认 %s" % default_config_path())
+    ap.add_argument("--version", action="version", version=VERSION)
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("enroll", help="用接入令牌注册并安装开机服务")
+    p.add_argument("--server", required=True)
+    p.add_argument("--token", required=True)
+    p.add_argument("--mode", default="push", choices=("push", "pull"))
+    p.add_argument("--interval", type=int, default=0)
+    p.add_argument("--pull-port", dest="pull_port", type=int, default=9100)
+    p.add_argument("--state-dir", dest="state_dir", default="")
+    p.add_argument("--ca-file", dest="ca_file", default="")
+    p.add_argument("--insecure", action="store_true")
+    p.add_argument("--no-service", action="store_true")
+    p.add_argument("--user", default="", help="以哪个账号运行服务（默认 root / SYSTEM）")
+    p.set_defaults(func=cmd_enroll)
+
+    p = sub.add_parser("run", help="常驻采集并上报")
+    p.set_defaults(func=lambda a: cmd_run(a.config))
+
+    p = sub.add_parser("once", help="采集一次，打印 JSON 或立即上报")
+    p.add_argument("--push", action="store_true")
+    p.set_defaults(func=cmd_once)
+
+    p = sub.add_parser("discover", help="列出识别到的应用与数据库")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_discover)
+
+    p = sub.add_parser("status", help="查看配置与最近上报")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("install-service", help="安装开机服务")
+    p.add_argument("--user", default="")
+    p.set_defaults(func=cmd_install)
+
+    p = sub.add_parser("uninstall-service", help="停止并删除开机服务")
+    p.set_defaults(func=cmd_uninstall)
+
+    args = ap.parse_args(argv)
+    if not getattr(args, "cmd", None):
+        ap.print_help()
+        return 2
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

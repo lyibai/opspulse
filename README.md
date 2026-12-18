@@ -4,7 +4,7 @@
 
 Developer: [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md)
 
-- No agent on monitored systems: collection over SSH, SNMP, Redfish, Modbus, HTTP and more;
+- Collection over SSH, SNMP, Redfish, Modbus, HTTP and more, with no programme needed on monitored systems; a small optional Agent (1.7) covers servers that cannot open SSH or a read-only account;
 - Python 3.6+ standard library only on the server; one command to install;
 - Three product lines — Standard (about 200 objects), Scale 1000 and Scale 5000 (several sites, warm standby) — with one licence and in-place upgrades.
 

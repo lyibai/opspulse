@@ -1,0 +1,7 @@
+diff a/.gitignore b/.gitignore	(rejected hunks)
+@@ -38,3 +38,5 @@ sectools/
+ # 1.6.3 / 2.22.0: master key of the secret vault (next to the database, never in the repository)
+ vault.key
+ tests/last_sbom.json
++
++*.pyc
