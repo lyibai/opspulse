@@ -115,8 +115,9 @@ python3 tools/build_upgrade.py --version <版本> --key /secure/upgrade-signing-
 
 - 平台内置发布公钥；自建包把公钥放到 `/etc/monitor/upgrade-pub.pem`（或设置 `MONITOR_UPGRADE_PUBKEY`），
   也可由管理员在“高级设置”里明确允许未签名包（只建议在受控环境）。
-- 在线升级只预留了检查接口，默认关闭，不会自动下载或安装。
+- 在线升级：打开并填好地址后，平台拉取 `<地址>/latest.json` 并用同一把公钥验签；发现新版本可一键“下载并校验”，安装仍需管理员确认。只允许 https，走系统代理环境变量。发布时用 `--feed --base-url` 生成 latest.json。
 - 升级期间服务重启，采集中断约 10~60 秒；建议先安排维护窗口。
+- 回滚时可勾选“同时恢复数据库”，平台会先把当前库备份成 `db-before-rollback-*` 再覆盖。
 
 ## 6. 选择数据库（2.3 起）
 
