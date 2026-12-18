@@ -1,7 +1,12 @@
 # Release notes / 版本说明
 
-Versions are released together for the three product lines: Standard (branch `main` / `release/1.6`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). Dates are DD/MM/YYYY.
-三条产品线同时发布：标准版（`main` / `release/1.6`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。日期格式 DD/MM/YYYY。
+Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
+三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
+
+## 2.30.1 — 19/12/2026
+
+- Unified the platform and Agent release number to 2.30.1 across Standard, Scale 1000 and Scale 5000. Product-line limits and branch-specific scaling features are unchanged.
+  标准版、千台版、五千台版的平台与 Agent 发布号统一为 2.30.1；各产品线的规模限制和分支专属优化保持不变。
 
 ## Standard 1.7.0 · Scale 1000 1.8.0 · Scale 5000 2.1.0 — 18/12/2026
 
