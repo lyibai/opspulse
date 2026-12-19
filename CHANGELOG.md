@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.31.1 — 19/12/2026
+
+- Fixed external AI `get_overview`: compact server lists now always include the maintenance field instead of raising `KeyError`. Updated the monitoring-Agent test to the current manual-enrolment behaviour and refreshed the scale-5000 test-only licence fixture without adding a production issuing API.
+  修复外部 AI `get_overview`：精简服务器列表始终返回维护状态，不再抛出 `KeyError`。监控 Agent 测试更新为当前手工接入行为，五千台版的测试许可证构造仅在测试内完成，不增加生产签发接口。
+- Completed real-browser mobile checks and a real-provider big-screen test in an isolated demo: component-catalogue read, create, original-ID read, update, two human approvals and audit records all passed.
+  完成真实手机视口检查和隔离 demo 的真实模型大屏验收：读取组件目录、创建、读取原 ID、修改、两次人工审批及审计均通过。
+- Unified the platform, server-side Agent and client Agent release number to 2.31.1 on all three product lines.
+  三条产品线的平台、服务端 Agent 与客户端 Agent 统一为 2.31.1。
+
 ## 2.31.0 — 19/12/2026
 
 - Reorganised system settings into Security & access, Appearance & data, Customization & AI, Operations and Integrations. Customization no longer has a separate navigation item. Fixed the frontend API object used by upgrade, external API and storage panels, and added the required step-up verification when creating an API token. Licence and collector-node panels remain product-line specific.
