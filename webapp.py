@@ -741,6 +741,19 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "服务器不存在或已停用")
         return s
 
+    def alert_target(self, conn, target):
+        target = str(target or "")
+        try:
+            if target.startswith("site:"):
+                row = conn.execute("SELECT * FROM sites WHERE id=?", (int(target[5:]),)).fetchone()
+                return dict(row) if row else None
+            if target.startswith("cloud:"):
+                row = conn.execute("SELECT * FROM cloud_accounts WHERE id=?", (int(target[6:]),)).fetchone()
+                return dict(row) if row else None
+        except (TypeError, ValueError):
+            return None
+        return mdb.get_server(conn, target)
+
     def group_arg(self, u, data, current=None):
         """(given, group_id) from a form. Managers must keep objects inside the groups they manage."""
         if "group_id" not in data:
@@ -927,6 +940,19 @@ class Handler(BaseHTTPRequestHandler):
             except AgentReplied:
                 return
             return self.send(200, {"tools": agentapi.tools_for(ctx), "account": ctx["account"], "scopes": ctx["scopes"]})
+        if path == "/api/agent/v1/metrics":
+            try:
+                ctx = self.agent_ctx()
+            except AgentReplied:
+                return
+            if "read" not in ctx.get("scopes", []):
+                raise HttpError(403, "令牌没有读取权限")
+            conn = mdb.connect()
+            try:
+                text = diag.prometheus(conn)
+            finally:
+                conn.close()
+            return self.send(200, text, "text/plain; version=0.0.4; charset=utf-8")
         if path in ("/screen", "/screen/") or re.match(r"^/screen/[a-z0-9-]{2,32}$", path) or \
                 re.match(r"^/s/[A-Za-z0-9_-]{20,64}$", path):                    # 1.4.0: big screens (page shell only)
             return self.serve_static("screen.html")
@@ -1038,6 +1064,15 @@ class Handler(BaseHTTPRequestHandler):
                     sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
                     items = [i for i in items if i["server_id"] != "_collector" and grp.target_visible(i["server_id"], sids, tids)]
                     names = {k: v for k, v in names.items() if grp.target_visible(k, sids, tids)}
+                manageable = set()
+                if sc.is_manager and not sc.is_admin:
+                    cloudmon.ensure_schema(conn)
+                    manageable = {s["id"] for s in mdb.list_servers(conn) if sc.manages(s)}
+                    manageable |= {"site:%d" % r["id"] for r in conn.execute("SELECT * FROM sites") if sc.manages(dict(r))}
+                    manageable |= {"cloud:%d" % r["id"] for r in conn.execute("SELECT * FROM cloud_accounts") if sc.manages(dict(r))}
+                for item in items:
+                    item["can_ack"] = bool(item["end"] is None and not item.get("ack_at") and
+                                           (sc.is_admin or item["server_id"] in manageable))
             finally:
                 conn.close()
             return self.send(200, {"incidents": items, "summary": history.summary(items), "days": days,
@@ -1398,18 +1433,34 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/report/preview":
             title, lines, data = reports.build()
             return self.send(200, {"title": title, "lines": lines, "data": data})
-        if path == "/api/admin/audit":
-            limit = max(1, min(int(q.get("limit", "300") or 300), 1000))
+        if path in ("/api/admin/audit", "/api/admin/audit/export.csv"):
+            export = path.endswith("/export.csv")
+            try:
+                filters = history.audit_filters(q, export=export)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
             conn = mdb.connect()
             try:
-                rows = [dict(r) for r in conn.execute(
-                    "SELECT ts, username, ip, action, target, detail FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))]
+                rows, total = history.audit_search(conn, filters)
             finally:
                 conn.close()
             if demo.is_demo_user(u["username"]):
                 for r in rows:
                     r["ip"] = demo.mask_ip(r["ip"])
-            return self.send(200, {"items": rows})
+            if not export:
+                return self.send(200, {"items": rows, "total": total, "filters": filters})
+            blob = history.audit_csv(rows)
+            truncated = len(rows) < total
+            safe_filters = {"days": filters["days"], "q": bool(filters["q"]),
+                            "username": bool(filters["username"]), "action": bool(filters["action"]),
+                            "limit": filters["limit"]}
+            self.audit(u, "audit_export", "", {"filters": safe_filters, "count": len(rows),
+                                                "total": total, "truncated": truncated})
+            name = "audit-%s.csv" % time.strftime("%Y%m%d-%H%M%S")
+            return self.send(200, blob, "text/csv; charset=utf-8", headers={
+                "Content-Disposition": 'attachment; filename="%s"' % name,
+                "X-Audit-Total": str(total), "X-Audit-Exported": str(len(rows)),
+                "X-Audit-Truncated": "true" if truncated else "false"})
         raise HttpError(404, "not found")
 
     def route_post(self):
@@ -1589,6 +1640,24 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         if path.startswith("/api/admin/groups"):
             return self.groups_post(u, path, data)
+        if path == "/api/alerts/ack":                       # 2.32: admins and group managers acknowledge visible alerts
+            sc = self.scope(u)
+            sid, key = str(data.get("server_id") or ""), str(data.get("key") or "")
+            conn = mdb.connect()
+            try:
+                obj = self.alert_target(conn, sid)
+                if not obj or not sc.sees(obj):
+                    raise HttpError(404, "告警对象不存在或无权访问")
+                if not sc.manages(obj):
+                    raise HttpError(403, "只有管理员或该分组的管理员可以确认告警")
+                try:
+                    ack = alerts.acknowledge(conn, sid, key, u["username"], data.get("note") or "")
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "alert_ack", sid, {"key": key, "note": ack["ack_note"]})
+            return self.send(200, {"ok": True, "ack": ack})
         if u["role"] != "admin":
             return self.manager_post(u, path, data)
         return self.admin_post(u, path, data)

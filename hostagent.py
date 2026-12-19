@@ -38,7 +38,7 @@ import monitor_db as mdb
 import vault
 
 AGENT_DIR = os.path.join(mdb.BASE_DIR, "agent")
-AGENT_VERSION = "2.31.1"
+AGENT_VERSION = "2.32.0"
 DEFAULT_INTERVAL = 300                  # 与采集器一致：5 分钟
 MIN_STORE_GAP = 120                     # 同一台机器两次上报间隔更短时只保留一条快照
 STALE_AFTER = 2 * DEFAULT_INTERVAL + 60

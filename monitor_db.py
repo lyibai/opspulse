@@ -34,7 +34,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.31.1"
+VERSION = "2.32.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -110,7 +110,14 @@ def init_db():
     c.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     c.execute("""CREATE TABLE IF NOT EXISTS alert_state (
         server_id TEXT NOT NULL, key TEXT NOT NULL, level TEXT NOT NULL, message TEXT,
-        since INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (server_id, key))""")
+        since INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, ack_at INTEGER NOT NULL DEFAULT 0,
+        ack_by TEXT NOT NULL DEFAULT '', ack_note TEXT NOT NULL DEFAULT '', escalated_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (server_id, key))""")
+    acols = [r[1] for r in c.execute("PRAGMA table_info(alert_state)").fetchall()]
+    for col, definition in (("ack_at", "INTEGER NOT NULL DEFAULT 0"), ("ack_by", "TEXT NOT NULL DEFAULT ''"),
+                            ("ack_note", "TEXT NOT NULL DEFAULT ''"), ("escalated_at", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in acols:                                     # 2.32: acknowledgement and escalation state
+            c.execute("ALTER TABLE alert_state ADD COLUMN %s %s" % (col, definition))
     cols = [r[1] for r in c.execute("PRAGMA table_info(servers)").fetchall()]
     if "notify" not in cols:                                   # v2.1: per-server notification switch
         c.execute("ALTER TABLE servers ADD COLUMN notify INTEGER NOT NULL DEFAULT 1")
@@ -138,6 +145,9 @@ def init_db():
     ecols = [r[1] for r in c.execute("PRAGMA table_info(alert_events)").fetchall()]
     if "silenced" not in ecols:                                # v2.5: fired during a maintenance window
         c.execute("ALTER TABLE alert_events ADD COLUMN silenced INTEGER NOT NULL DEFAULT 0")
+    for col, definition in (("actor", "TEXT NOT NULL DEFAULT ''"), ("detail", "TEXT NOT NULL DEFAULT ''")):
+        if col not in ecols:                                     # 2.32: acknowledgement audit trail
+            c.execute("ALTER TABLE alert_events ADD COLUMN %s %s" % (col, definition))
     c.execute("CREATE INDEX IF NOT EXISTS idx_alert_events_key ON alert_events(server_id, key, ts)")
     c.execute("""CREATE TABLE IF NOT EXISTS maintenance (
         id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,

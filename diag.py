@@ -23,6 +23,7 @@ import subprocess
 import time
 import zipfile
 
+import alerts
 import monitor_db as mdb
 
 SECRET_KEY = re.compile(r"(pass|passwd|password|secret|token|hash|key|credential|snmp|community|"
@@ -231,6 +232,66 @@ def _metrics_csv(conn, days=3):
         w.writerow([sid, names.get(sid, ""), time.strftime("%Y-%m-%d %H:00", time.localtime(hour)),
                     avg("cpu_pct"), avg("mem_pct"), avg("disk_pct"), avg("load1")])
     return buf.getvalue()
+
+
+def _prom_label(value):
+    return str(value).replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _open_ticket_count(conn):
+    """The tickets table is optional for a minimal installation; real database errors still propagate."""
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM tickets WHERE status IN ('new','processing','pending')").fetchone()[0])
+    except Exception as e:
+        msg = str(e).lower()
+        if "tickets" in msg and ("no such table" in msg or "does not exist" in msg or "doesn't exist" in msg):
+            return 0
+        raise
+
+
+def prometheus(conn, now=None):
+    """Aggregate process/collector health without object, account or network labels."""
+    now = int(now or time.time())
+    try:
+        last_cycle = int(mdb.get_meta(conn, "last_cycle") or 0)
+    except (TypeError, ValueError):
+        last_cycle = 0
+    collector_up = int(bool(last_cycle and 0 <= now - last_cycle <= alerts.STALE_AFTER))
+    servers = int(conn.execute("SELECT COUNT(*) FROM servers WHERE enabled=1").fetchone()[0])
+    sites = int(conn.execute("SELECT COUNT(*) FROM sites WHERE enabled=1").fetchone()[0])
+    levels = {"crit": 0, "warn": 0}
+    for r in conn.execute("SELECT level, COUNT(*) AS n FROM alert_state WHERE level IN ('crit','warn') GROUP BY level"):
+        levels[r["level"]] = int(r["n"])
+    tickets_n = _open_ticket_count(conn)
+    import upgrade
+    product_line = upgrade.product_line()
+    lines = [
+        "# HELP server_monitor_up Whether the monitor web service is responding.",
+        "# TYPE server_monitor_up gauge",
+        "server_monitor_up 1",
+        "# HELP server_monitor_build_info Monitor build information.",
+        "# TYPE server_monitor_build_info gauge",
+        'server_monitor_build_info{version="%s",product_line="%s"} 1' % (
+            _prom_label(mdb.VERSION), _prom_label(product_line)),
+        "# HELP server_monitor_collector_up Whether the latest collector cycle is fresh.",
+        "# TYPE server_monitor_collector_up gauge",
+        "server_monitor_collector_up %d" % collector_up,
+        "# HELP server_monitor_collector_last_cycle_timestamp_seconds Unix timestamp of the latest collector cycle.",
+        "# TYPE server_monitor_collector_last_cycle_timestamp_seconds gauge",
+        "server_monitor_collector_last_cycle_timestamp_seconds %d" % last_cycle,
+        "# HELP server_monitor_monitored_objects Number of enabled monitored objects.",
+        "# TYPE server_monitor_monitored_objects gauge",
+        'server_monitor_monitored_objects{kind="servers"} %d' % servers,
+        'server_monitor_monitored_objects{kind="sites"} %d' % sites,
+        "# HELP server_monitor_active_alerts Number of currently active alerts.",
+        "# TYPE server_monitor_active_alerts gauge",
+        'server_monitor_active_alerts{level="crit"} %d' % levels["crit"],
+        'server_monitor_active_alerts{level="warn"} %d' % levels["warn"],
+        "# HELP server_monitor_open_tickets Number of open tickets.",
+        "# TYPE server_monitor_open_tickets gauge",
+        "server_monitor_open_tickets %d" % tickets_n,
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def bundle(conn, note="", actor="", with_metrics=False, days=3):
