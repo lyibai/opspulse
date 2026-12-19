@@ -86,6 +86,9 @@ check("staging 内是 manifest 列出的文件",
       os.path.isfile(os.path.join(upgrade.STAGING, "webapp.py")), os.listdir(upgrade.STAGING))
 check("预检结果包含磁盘与 Python", any("Python" in i["text"] for i in out["precheck"]["items"]), out["precheck"])
 check("状态文件记录已校验", (upgrade.read_status() or {}).get("state") == "verified", upgrade.read_status())
+out = upgrade.save_package(CONN, make_package(extra={"docs/AI接入.md": "# 接入说明\n".encode("utf-8")}), "unicode.tar.gz")
+check("签名包允许安全的中文文档路径", out["file_count"] == 4
+      and os.path.isfile(os.path.join(upgrade.STAGING, "docs", "AI接入.md")), out)
 
 try:
     upgrade.save_package(CONN, make_package(tamper=True), "bad.tar.gz")
