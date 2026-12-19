@@ -234,8 +234,8 @@ except upgrade.UpgradeError as e:
     check("回滚拒绝不存在的备份", "不存在" in str(e), str(e))
 check("版本比较", upgrade._ver_tuple("2.3.10") > upgrade._ver_tuple("2.3.9"), upgrade._ver_tuple("2.3.10"))
 
-FEED_PKG = make_package("2.31.1")                  # 用于在线下载测试
-FEED = {"version": "2.31.1", "url": "https://example.com/monitor-2.31.1.tar.gz",
+FEED_PKG = make_package("2.31.2")                  # 用于在线下载测试
+FEED = {"version": "2.31.2", "url": "https://example.com/monitor-2.31.2.tar.gz",
         "sha256": hashlib.sha256(FEED_PKG).hexdigest(), "line": "opspulse", "notes": "在线测试"}
 _payload = json.dumps(FEED, ensure_ascii=False, sort_keys=True).encode("utf-8")
 _fp = os.path.join(KEYDIR, "feed.json")
@@ -252,9 +252,9 @@ def fake_get(url, limit, timeout=20):
 upgrade._http_get = fake_get
 upgrade.save_settings(CONN, {"online_enabled": True, "online_url": "https://updates.example.com"})
 info = upgrade.online_check(CONN)
-check("在线检查发现新版本", info["enabled"] and info["newer"] and info["latest"] == "2.31.1", info)
+check("在线检查发现新版本", info["enabled"] and info["newer"] and info["latest"] == "2.31.2", info)
 out = upgrade.download_online(CONN)
-check("在线下载并校验后进入待应用", out["manifest"]["version"] == "2.31.1" and out.get("online"), out)
+check("在线下载并校验后进入待应用", out["manifest"]["version"] == "2.31.2" and out.get("online"), out)
 bad = dict(FEED_JSON, notes="被改动")
 upgrade._http_get = lambda url, limit, timeout=20: json.dumps(bad).encode()
 try:
