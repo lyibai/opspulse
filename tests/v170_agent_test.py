@@ -246,8 +246,11 @@ code, raw = http("POST", BASE + "/api/admin/hostagent/tokens/%s/revoke" % (made.
                  {}, headers=hdr)
 check("页面吊销接入令牌", code == 200, (code, raw[:120]))
 code, raw = http("POST", BASE + "/api/admin/servers", {"id": "agent-manual", "name": "手工", "conn_type": "agent",
-                                                      "host": "127.0.0.1"}, headers=hdr)
-check("不能手工创建 Agent 类型监控对象", code == 400, (code, raw[:120]))
+                                                      "host": ""}, headers=hdr)
+body = json.loads(raw or b"{}")
+check("2.24 起可以在监控对象里新增 Agent 接入对象并拿到安装命令",
+      code == 200 and body.get("ok") and (body.get("agent") or {}).get("token", "").startswith("agt_"),
+      (code, raw[:200]))
 
 srv.shutdown()
 print("\n%d 项通过，%d 项跳过，%d 项失败" % (sum(R), len(SKIP), len(R) - sum(R)))

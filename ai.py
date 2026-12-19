@@ -1185,7 +1185,9 @@ def compact_server(s, brief=False, overview=False):
     out = {"id": s["id"], "name": s["name"], "conn_type": s.get("conn_type"), "online": bool(s.get("ok")),
            "data_age_s": _age(dts), "stale": stale, "error": s.get("error") or "",
            "metrics": {k: d[k] for k in keep if k in d},
-           "alerts": [{"level": a.get("lv"), "msg": a.get("t")} for a in s.get("alerts") or []]}
+           "alerts": [{"level": a.get("lv"), "msg": a.get("t")} for a in s.get("alerts") or []],
+           # 外部 AI 的 get_overview 使用精简列表，也必须保留维护状态。
+           "maintenance": (s.get("maint") or {}).get("reason") if s.get("maint") else None}
     if brief:                                      # list view: details are one server_status call away
         return out
     out["disks"] = [{k: x.get(k) for k in ("mount", "pct", "used", "size")} for x in (d.get("disks") or [])][:12]
@@ -1198,8 +1200,7 @@ def compact_server(s, brief=False, overview=False):
                 {k: r.get(k) for k in ("label", "value", "text", "lv") if r.get(k) not in (None, "")} for r in x["rows"][:20]]}
             for x in d.get("items") or []][:40],
             "checks": {k: d[k] for k in ("ping", "tcp", "http", "dns", "ntp", "snmp_error") if k in d}}}
-           if d.get("kind") == "device" else {}),
-        "maintenance": (s.get("maint") or {}).get("reason") if s.get("maint") else None})
+           if d.get("kind") == "device" else {})})
     return out
 
 
