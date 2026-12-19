@@ -32,9 +32,11 @@ Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; wit
 
 | Branch | Line | Monitored objects |
 |---|---|---|
-| `main` / `release/1.6` | Standard 1.6 | up to about 200 |
-| `scale-1000` | Scale 1000 · 1.7 | up to 1,000 |
-| `scale-5000` | Scale 5000 · 2.0 | 1,000–5,000, collector nodes per site, warm standby |
+| `main` | Standard | up to about 200 |
+| `scale-1000` | Scale 1000 | up to 1,000 |
+| `scale-5000` | Scale 5000 | 1,000–5,000, collector nodes per site, warm standby |
+
+The three maintained branches share release 2.31.0. `release/1.6` is a legacy branch and is not merged into them automatically.
 
 ## Documents
 
