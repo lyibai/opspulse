@@ -35,13 +35,14 @@ python3 tools/check_text.py
 
 | 分支 | 产品线 | 版本号 |
 |---|---|---|
-| `release/1.6`（`main` 与它保持一致） | 标准版 | 1.6.x |
-| `scale-1000` | 千台版 | 1.7.x |
-| `scale-5000` | 五千台版 | 2.0.x |
+| `main` | 标准版 | 与另外两条在维护分支统一（当前 2.31.0） |
+| `scale-1000` | 千台版 | 与另外两条在维护分支统一（当前 2.31.0） |
+| `scale-5000` | 五千台版 | 与另外两条在维护分支统一（当前 2.31.0） |
+| `release/1.6` | 历史标准版 | 1.6.x，独立维护 |
 
-1. 共有的改动先在 `release/1.6` 上完成并通过测试，然后合并到 `scale-1000` 和 `scale-5000`，最后把 `main` 快进到 `release/1.6`。
+1. 共有的改动先在 `main` 上完成并通过测试，再分别合入 `scale-1000` 和 `scale-5000`；冲突时保留规模分支专属能力。`release/1.6` 不再与 `main` 自动同步。
 2. 只属于大规模线的改动（如节点、热备、读取进程）只在对应分支上修改。
-3. 每次发布同时更新 `monitor_db.py` 中的 `VERSION` 和 `CHANGELOG.md`。三条线的版本号按上表分别递增；`deploy/get.sh` 里的 `LINE=` 每个分支保持自己的值。
+3. 每次发布同时更新 `monitor_db.py` 的 `VERSION`、`hostagent.py` 的 `AGENT_VERSION`、`agent/monitor_agent.py` 的 `VERSION` 和 `CHANGELOG.md`，三条在维护分支使用同一发布号；`deploy/get.sh` 里的 `LINE=` 每个分支保持自己的值。
 4. 不保留临时分支和标签；工作完成后合并并删除。
 
 ## 3. 提交
