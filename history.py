@@ -8,12 +8,95 @@ incidents()   pairs "fire" / "resolve" rows of alert_events into incidents (star
 maintenance   windows during which alerts are still recorded but not notified (alerts.run_notifications);
               target = a server id, "site:<id>", or "*" for everything.
 """
+import csv
+import io
 import time
 
 import monitor_db as mdb
 
 MAX_WINDOW = 7 * 86400
 MAX_INCIDENTS = 3000
+MAX_AUDIT_DAYS = 3650
+MAX_AUDIT_LIMIT = 1000
+
+
+# ------------------------------------------------------------------ audit search and export
+def _audit_int(args, key, default, minimum, maximum):
+    raw = args.get(key)
+    if raw in (None, ""):
+        raw = default
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise mdb.ValidationError("%s 参数无效" % key)
+    if not minimum <= value <= maximum:
+        raise mdb.ValidationError("%s 参数无效" % key)
+    return value
+
+
+def _audit_text(args, key, maximum):
+    value = str(args.get(key) or "").strip()
+    if len(value) > maximum:
+        raise mdb.ValidationError("%s 参数过长" % key)
+    return value
+
+
+def audit_filters(args, export=False):
+    return {
+        "days": _audit_int(args, "days", 0, 0, MAX_AUDIT_DAYS),
+        "q": _audit_text(args, "q", 200),
+        "username": _audit_text(args, "username", 40),
+        "action": _audit_text(args, "action", 80),
+        # Exports are unlimited by default. An explicitly requested limit is reported in response headers.
+        "limit": _audit_int(args, "limit", None if export else 500, 1, MAX_AUDIT_LIMIT),
+    }
+
+
+def audit_search(conn, filters, now=None):
+    where, params = [], []
+    if filters["days"]:
+        now = int(now or time.time())
+        where.append("ts>=?")
+        params.append(now - filters["days"] * 86400)
+    if filters["q"]:
+        like = "%" + filters["q"] + "%"
+        where.append("(username LIKE ? OR ip LIKE ? OR action LIKE ? OR target LIKE ? OR detail LIKE ?)")
+        params.extend([like] * 5)
+    if filters["username"]:
+        where.append("username=?")
+        params.append(filters["username"])
+    if filters["action"]:
+        where.append("action=?")
+        params.append(filters["action"])
+    condition = (" WHERE " + " AND ".join(where)) if where else ""
+    total = int(conn.execute("SELECT COUNT(*) FROM audit_log" + condition, params).fetchone()[0])
+    sql = "SELECT ts, username, ip, action, target, detail FROM audit_log" + condition + " ORDER BY id DESC"
+    row_params = list(params)
+    if filters["limit"] is not None:
+        sql += " LIMIT ?"
+        row_params.append(filters["limit"])
+    rows = [dict(r) for r in conn.execute(sql, row_params)]
+    return rows, total
+
+
+def _csv_cell(value):
+    text = "" if value is None else str(value)
+    if text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def audit_csv(rows):
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(["时间", "账号", "IP", "action", "target", "detail"])
+    for row in rows:
+        values = [time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(row["ts"]))),
+                  row["username"], row["ip"], row["action"], row["target"], row["detail"]]
+        writer.writerow([_csv_cell(v) for v in values])
+    return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 
 # ------------------------------------------------------------------ names
@@ -23,10 +106,39 @@ def target_names(conn):
         names[s["id"]] = s["name"]
     for r in conn.execute("SELECT id, name FROM sites"):
         names["site:%d" % r["id"]] = "网站 " + r["name"]
+    for r in conn.execute("SELECT id, name FROM collector_nodes"):
+        names["node:" + r["id"]] = "采集节点 " + r["name"]
     return names
 
 
 # ------------------------------------------------------------------ incidents
+def _incident(event):
+    return {"server_id": event["server_id"], "key": event["key"], "level": event["level"],
+            "message": event["message"], "start": event["ts"], "end": None,
+            "silenced": bool(event["silenced"]), "ack_at": None, "ack_by": "", "ack_note": ""}
+
+
+def _set_ack(inc, ts, actor, note):
+    inc["ack_at"], inc["ack_by"], inc["ack_note"] = ts, actor or "", note or ""
+
+
+def _prior_incident(conn, event, since):
+    # The fire (and possibly the acknowledgement) can precede the requested window.
+    f = conn.execute("SELECT * FROM alert_events WHERE server_id=? AND key=? AND kind='fire' AND ts<? "
+                     "ORDER BY ts DESC, id DESC LIMIT 1", (event["server_id"], event["key"], since)).fetchone()
+    return _incident(f) if f else None
+
+
+def _fill_prior_ack(conn, inc, before):
+    if inc.get("ack_at") or not inc.get("start"):
+        return
+    a = conn.execute("SELECT * FROM alert_events WHERE server_id=? AND key=? AND kind='ack' AND ts>=? AND ts<=? "
+                     "ORDER BY ts DESC, id DESC LIMIT 1",
+                     (inc["server_id"], inc["key"], inc["start"], before)).fetchone()
+    if a:
+        _set_ack(inc, a["ts"], a["actor"], a["detail"])
+
+
 def incidents(conn, since, until=None, server="", level="", status=""):
     until = int(until or time.time())
     rows = conn.execute("SELECT * FROM alert_events WHERE ts>=? AND ts<=? ORDER BY ts, id", (since, until)).fetchall()
@@ -36,26 +148,38 @@ def incidents(conn, since, until=None, server="", level="", status=""):
         if e["kind"] == "fire":
             if k in open_:                             # fired again without a resolve (should not happen): close it
                 out.append(open_.pop(k))
-            open_[k] = {"server_id": e["server_id"], "key": e["key"], "level": e["level"], "message": e["message"],
-                        "start": e["ts"], "end": None, "silenced": bool(e["silenced"])}
-        else:
+            open_[k] = _incident(e)
+        elif e["kind"] == "ack":
+            inc = open_.get(k)
+            if inc is None:
+                inc = _prior_incident(conn, e, since)
+                if inc is None:
+                    continue                         # an ack alone must never invent or resolve an incident
+                open_[k] = inc
+            _set_ack(inc, e["ts"], e["actor"], e["detail"])
+        elif e["kind"] == "resolve":
             inc = open_.pop(k, None)
             if inc is None:                            # started before the range: find its fire
-                f = conn.execute("SELECT * FROM alert_events WHERE server_id=? AND key=? AND kind='fire' AND ts<? "
-                                 "ORDER BY ts DESC LIMIT 1", (e["server_id"], e["key"], since)).fetchone()
-                inc = {"server_id": e["server_id"], "key": e["key"], "level": e["level"], "message": e["message"],
-                       "start": f["ts"] if f else None, "end": None, "silenced": bool(f["silenced"]) if f else False}
+                inc = _prior_incident(conn, e, since)
+                if inc is None:                        # preserve legacy orphan resolves (no matching fire was stored)
+                    inc = _incident(e)
+                    inc["start"], inc["silenced"] = None, False
+            _fill_prior_ack(conn, inc, e["ts"])
             inc["end"] = e["ts"]
             out.append(inc)
+        # Other event kinds (for example escalation) annotate operations, not incident recovery.
     # still open: those in the range, plus older ones still in alert_state
     out.extend(open_.values())
     seen = {(i["server_id"], i["key"]) for i in out if i["end"] is None}
     for st in conn.execute("SELECT * FROM alert_state WHERE since<?", (since,)):
         k = (st["server_id"], st["key"])
         if k not in seen:
-            out.append({"server_id": k[0], "key": k[1], "level": st["level"], "message": st["message"],
-                         "start": st["since"], "end": None, "silenced": False})
-    # the level of a still-open incident may have changed since it fired
+            inc = {"server_id": k[0], "key": k[1], "level": st["level"], "message": st["message"],
+                   "start": st["since"], "end": None, "silenced": False, "ack_at": None, "ack_by": "", "ack_note": ""}
+            if st["ack_at"]:
+                _set_ack(inc, st["ack_at"], st["ack_by"], st["ack_note"])
+            out.append(inc)
+    # the level, message and acknowledgement of a still-open incident may have changed since it fired
     cur = {(r["server_id"], r["key"]): r for r in conn.execute("SELECT * FROM alert_state")}
     names = target_names(conn)
     now = int(time.time())
@@ -64,6 +188,10 @@ def incidents(conn, since, until=None, server="", level="", status=""):
         if i["end"] is None and (i["server_id"], i["key"]) in cur:
             c = cur[(i["server_id"], i["key"])]
             i["level"], i["message"] = c["level"], c["message"]
+            if c["ack_at"]:
+                _set_ack(i, c["ack_at"], c["ack_by"], c["ack_note"])
+            else:
+                _set_ack(i, None, "", "")
         i["server_name"] = names.get(i["server_id"], i["server_id"])
         i["duration"] = ((i["end"] or now) - i["start"]) if i["start"] else None
         if server and i["server_id"] != server:
@@ -79,13 +207,17 @@ def incidents(conn, since, until=None, server="", level="", status=""):
 
 def summary(items):
     done = [i["duration"] for i in items if i["end"] and i["duration"] is not None]
+    acked = [i["ack_at"] - i["start"] for i in items
+             if i.get("ack_at") and i.get("start") is not None]
     by = {}
     for i in items:
         by[i["server_name"]] = by.get(i["server_name"], 0) + 1
     return {"total": len(items), "crit": sum(1 for i in items if i["level"] == "crit"),
             "warn": sum(1 for i in items if i["level"] == "warn"), "open": sum(1 for i in items if i["end"] is None),
+            "open_unacked": sum(1 for i in items if i["end"] is None and not i.get("ack_at")),
             "silenced": sum(1 for i in items if i["silenced"]),
             "avg_duration": int(sum(done) / len(done)) if done else None,
+            "avg_ack_seconds": int(sum(acked) / len(acked)) if acked else None,
             "top": sorted(by.items(), key=lambda x: -x[1])[:5]}
 
 

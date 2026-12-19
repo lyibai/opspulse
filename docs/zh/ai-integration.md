@@ -58,8 +58,11 @@ AI 助手 ──(MCP 或 REST，Bearer 令牌)──▶ OpsPulse ──(SSH，�
 | MCP（Streamable HTTP） | `https://monitor.example.com/mcp` |
 | REST 工具列表 | `GET https://monitor.example.com/api/agent/v1/tools` |
 | REST 调用 | `POST https://monitor.example.com/api/agent/v1/call`，正文 `{"tool": "get_overview", "arguments": {}}` |
+| Prometheus 自身指标 | `GET https://monitor.example.com/api/agent/v1/metrics` |
 
-所有请求都带请求头 `Authorization: Bearer opk_...`。
+所有请求都带请求头 `Authorization: Bearer opk_...`。自身指标只读令牌即可使用，输出 Web、采集器、对象数量、活动告警和开放工单等聚合值，
+不包含服务器名称 / ID、IP、账号或令牌。Prometheus 在 `scrape_configs` 的 `authorization.credentials` 中填写令牌；
+对外 API 总开关、来源白名单和限速同样适用于这个接口，不要把令牌放在 URL 查询参数中。
 
 ### 支持远程 MCP 的客户端
 
