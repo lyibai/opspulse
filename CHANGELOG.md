@@ -7,6 +7,8 @@ Versions are released together for the three actively maintained product lines: 
 
 - Fixed external AI `get_overview`: compact server lists now always include the maintenance field instead of raising `KeyError`. Updated the monitoring-Agent test to the current manual-enrolment behaviour and refreshed the scale-5000 test-only licence fixture without adding a production issuing API.
   修复外部 AI `get_overview`：精简服务器列表始终返回维护状态，不再抛出 `KeyError`。监控 Agent 测试更新为当前手工接入行为，五千台版的测试许可证构造仅在测试内完成，不增加生产签发接口。
+- Allowed safe Unicode document paths in signed upgrade packages while continuing to reject absolute paths, backslashes, control characters and `..` traversal. This fixes self-built packages containing documents such as `docs/Agent接入.md` being rejected by the installer.
+  签名升级包允许安全的 Unicode 文档路径，同时继续拒绝绝对路径、反斜杠、控制符和 `..` 穿越，修复包含 `docs/Agent接入.md` 等文档的官方构建包被安装端拒绝的问题。
 - Completed real-browser mobile checks and a real-provider big-screen test in an isolated demo: component-catalogue read, create, original-ID read, update, two human approvals and audit records all passed.
   完成真实手机视口检查和隔离 demo 的真实模型大屏验收：读取组件目录、创建、读取原 ID、修改、两次人工审批及审计均通过。
 - Unified the platform, server-side Agent and client Agent release number to 2.31.1 on all three product lines.
