@@ -54,6 +54,7 @@ subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keyg
 subprocess.run(["openssl", "pkey", "-in", KEY, "-pubout", "-out", PUB], check=True,
                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 os.environ["MONITOR_UPGRADE_PUBKEY"] = PUB
+os.environ["MONITOR_FEED_PUBKEY"] = PUB
 
 
 def make_package(version="2.3.1", extra=None, tamper=False):

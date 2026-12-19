@@ -62,6 +62,59 @@ ciW0z5WpLXExhwxyC6OmGiMYhrj25oof+RkmQxObGRK9a1eGhH6/uuD7SIKdOnxu
 CRi/kt4uLmveKyNDYEsyDxHN2eCJTUdHj7a2Xc5X2DNVAgMBAAE=
 -----END PUBLIC KEY-----"""
 
+# 2.29：发布公钥环。产品内置多把公钥，manifest 可在 files 之外带 kid；
+# 不带 kid 时按顺序尝试，任意一把通过即可。这样单把私钥丢失/轮换不会阻断发布。
+RELEASE_PUBKEYS = [
+    ("release-legacy", PUBKEY_PEM),
+    ("release-2026a", """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAminTrJ+26pgX4cH2P3Qm
+wn/BU70FOTHYlnfAap1Ojlx7FNkL4H2SOd83GF2+yeaOf5K/wq46F8jo0+sZv9Kg
+vYgTKAHFuNKMSQJGE+Gjr85XhOBimhf1Ddr6FgYaJ1OQRalMXTlaOoHWkf8iravT
+D5I36Y7oK3GejUsdmi8KY+9VMGqAWX94iNJKolE0BmHCE4QZ/rJDi/CRSeeQlbec
+4TPKlBCZzu9fLqT/M20lukfL1S+DZsootT5+X5EcQQMRhiOhxSj5zsLsbiiIpDmZ
+RzEmWl43/3v6c8jrigIqaGScHKYdxX3rr6LmWCk2CnJoDs8b0VFhxy0GLJN7r6P4
+wN+TVBIguznsyL2mc0lVlGMs0fBTyoP4M+XYazOHVIOU78BBVGX8juZEJoOmBnYq
+XqPTuACYZmkwEq3TZhsamwjcSy45dX+eAp5ELf5/n6gXs600cZEqX4ynlJuNC1Yp
+lkLaADpX7RS1cV2mAH3AE8wcM7RcYKdhrKWl49AsrlUNAgMBAAE=
+-----END PUBLIC KEY-----"""),
+    ("release-2026b", """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAzfATXz9OL51btKf3nH2S
++UWcx6y29TdaNn+2XGnm2dD8pjzxOG4xGLpUxDWJKd08fZsLdzW6eu8mR38TCoBO
+C0v8WmG5rfTjqv0SoHSPxpouCtv1dDTM4h4y28oW3xYNJlcv40qUTggmyp6JhyzD
+6KI7hIV8K64YwRACzDE9sXZjEO4WfJudhxbXRbGxXVq5EWg6/AXLXM/fU9B/5Qrt
+Jaea/0ayf+6aaxpiSgY7Zc3xDx2a0YERw4wfl8jen2z0e7Jw0cFU8sc0ZoIK50y2
+vx/e7GEvvvvOAnt/Q4txmjTPP05zeCF6R7ntpy89I10OKyEsE8x6hvDJZzZM1Y85
+m1lmKvIIKIJEzKCm+oI2/QLMltzcX3Ag0UcHDBb5hIeTdROd+/UqXM7vNyQ6FkbZ
+DGqT3xOvvRPublBwjCeaawLlRBfzSJ+2V6VS8UluESXDq20WRyYqdBmZ2P9PBmes
+o8ktWhQLVvjz9Ydt02C5y1Y+oS0PcchLFVsNZe8Pq9hTAgMBAAE=
+-----END PUBLIC KEY-----"""),
+]
+# 分发服务给 latest.json 签名用的公钥（与升级包签名分开）
+FEED_PUBKEYS = [
+    ("dist-2026a", """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAwshM0n//32DZYcvYN64C
+6TB0Or+zQBzfSo8QI2nI/CXsgUoKNMbAEsV19BjxvsFQGyoQIV3vnFvRTSZIVbu/
+epZNavYrmUqFomboS1ItMvJT25W/qfwn2E/40+UgJuGesK4ocgn8mlOX9jDS/Wk1
+xTTzBhiEhJWTxP4KEvWdnvtD+d8NVHc7SQPNWcX7upnpCe5KrkHiu3oygGtTVUE3
+Omtt5afhLKeQekncLGzXm8A8PMi9yZnZ7nWCRHHIeGThObCjeEQsP+NHEXMIti60
+jOXWTAb6tN7DUEBRTYNAsSrxZp/EQceutMvtJTOYcSNQwSricZLAPUIdrBBln/L1
+Gxo/IdnI3UmlQFXzp0L3kBIF0fk+SbIrvF2tnxkVxe+2RMt0Z1GdK2b4S3xu51oa
+MLRrp/ka0RcmtEhLjjiXfI31phnmwSlQlW6OxD53ilK0S6mw1SJk1ZU+JCnJBfay
+6AtgPdUif51V9kbedTNcG2xklhrejt/hsNZXtjNr70UNAgMBAAE=
+-----END PUBLIC KEY-----"""),
+    ("dist-2026b", """-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAjBnIw8VFiAN2KmPMuJl4
+OKG1YsT4SJWCuiOy9bkjiHU+K3ZJ+eOntgp2B8ndZgSQlEfBSS+MFKfegjn0hHPM
+jvgQcuZ7TevbS/3TFDaTGGlzwOjrlkbkyOu0msGXOO361vYp8gZZHf2v9oW0XQqv
+ban3WXQp9HI1hPZCoItgGYWLFVB9MSpSGTOt9g/6TVP2QzHd0F6DzoRStkLCHcF6
+6W8tayndqGM6zQqKkpRl37c9QeSNbbDGcLrvPvA1LriniwoDSmAub7S+YHK3pEYw
+RvnLjeL6wqFVnGO7xhCOAx30zZFYLFQtMz1OR4z4GwhXqdPwcYvvWXnges9T+pUB
+REeNOeL0LHoJ56dItjaMuL55xj9yfB4UzvZ2JbTfCHrJOSeXvZbrFFu5HBQkTyRq
+9BWELKVgwv1noc6UHxq129MdN1lEaTj4r/u/H6sfrRXILlVF4cygl5KqOiuL5kDm
+TT6MDVGgNtqPS0C2jrNuWWzQoyAlc5ly6/m5ubrjbxLpAgMBAAE=
+-----END PUBLIC KEY-----"""),
+]
+
 
 class UpgradeError(Exception):
     pass
@@ -137,16 +190,50 @@ def verify_rsa(pem, data, signature):
 
 
 def public_pem():
-    """内置公钥，或运维通过 MONITOR_UPGRADE_PUBKEY / /etc/monitor/upgrade-pub.pem 指定的公钥。"""
+    """兼容旧调用：返回一把内置公钥（发布密钥环的第一把）。"""
+    return PUBKEY_PEM
+
+
+def _pem_file(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def public_pems():
+    """发布公钥环：环境变量/文件优先，其次是内置的 legacy 与两把新密钥。"""
+    out = []
     p = os.environ.get("MONITOR_UPGRADE_PUBKEY") or ""
     for cand in (p, "/etc/monitor/upgrade-pub.pem"):
         if cand and os.path.isfile(cand):
-            try:
-                with open(cand) as f:
-                    return f.read()
-            except OSError:
-                break
-    return PUBKEY_PEM
+            out.append(_pem_file(cand))
+            break
+    out.extend([pem for _kid, pem in RELEASE_PUBKEYS])
+    return [x for x in out if x]
+
+
+def feed_pems():
+    out = []
+    p = os.environ.get("MONITOR_FEED_PUBKEY") or ""
+    for cand in (p, "/etc/monitor/feed-pub.pem"):
+        if cand and os.path.isfile(cand):
+            out.append(_pem_file(cand))
+            break
+    out.extend([pem for _kid, pem in FEED_PUBKEYS])
+    return [x for x in out if x]
+
+
+def verify_any(pems, data, signature):
+    """任意一把公钥验签通过即可（返回匹配的索引，失败 -1）。"""
+    for i, pem in enumerate(pems):
+        try:
+            if verify_rsa(pem, data, signature):
+                return i
+        except UpgradeError:
+            continue
+    return -1
 
 
 # ------------------------------------------------------------------ 设置与状态
@@ -306,9 +393,9 @@ def validate_manifest(mf, sig, names, allow_unsigned=False):
     if missing:
         raise UpgradeError("升级包不完整，缺少：%s" % "、".join(missing))
     if not allow_unsigned:
-        if not verify_rsa(public_pem(), mf, sig):
+        if verify_any(public_pems(), mf, sig) < 0:
             raise UpgradeError("升级包签名校验失败（包可能被改动，或不是本产品线发布的包）")
-    elif len(sig) and not verify_rsa(public_pem(), mf, sig):
+    elif len(sig) and verify_any(public_pems(), mf, sig) < 0:
         raise UpgradeError("升级包签名校验失败")
     return man
 
@@ -712,7 +799,7 @@ def online_check(conn):
     except (binascii.Error, ValueError):
         raise UpgradeError("在线升级签名格式不正确")
     payload = json.dumps(rel, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    if not verify_rsa(public_pem(), payload, sig):
+    if verify_any(feed_pems(), payload, sig) < 0:
         raise UpgradeError("在线升级信息签名校验失败")
     if not rel["url"].startswith("http"):
         rel["url"] = base + "/" + rel["url"].lstrip("/")
