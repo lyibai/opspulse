@@ -28,6 +28,8 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 | `ui167_ai.py` | AI approvals from the AI drawer (inline, above the drawer), "去确认" closes the drawer, one-click approval of AI changes and agent requests, items needing a secret skipped (15 checks) | Playwright + Chrome |
 | `v167_db_test.py` | Database monitoring: 50 built-in templates, settings validation and sealing, chosen metrics / per-object thresholds, live collection against local test databases (skipped when not running), connection-failure alert, AI `add_server` with `db_engine`; metric switches for servers / sites / cloud accounts; application discovery; SNMP over SSH with a stub device | test databases below (optional) |
 | `ui167_db.py` | Database form (engines by category, fields per engine, metrics and thresholds, example, real connection test, edit), server metric switches, "发现应用" with prefilled database form | Playwright + Chrome, local MariaDB |
+| `v232_alert_test.py` | Alert acknowledgement and escalation: legacy schema migration, initial notification, one-time timeout escalation, on-call e-mail recipients, repeat suppression after acknowledgement, re-acknowledgement after level changes, recovery history and settings validation | — |
+| `v232_ops_test.py` | Aggregate platform Prometheus metrics, read-only token and privacy boundaries, OpenAPI, combined audit filtering and CSV export, spreadsheet formula-injection protection, real HTTP alert acknowledgement permissions and escalation settings | — |
 
 Test databases for `v167_db_test.py` / `ui167_db.py` (local, test-only accounts; any of them may be missing): MariaDB on
 127.0.0.1:13306 (`mon`), MySQL 8 on 23306 (`mon`, caching_sha2), PostgreSQL on 15432 (`mon`, SCRAM), Redis on 16379 (password),
