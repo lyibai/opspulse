@@ -10,13 +10,16 @@ Alert rules, thresholds, notification state machine and senders (email / webhook
 
 Settings live in the meta table:
   alert_settings   {"defaults": {...}, "overrides": {server_id: {...}}}
-  notify_settings  {"enabled", "levels", "repeat_minutes", "recovery", "site_url", "email": {...}, "webhook": {...}}
+  notify_settings  {"enabled", "levels", "repeat_minutes", "recovery", "site_url", "email": {...}, "webhook": {...},
+                    "escalation": {"enabled", "after_minutes", "levels", "to", "include_oncall"}}
+Active alerts can be acknowledged once; acknowledgement stops repeat / escalation notices until the level changes.
 Secrets (SMTP password, webhook URL) are stored only there and are never returned to the browser in full.
 
 Python 3.6 compatible, standard library only.
 """
 import copy
 import json
+import re
 import smtplib
 import ssl
 import time
@@ -50,6 +53,7 @@ DEFAULT_NOTIFY = {
     "email": {"enabled": False, "host": "", "port": 465, "security": "ssl", "username": "", "password": "",
               "sender": "", "to": []},
     "webhook": {"enabled": False, "type": "wecom", "url": ""},
+    "escalation": {"enabled": False, "after_minutes": 30, "levels": ["crit"], "to": [], "include_oncall": True},
 }
 WEBHOOK_TYPES = ("wecom", "dingtalk", "feishu", "generic")
 METRIC_KEYS = ("cpu", "mem", "disk", "load", "swap")
@@ -200,6 +204,36 @@ def clean_notify(cur, d):
             wh["url"] = ""
         if wh["enabled"] and not wh["url"]:
             raise mdb.ValidationError("启用 Webhook 需填写地址")
+    esc = d.get("escalation")
+    if isinstance(esc, dict):
+        es = n["escalation"]
+        if "enabled" in esc:
+            es["enabled"] = bool(esc["enabled"])
+        if "after_minutes" in esc:
+            try:
+                minutes = int(esc["after_minutes"])
+            except (TypeError, ValueError):
+                minutes = 0
+            if not 5 <= minutes <= 10080:
+                raise mdb.ValidationError("升级等待时间需在 5~10080 分钟之间")
+            es["after_minutes"] = minutes
+        if "levels" in esc:
+            lv = [x for x in (esc["levels"] or []) if x in ("crit", "warn")]
+            if not lv:
+                raise mdb.ValidationError("至少选择一个升级级别")
+            es["levels"] = lv
+        if "to" in esc:
+            to = esc["to"] if isinstance(esc["to"], list) else str(esc["to"] or "").replace(";", ",").replace("\n", ",").split(",")
+            to = [x.strip() for x in to if x.strip()]
+            if any("@" not in x or len(x) > 120 for x in to) or len(to) > 20:
+                raise mdb.ValidationError("升级收件人格式不正确（最多 20 个）")
+            es["to"] = to
+        if "include_oncall" in esc:
+            es["include_oncall"] = bool(esc["include_oncall"])
+        if es["enabled"] and not (n["email"]["enabled"] or n["webhook"]["enabled"]):
+            raise mdb.ValidationError("启用升级通知前需先启用邮件或 Webhook")
+        if es["enabled"] and not n["webhook"]["enabled"] and not es["include_oncall"] and not es["to"]:
+            raise mdb.ValidationError("未启用 Webhook 时，升级通知需填写收件人或纳入值班邮箱")
     return n
 
 
@@ -394,6 +428,50 @@ def is_silenced(targets, sid):
     return "*" in targets or sid in targets
 
 
+def acknowledge(conn, server_id, key, username, note="", now=None):
+    """Acknowledge an active alert once; repeat and escalation notices stop until its level changes."""
+    now = int(now or time.time())
+    server_id, key = str(server_id or ""), str(key or "")
+    note = str(note or "").strip()[:200]
+    if not server_id or not key or len(key) > 300:
+        raise mdb.ValidationError("告警对象或项目无效")
+    st = conn.execute("SELECT * FROM alert_state WHERE server_id=? AND key=?", (server_id, key)).fetchone()
+    if not st:
+        raise mdb.ValidationError("告警已恢复或不存在")
+    if st["ack_at"]:
+        raise mdb.ValidationError("这条告警已经由 %s 确认" % (st["ack_by"] or "其他处理人"))
+    cur = conn.execute("UPDATE alert_state SET ack_at=?, ack_by=?, ack_note=? WHERE server_id=? AND key=? AND ack_at=0",
+                       (now, str(username or "")[:40], note, server_id, key))
+    if cur.rowcount != 1:
+        raise mdb.ValidationError("告警状态已变化，请刷新后重试")
+    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail) "
+                 "VALUES(?,?,?,?,?,?,0,?,?)", (now, server_id, key, st["level"], "ack", st["message"], username, note))
+    conn.commit()
+    row = conn.execute("SELECT * FROM alert_state WHERE server_id=? AND key=?", (server_id, key)).fetchone()
+    return dict(row)
+
+
+def _escalation_config(conn, ncfg, now):
+    """Additional email recipients are explicit addresses plus current on-call contacts containing an email."""
+    esc = ncfg["escalation"]
+    if not esc.get("enabled"):
+        return ncfg, False
+    recipients = list(esc.get("to") or [])
+    if esc.get("include_oncall"):
+        for r in conn.execute("SELECT contact FROM oncall WHERE (start=0 OR start<=?) AND (end=0 OR end>?)", (now, now)):
+            recipients.extend(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", r["contact"] or ""))
+    unique, seen = [], set()
+    for addr in recipients:
+        if addr.lower() not in seen:
+            seen.add(addr.lower())
+            unique.append(addr)
+    cfg = copy.deepcopy(ncfg)
+    cfg["email"]["to"] = unique[:20]
+    cfg["email"]["enabled"] = bool(ncfg["email"]["enabled"] and cfg["email"]["to"])
+    ready = bool(cfg["email"]["enabled"] or ncfg["webhook"]["enabled"])
+    return cfg, ready
+
+
 def run_notifications(now=None):
     """Compare current alerts with alert_state and send one batched message. Returns the events."""
     now = int(now or time.time())
@@ -445,11 +523,14 @@ def run_notifications(now=None):
         except Exception as e:                     # a cloud problem must never stop server alerts
             cloud_failed = True
             print("cloud alerts:", type(e).__name__, e, flush=True)
-        events = []
+        events, escalations = [], []
         fired, resolved = [], []                   # 1.4.0: for alert → ticket
         quiet = silenced_targets(conn, now)        # v2.5: maintenance — record, but do not notify (yet)
         levels = set(ncfg["levels"]) if ncfg["enabled"] else set()   # 总开关关闭时不记“已通知”，开启后会补发当前告警
         repeat = int(ncfg["repeat_minutes"] or 0) * 60
+        esc = ncfg["escalation"]
+        esc_cfg, esc_ready = _escalation_config(conn, ncfg, now)
+        esc_levels = set(esc["levels"]) if esc["enabled"] and esc_ready else set()
         for key, a in current.items():
             st = state.get(key)
             silenced = is_silenced(quiet, key[0]) or bool(a.get("upstream"))   # 1.7.0: recorded, not notified
@@ -466,16 +547,32 @@ def run_notifications(now=None):
                 changed = st["level"] != a["lv"]
                 if changed and a["lv"] == "crit":
                     fired.append((key[0], key[1], a["lv"], a["t"], silenced))   # escalated warn → crit
+                ack_at = 0 if changed else int(st["ack_at"] or 0)
+                escalated_at = 0 if changed else int(st["escalated_at"] or 0)
+                if changed:
+                    notify_it = a["lv"] in levels and not silenced
+                elif ack_at:
+                    notify_it = False
                 due = st["last_notified"] and repeat and now - st["last_notified"] >= repeat
                 first = not st["last_notified"]
-                if notify_it and (changed or first or due):
+                regular = notify_it and (changed or first or due)
+                if regular:
                     kind = "repeat" if (due and not changed) else ("fire" if first else "change")
                     events.append((kind, key[0], a))
-                    conn.execute("UPDATE alert_state SET level=?, message=?, last_notified=? WHERE server_id=? AND key=?",
-                                 (a["lv"], a["t"], now, key[0], key[1]))
-                else:
-                    conn.execute("UPDATE alert_state SET level=?, message=? WHERE server_id=? AND key=?",
-                                 (a["lv"], a["t"], key[0], key[1]))
+                esc_due = (a["lv"] in esc_levels and a["lv"] in levels and not silenced and not ack_at and
+                           not escalated_at and not regular and st["last_notified"] and st["last_notified"] < now and
+                           now - st["since"] >= int(esc["after_minutes"]) * 60)
+                if esc_due:
+                    escalated_at = now
+                    escalations.append(("escalate", key[0], a))
+                    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail) "
+                                 "VALUES(?,?,?,?,?,?,0,'system','超时未确认')",
+                                 (now, key[0], key[1], a["lv"], "escalate", a["t"]))
+                conn.execute("UPDATE alert_state SET level=?, message=?, last_notified=?, ack_at=?, ack_by=?, ack_note=?, "
+                             "escalated_at=? WHERE server_id=? AND key=?",
+                             (a["lv"], a["t"], now if regular else st["last_notified"], ack_at,
+                              "" if changed else st["ack_by"], "" if changed else st["ack_note"], escalated_at,
+                              key[0], key[1]))
         # 采集失败时拿不到指标：保留该服务器原有的指标告警，不能当作“已恢复”
         failing = {sid for sid, snap in latest.items() if snap and not snap.get("ok")}
         for key, st in state.items():
@@ -504,7 +601,9 @@ def run_notifications(now=None):
             print("tickets from alerts:", type(e).__name__, e, flush=True)
     if events and ncfg["enabled"]:
         send(ncfg, *format_events(events, servers, ncfg, now))
-    return events
+    if escalations and ncfg["enabled"]:
+        send(esc_cfg, *format_events(escalations, servers, ncfg, now))
+    return events + escalations
 
 
 def format_events(events, servers, ncfg, now):
@@ -516,7 +615,7 @@ def format_events(events, servers, ncfg, now):
         head.append("%d 条告警" % len(fire) + ("（%d 严重）" % crit if crit else ""))
     if ok:
         head.append("%d 条恢复" % len(ok))
-    title = "【OpsPulse】" + "，".join(head)
+    title = "【OpsPulse】" + ("告警升级，" if any(e[0] == "escalate" for e in fire) else "") + "，".join(head)
     lines = []
     order = {"crit": 0, "warn": 1, "ok": 2}
     for kind, sid, a in sorted(events, key=lambda e: (order.get(e[2]["lv"], 3), e[1])):
@@ -525,7 +624,8 @@ def format_events(events, servers, ncfg, now):
             dur = max(1, (now - int(a.get("since") or now)) // 60)
             lines.append("%s 恢复｜%s｜%s（持续约 %d 分钟）" % (LV_ICON["ok"], name, a["t"], dur))
         else:
-            tag = "（仍未恢复）" if kind == "repeat" else ("（级别变化）" if kind == "change" else "")
+            tag = ("（超时未确认，已升级）" if kind == "escalate" else "（仍未恢复）" if kind == "repeat" else
+                   "（级别变化）" if kind == "change" else "")
             lines.append("%s %s｜%s｜%s%s" % (LV_ICON[a["lv"]], LV_NAME[a["lv"]], name, a["t"], tag))
     stamp = time.strftime("%d/%m/%Y %H:%M", time.localtime(now))
     return title, lines, stamp

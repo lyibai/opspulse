@@ -98,6 +98,11 @@ def _opk_items():
          "summary": "列出令牌可用的工具（按令牌权限过滤）",
          "params": "无", "curl": "curl -s https://<平台地址>/api/agent/v1/tools -H 'Authorization: Bearer opk_…'",
          "response": "{\"tools\":[{\"name\":\"get_overview\",…}],\"account\":\"\",\"scopes\":[…]}"},
+        {"kind": "REST", "method": "GET", "path": "/api/agent/v1/metrics", "scope": "read",
+         "summary": "读取平台自身 Prometheus 指标（仅聚合值，不含监控对象标签）",
+         "params": "无；令牌只通过 Authorization 请求头传递",
+         "curl": "curl -s https://<平台地址>/api/agent/v1/metrics -H 'Authorization: Bearer opk_…'",
+         "response": "Prometheus 0.0.4 纯文本指标"},
         {"kind": "REST", "method": "POST", "path": "/api/agent/v1/call", "scope": "read/manage/fix/ops",
          "summary": "调用一个工具，与 MCP 的工具参数一致",
          "params": "{\"tool\":\"get_overview\",\"arguments\":{}}",
@@ -224,6 +229,11 @@ def openapi(base_url=""):
                               "tags": ["AI 接入"], "responses": {"200": {"description": "JSON-RPC 结果"}}}},
             "/api/agent/v1/tools": {"get": {"summary": "列出当前令牌可用的工具", "tags": ["AI 接入"],
                                             "responses": {"200": {"description": "工具列表"}}}},
+            "/api/agent/v1/metrics": {"get": {
+                "summary": "读取平台自身 Prometheus 指标（需要 read 范围）", "tags": ["AI 接入"],
+                "responses": {"200": {"description": "Prometheus 0.0.4 聚合指标，不含对象标签",
+                                      "content": {"text/plain; version=0.0.4": {"schema": {"type": "string"}}}},
+                              "401": {"description": "缺少或无效令牌"}, "403": {"description": "令牌没有读取权限"}}}},
             "/api/agent/v1/call": {"post": {
                 "summary": "调用工具", "tags": ["AI 接入"],
                 "requestBody": {"required": True, "content": {"application/json": {"schema": {

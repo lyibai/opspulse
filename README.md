@@ -5,6 +5,7 @@
 Developer: [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md)
 
 - Collection over SSH, SNMP, Redfish, Modbus, HTTP and more, with no programme needed on monitored systems; a small optional Agent covers servers that cannot open SSH or a read-only account;
+- Version 2.32.0: an authenticated Prometheus endpoint exposes aggregate OpsPulse health through existing read-only `opk_` tokens and API source/rate controls; administrators can filter the audit log on the server and export CSV; administrators and group managers can acknowledge active alerts in their scope with handling notes, suppressing repeat and escalation notices until the severity changes, while one-time timeout escalation can reach explicit and current on-call email recipients;
 - Version 2.31.1: compact server lists keep the maintenance field required by external AI `get_overview`; signed upgrade packages accept safe Unicode document paths without allowing traversal; the external-AI, Agent and distributed test suites were brought up to date, and real-model big-screen generation plus approval was verified in an isolated demo;
 - Version 2.31.0: system settings are organised into five categories, customization moves under “Customization & AI”, the upgrade / external API / storage panels are repaired, API-token creation includes step-up verification, and the big-screen AI designer builds a prompt from real monitoring inventory with four built-in reference layouts and the existing human-approval flow;
 - Version 2.30.1: unified platform and Agent release numbering across all three product lines; rollback can restore the database too (current database is backed up first), online upgrade verifies a signed latest.json and can download the package, the support bundle can include an hourly metrics CSV, and `dbstore doctor` quantifies the remaining SQLite-specific SQL;
@@ -37,7 +38,7 @@ Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; wit
 | `scale-1000` | Scale 1000 | up to 1,000 |
 | `scale-5000` | Scale 5000 | 1,000–5,000, collector nodes per site, warm standby |
 
-The three maintained branches share release 2.31.1. `release/1.6` is a legacy branch and is not merged into them automatically.
+The three maintained branches share release 2.32.0. `release/1.6` is a legacy branch and is not merged into them automatically.
 
 ## Documents
 

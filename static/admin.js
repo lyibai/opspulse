@@ -1247,6 +1247,7 @@ M.views.settings = {
 };
 function render(){
   const r = T.cfg, d = r.alerts.defaults, n = r.notify, em = n.email, wh = n.webhook;
+  const es = n.escalation || {enabled:false, after_minutes:30, levels:['crit'], to:[], include_oncall:true};
   const pair = (id, v, it) => `<div class="thr-pair"><span>警告 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_w" value="${v ? v[0] : ''}">
     <span>严重 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_c" value="${v ? v[1] : ''}"><span>${it.unit}</span></div>`;
   const ovRows = r.servers.map(s=>{
@@ -1310,6 +1311,18 @@ function render(){
             <div class="field"><label for="e_from">发件人地址</label><input class="input" id="e_from" value="${esc(em.sender)}" placeholder="留空则用登录账号"></div>
             <div class="field"><label for="e_to">收件人</label><input class="input" id="e_to" value="${esc((em.to||[]).join(', '))}" placeholder="多个用逗号分隔"></div>
           </div></div>
+        <div class="chan"><div class="chan-head"><h3>未确认告警升级</h3>
+          <label class="check"><input type="checkbox" id="n_esc" ${es.enabled ? 'checked' : ''}> 启用</label></div>
+          <div class="row3">
+            <div class="field"><label for="n_esc_after">超时未确认（分钟）</label><input class="input" id="n_esc_after" type="number" min="5" max="10080" value="${es.after_minutes}"></div>
+            <div class="field"><label>升级级别</label><div class="radio-row">
+              <label><input type="radio" name="n_esc_lv" value="crit" ${es.levels.indexOf('warn') < 0 ? 'checked' : ''}> 仅严重</label>
+              <label><input type="radio" name="n_esc_lv" value="both" ${es.levels.indexOf('warn') >= 0 ? 'checked' : ''}> 严重 + 警告</label></div></div>
+            <div class="field"><label for="n_esc_to">追加收件人</label><input class="input" id="n_esc_to" value="${esc((es.to||[]).join(', '))}" placeholder="多个邮箱用逗号分隔"></div>
+          </div>
+          <label class="check"><input type="checkbox" id="n_esc_oncall" ${es.include_oncall ? 'checked' : ''}> 同时通知当前值班人员联系方式中的邮箱</label>
+          <p class="hint">每条告警只升级一次；在“告警历史”确认后停止重复与升级提醒，级别变化会重新要求确认。需先启用邮件或 Webhook。</p>
+        </div>
         <p class="muted" style="font-size:12px">保存后才生效；“发送测试”使用已保存的设置。通知由采集器每 5 分钟判断一次；采集器本身停止超过 15 分钟时，由 Web 服务发送“采集服务可能已停止”。每次发送结果记录在操作日志中。</p>
       </div></div>
     <div class="section"><div class="section-head"><h2>可用性周报</h2></div>
@@ -1366,6 +1379,9 @@ function collectSettings(){
     email: {enabled: q('#e_on').checked, host: q('#e_host').value.trim(), port: num(q('#e_port').value), security: q('#e_sec').value,
             username: q('#e_user').value.trim(), password: q('#e_pw').value, clear_password: !!(q('#e_clear') && q('#e_clear').checked),
             sender: q('#e_from').value.trim(), to: q('#e_to').value},
+    escalation: {enabled:q('#n_esc').checked, after_minutes:num(q('#n_esc_after').value),
+                 levels:T.el.querySelector('input[name=n_esc_lv]:checked').value === 'both' ? ['crit','warn'] : ['crit'],
+                 to:q('#n_esc_to').value, include_oncall:q('#n_esc_oncall').checked},
   };
   const report = {enabled: q('#r_on').checked, weekday: +q('#r_wd').value, hour: +q('#r_hr').value};
   return {alerts:{defaults, overrides}, notify, server_notify, report};
@@ -1785,6 +1801,9 @@ M.views.history = {
         if(!await M.confirmDlg('结束维护', '立即结束这个维护窗口？之后的告警会正常通知（仍未恢复的告警会马上补发）。', '结束维护')) return;
         if(await guard(()=>M.api(`/api/admin/maintenance/${b.dataset.end}/end`, {}), b)){ M.toast('维护已结束'); loadMaint(); M.refresh(); }
       });
+      el.querySelector('#histTable').addEventListener('click', e=>{
+        const b = e.target.closest('[data-ack]'); if(b) ackForm(b.dataset.sid, b.dataset.key);
+      });
     }
     await Promise.all([loadMaint(), loadHistory()]);
   }
@@ -1813,25 +1832,44 @@ async function loadHistory(){
   const sm = r.summary;
   HX.el.querySelector('#histNote').textContent = r.since_first_event ? `记录始于 ${M.fmtDate(r.since_first_event)}` : '尚无记录';
   HX.el.querySelector('#histStats').innerHTML = [
-    ['告警次数', sm.total], ['严重', sm.crit], ['进行中', sm.open], ['平均持续', fmtDur(sm.avg_duration)],
+    ['告警次数', sm.total], ['严重', sm.crit], ['进行中', sm.open], ['待确认', sm.open_unacked || 0],
+    ['平均确认', fmtDur(sm.avg_ack_seconds)], ['平均持续', fmtDur(sm.avg_duration)],
     ['维护期间', sm.silenced], ['最多', sm.top.length ? `${sm.top[0][0]}（${sm.top[0][1]}）` : '-']]
     .map(x=>`<div class="stat"><b>${esc(String(x[1]))}</b><span>${x[0]}</span></div>`).join('');
   HX.el.querySelector('#histTable').innerHTML = r.incidents.length
-    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
+    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th><th>确认</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
         <td data-l="级别"><span class="badge ${(LVH[i.level]||LVH.info)[0]}">${(LVH[i.level]||LVH.info)[1]}</span></td>
         <td data-l="对象"><b>${esc(i.server_name)}</b>${i.silenced ? ' <span title="维护期间，未发通知">🔕</span>' : ''}</td>
         <td data-l="内容">${esc(i.message)}</td>
         <td data-l="开始" class="nowrap">${i.start ? esc(M.fmtDate(i.start)) : '-'}</td>
         <td data-l="恢复" class="nowrap">${i.end ? esc(M.fmtDate(i.end)) : '<span class="badge err">进行中</span>'}</td>
-        <td data-l="持续">${fmtDur(i.duration)}</td></tr>`).join('')}</tbody></table>`
+        <td data-l="持续">${fmtDur(i.duration)}</td>
+        <td data-l="确认">${i.ack_at ? `<span class="badge info">${esc(i.ack_by || '已确认')}</span><span class="sub">${esc(M.fmtDate(i.ack_at))}${i.ack_note ? ' · ' + esc(i.ack_note) : ''}</span>` :
+          (i.end ? '<span class="muted">-</span>' : '<span class="badge warn">待确认</span>')}
+          ${i.can_ack ? `<button class="btn sm" type="button" data-ack="1" data-sid="${esc(i.server_id)}" data-key="${esc(i.key)}">确认</button>` : ''}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">这段时间没有告警</div>';
+}
+function ackForm(sid, key){
+  const d = M.dialog({title:'确认告警', html:`
+    <p>确认表示你已接手处理。该告警的后续重复提醒和超时升级将停止，恢复通知不受影响；级别变化后需要重新确认。</p>
+    <div class="field"><label for="ack_note">处理备注（可选）</label><textarea class="input" id="ack_note" rows="3" maxlength="200" placeholder="如：已联系值班人员，正在重启服务"></textarea></div>
+    <div class="form-err" id="ack_err"></div>`, buttons:[{label:'取消'}, {label:'确认接手', cls:'primary', onClick:async(dd, btn)=>{
+      btn.disabled = true;
+      try{
+        await M.api('/api/alerts/ack', {server_id:sid, key, note:dd.body.querySelector('#ack_note').value.trim()});
+        dd.close(true); M.toast('告警已确认'); loadHistory(); M.refresh();
+      }catch(e){ dd.body.querySelector('#ack_err').textContent = e.message; btn.disabled = false; }
+    }}]});
+  enterSubmits(d);
+  d.body.querySelector('#ack_note').focus();
 }
 function exportCsv(){
   if(!HX.data) return;
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const t = ts => ts ? new Date(ts*1000).toLocaleString('zh-CN', {hour12:false}) : '';
-  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间']].concat(HX.data.incidents.map(i=>[
-    (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '']));
+  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间','确认人','确认时间','确认耗时（秒）','确认备注']].concat(HX.data.incidents.map(i=>[
+    (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '',
+    i.ack_by || '', t(i.ack_at), i.ack_at && i.start ? i.ack_at - i.start : '', i.ack_note || '']));
   const blob = new Blob(['﻿' + rows.map(r=>r.map(q).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2065,33 +2103,66 @@ const ACTIONS = {
   passkey_add:'添加通行密钥', passkey_delete:'删除通行密钥', login_passkey_fail:'通行密钥登录失败',
   watch_add:'监控服务（停止时告警）', watch_remove:'取消监控服务', service_action:'服务操作',
   site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', twin_create:'新建数字孪生站点', twin_update:'修改数字孪生站点', twin_delete:'删除数字孪生站点', twin_generate:'按分组生成数字孪生', agent_save_twin:'AI 接入：保存数字孪生站点', agent_generate_twins:'AI 接入：生成数字孪生', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
+  alert_ack:'确认告警', audit_export:'导出操作日志',
 };
-const A = {items:[], el:null, q:''};
+const A = {items:[], total:0, el:null, q:'', days:'0', timer:null, seq:0};
 M.views.audit = {
   async enter(el){
     A.el = el;
     if(!el.__init){
       el.__init = true;
       el.innerHTML = `<div class="section-head"><h2>操作日志</h2><span class="badge muted" id="auditCount"></span>
-        <div class="tools"><input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <div class="tools"><select class="input" id="auditDays" aria-label="时间范围">
+          <option value="0" selected>全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
+        <input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <button class="btn" type="button" id="auditExport">导出 CSV</button>
         <button class="btn" type="button" id="auditRefresh">刷新</button></div></div>
         <div class="panel table-wrap" id="auditTable"></div>
-        <p class="muted" style="font-size:12px;margin-top:8px">保留最近 180 天，最多显示 500 条。</p>`;
-      el.querySelector('#auditSearch').addEventListener('input', e=>{ A.q = e.target.value.trim().toLowerCase(); renderAudit(); });
+        <p class="muted" id="auditSummary" style="font-size:12px;margin-top:8px"></p>`;
+      el.querySelector('#auditDays').addEventListener('change', e=>{ A.days = e.target.value; loadAudit(); });
+      el.querySelector('#auditSearch').addEventListener('input', e=>{
+        A.q = e.target.value.trim(); clearTimeout(A.timer); A.timer = setTimeout(loadAudit, 300);
+      });
+      el.querySelector('#auditExport').addEventListener('click', exportAudit);
       el.querySelector('#auditRefresh').addEventListener('click', loadAudit);
     }
     await loadAudit();
   }
 };
-async function loadAudit(){ const r = await guard(()=>M.api('/api/admin/audit?limit=500')); if(r){ A.items = r.items; renderAudit(); } }
+async function loadAudit(){
+  const seq = ++A.seq, params = new URLSearchParams({days:A.days, q:A.q, limit:'500'});
+  const r = await guard(()=>M.api('/api/admin/audit?' + params.toString()));
+  if(r && seq === A.seq){ A.items = r.items; A.total = r.total; A.filters = r.filters; renderAudit(); }
+}
+async function exportAudit(e){
+  await guard(async ()=>{
+    const params = new URLSearchParams({days:A.days, q:A.q});
+    const r = await fetch('/api/admin/audit/export.csv?' + params.toString(), {credentials:'same-origin', cache:'no-store'});
+    if(r.status === 401) throw new M.AuthError('unauthorized');
+    if(!r.ok){
+      let msg = 'HTTP ' + r.status;
+      try{ msg = (await r.json()).error || msg; }catch(err){}
+      throw new Error(msg);
+    }
+    const blob = await r.blob(), cd = r.headers.get('Content-Disposition') || '';
+    const m = /filename="([A-Za-z0-9.-]+)"/.exec(cd), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = m ? m[1] : 'audit.csv';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href), 10000);
+    if(r.headers.get('X-Audit-Truncated') === 'true')
+      M.toast(`仅导出前 ${r.headers.get('X-Audit-Exported')} 条，共 ${r.headers.get('X-Audit-Total')} 条匹配记录`, 'err');
+    else M.toast('操作日志已开始下载');
+  }, e.currentTarget);
+}
 function detailText(s){
   if(!s) return '';
   try{ const o = JSON.parse(s); if(o && typeof o === 'object') return Object.keys(o).map(k=>k+'：'+(Array.isArray(o[k]) ? o[k].join(' → ') : o[k])).join('；'); }catch(e){}
   return s;
 }
 function renderAudit(){
-  const list = A.items.filter(i=>!A.q || [i.username, i.ip, i.action, ACTIONS[i.action], i.target, i.detail].some(v=>String(v||'').toLowerCase().includes(A.q)));
-  A.el.querySelector('#auditCount').textContent = `${list.length} 条`;
+  const list = A.items;
+  A.el.querySelector('#auditCount').textContent = `${A.total} 条`;
+  A.el.querySelector('#auditSummary').textContent = `当前筛选命中 ${A.total} 条，本页显示 ${list.length} 条；导出包含全部匹配记录。`;
   A.el.querySelector('#auditTable').innerHTML = `<table class="tbl stack"><thead><tr><th>时间</th><th>账号</th><th>IP</th><th>操作</th><th>对象</th><th>详情</th></tr></thead><tbody>${
     list.map(i=>`<tr><td data-l="时间" class="nowrap">${M.fmtDate(i.ts)}</td><td data-l="账号">${esc(i.username)}</td><td data-l="IP" class="mono">${esc(i.ip)}</td>
       <td data-l="操作">${['login_fail','server_create_failed','notify_failed'].indexOf(i.action) >= 0 ? `<span class="badge err">${esc(ACTIONS[i.action]||i.action)}</span>` : esc(ACTIONS[i.action]||i.action)}</td>
