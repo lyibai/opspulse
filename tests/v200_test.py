@@ -69,7 +69,15 @@ conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,c
 mdb.set_meta(conn, "security", json.dumps({"mfa": "off", "new_device_notify": False}))
 import licensing
 key = json.load(open(VKEY))
-licensing.install(conn, licensing.encode({"id": "T-200", "licensee": "Test", "email": "t@example.com", "edition": "enterprise",
+# 仅构造本测试用的 v1 许可证，不给生产模块增加签发接口。
+def test_license(payload, n, d):
+    body = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    k = (n.bit_length() + 7) // 8
+    sig = pow(int.from_bytes(licensing._emsa(body, k), "big"), d, n).to_bytes(k, "big")
+    text = licensing._b64e(body) + "." + licensing._b64e(sig)
+    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
+    return "-----BEGIN OPSPULSE LICENSE-----\n" + "\n".join(lines) + "\n-----END OPSPULSE LICENSE-----\n"
+licensing.install(conn, test_license({"id": "T-200", "licensee": "Test", "email": "t@example.com", "edition": "enterprise",
                   "max_nodes": 0, "issued": "2026-12-07", "expires": "", "support_until": ""}, int(key["n"]), int(key["d"])))
 for g in ("Site A", "Site B"):
     conn.execute("INSERT INTO groups(name, parent_id, sort, note, created_at) VALUES(?, NULL, 1, '', ?)", (g, now))
