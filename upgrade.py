@@ -46,7 +46,7 @@ MAX_UNPACKED = 256 * 1024 * 1024
 KEEP_PACKAGES = 5
 REQUIRED = ("webapp.py", "monitor_db.py", "static/index.html")
 VER_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){1,3}([-+][A-Za-z0-9.]+)?$")
-SAFE_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$")
+SAFE_PATH = re.compile(r"^\w[\w./-]{0,199}$", re.UNICODE)  # 允许中文文档名；禁止反斜杠、控制符、绝对路径与空格
 
 # 对外发布包的公钥（私钥由厂商离线保管，不在仓库、不在服务器上）。
 # 运维自建包时：把公钥文件放到 /etc/monitor/upgrade-pub.pem，或设置 MONITOR_UPGRADE_PUBKEY 指向它。
