@@ -48,7 +48,7 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 
 ### 3.2 Alert history and maintenance
 
-- **Alert history**: start, recovery and duration of each alert; filter by server and severity.
+- **Alert history**: start, recovery and duration of each alert; filter by server and severity. Administrators and group managers can acknowledge active alerts within their management scope and add a handling note. Acknowledgement stops repeat and timeout-escalation notices, but not recovery notices; a severity change requires a new acknowledgement. History keeps the actor, time, elapsed acknowledgement time and note, and can be exported as CSV.
 - **Maintenance windows**: create a window (servers and time range) before planned work. No alerts are sent during the window, and security checks can be skipped.
 - **Weekly availability report**: uptime, alert count and resource peaks per server.
 
@@ -122,7 +122,7 @@ The "Digital twin" menu item has two tabs: "Digital twin" and "Big screens" (all
 Operations → **Tickets & On-call**.
 
 - **Tickets**: everyone can create tickets and add notes; the assignee, reporter, group administrators and administrators can change status, priority and assignee. P1–P4 set response and resolution targets (defaults P1 15 min / 4 h, P2 30 min / 8 h, P3 2 h / 1 day, P4 8 h / 3 days); overdue tickets are flagged.
-- **On-call**: shifts with name, role, contact, start and end (blank = open-ended); people on duty appear on the big screens with the ticket they are working on.
+- **On-call**: shifts with name, role, contact, start and end (blank = open-ended); people on duty appear on the big screens with the ticket they are working on. E-mail addresses in their contact details can be included in unacknowledged-alert escalation.
 - **Integration & SLA** (administrators): SLA targets; tickets from alerts (levels and priorities; no duplicates; none during maintenance; untouched tickets resolve when the alert recovers); an inbound API token for service desks (`POST /api/ext/v1/tickets` with `external_id` upsert, `GET ?since=`, `GET/POST /api/ext/v1/tickets/<no or external_id>`, `GET/POST /api/ext/v1/oncall`); an outbound webhook with an optional HMAC-SHA256 signature (`X-Monitor-Signature`) — changes received through the API are not pushed back.
 
 ## 4. Management
@@ -183,6 +183,7 @@ Choose a file, one or more target servers and a folder. The file is uploaded in 
 - **Thresholds**: global defaults (CPU, memory, disk, load, offline, etc.) with per-server overrides.
 - **Channels**: WeCom / DingTalk / Feishu bots, generic HTTPS webhook, e-mail (SMTP). Click "Test" after saving. Secrets stay on the server and are masked in the page.
 - **Rules**: repeat interval, recovery notices, consecutive failures before "offline"; if the collector stops, the web service raises a fallback alert.
+- **Timeout escalation**: off by default. When enabled, an alert left unacknowledged for the configured delay escalates once; recipients can include explicit addresses and e-mail addresses from current on-call contact details. Enable e-mail or webhook first.
 - **Weekly availability report**: scheduled weekly; preview it or send one now.
 - Platform settings that are not about alerts live on the "System settings" page (1.3.1): sign-in security (MFA policy, new-device notices), sign-in methods, web terminal, branding, licence, data retention, and links to the AI assistant settings and AI access. Buttons at the top jump to each block; sign-in security and the web terminal share the "Save sign-in security and terminal settings" button, the other blocks have their own.
 
@@ -274,7 +275,7 @@ Rules:
 ### 4.14 Accounts and audit log (administrators)
 
 - Accounts: add, role, sign-in method (local password / domain / RADIUS), e-mail, enable / disable, reset password, reset MFA, unbind external accounts, delete.
-- Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked.
+- Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked. Filter by time, account, action and keyword on the server, and export CSV with a UTF-8 BOM. The export itself is audited with which filters were enabled and the row count, without recording the search keyword.
 
 ## 5. Troubleshooting
 

@@ -58,8 +58,12 @@ Endpoints (replace the domain with yours):
 | MCP (Streamable HTTP) | `https://monitor.example.com/mcp` |
 | REST tool list | `GET https://monitor.example.com/api/agent/v1/tools` |
 | REST call | `POST https://monitor.example.com/api/agent/v1/call`, body `{"tool": "get_overview", "arguments": {}}` |
+| Prometheus platform metrics | `GET https://monitor.example.com/api/agent/v1/metrics` |
 
-Every request carries `Authorization: Bearer opk_...`.
+Every request carries `Authorization: Bearer opk_...`. A read-only token can retrieve platform metrics: aggregate values for web and collector health,
+monitored-object counts, active alerts and open tickets. The output contains no server names or IDs, IP addresses, accounts or tokens.
+Set the token as `authorization.credentials` in Prometheus `scrape_configs`; the external API master switch, source allow-list and rate limit
+apply here too. Never put the token in a URL query parameter.
 
 ### Clients that support remote MCP
 
