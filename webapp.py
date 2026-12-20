@@ -1141,7 +1141,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"defs": reportdefs.list_defs(conn, None if sc.platform_admin else sc.tenant_id), "groups": groups,
                                        "components": [{"id": c, "label": l} for c, l in reportdefs.COMPONENTS],
                                        "freqs": reportdefs.FREQS, "formats": reportdefs.FORMATS,
-                                       "weekdays": reportdefs.WEEKDAYS, "pdf": pdfreport.status()})
+                                       "weekdays": reportdefs.WEEKDAYS, "pdf": pdfreport.status(),
+                                       "pdf_job": secscan.tool_job("reportlab"),
+                                       "pdf_running": ("tool:reportlab" in SEC_JOBS)})
             m = re.match(r"^/api/admin/reports/(\d+)/(preview|export)$", path)
             if not m:
                 raise HttpError(404, "接口不存在")
@@ -1176,6 +1178,15 @@ class Handler(BaseHTTPRequestHandler):
     def reports_admin_post(self, u, path, data):
         """2.36 自定义报表：保存 / 删除 / 立即发送。"""
         sc = self.scope(u)
+        if path == "/api/admin/reports/pdf-dep":
+            action = str(data.get("action") or "").strip()
+            if action not in ("install", "uninstall"):
+                raise HttpError(400, "操作无效")
+            ok, job = start_tool_job("reportlab", action)
+            if not ok:
+                raise HttpError(429, job)
+            self.audit(u, "report_pdf_dep", action, "")
+            return self.send(200, {"started": True, "job": job})
         conn = mdb.connect()
         try:
             if path == "/api/admin/reports/save":
@@ -2032,8 +2043,12 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
             conn = mdb.connect()
             try:
-                linux = [{"id": s["id"], "name": s["name"]} for s in mdb.list_servers(conn, enabled_only=True)
-                         if s["conn_type"] == "ssh"]
+                linux, linux_targets = [], []
+                for s in mdb.list_servers(conn, enabled_only=True):
+                    if s["conn_type"] == "ssh":
+                        linux.append({"id": s["id"], "name": s["name"]})
+                    if s["conn_type"] in ("ssh", "local"):
+                        linux_targets.append({"id": s["id"], "name": s["name"], "conn_type": s["conn_type"]})
             finally:
                 conn.close()
             conn = mdb.connect()
@@ -2044,6 +2059,7 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
             return self.send(200, {"assets": assets, "vulns": vulns, "vuln_total": vtotal, "settings": cfg, "linux": linux,
+                                   "linux_targets": linux_targets,
                                    "next": secscan.schedule_preview(cfg), "policy": policy,
                                    "groups": [{"id": g["id"], "path": gpaths.get(g["id"], g["name"])} for g in gl],
                                    "tools": secscan.tool_status(), "running": sorted(j for j in SEC_JOBS if j != "storage"),
@@ -2585,6 +2601,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"started": True})
         if path == "/api/admin/security/run":
             return self.security_run(u, data)
+        if path == "/api/admin/security/tools":
+            tool = str(data.get("tool") or "").strip()
+            action = str(data.get("action") or "").strip()
+            if tool not in secscan.TOOL_NAMES or action not in ("install", "uninstall"):
+                raise HttpError(400, "参数不完整")
+            servers = None
+            if tool == "openscap":
+                raw_targets = data.get("servers")
+                if not isinstance(raw_targets, list) or not raw_targets:
+                    raise HttpError(400, "请选择要操作的 Linux 服务器")
+                servers = [str(x) for x in raw_targets][:64]
+            ok, job = start_tool_job(tool, action, servers)
+            if not ok:
+                raise HttpError(429, job)
+            self.audit(u, "security_tool", tool, action + (" on %d servers" % len(servers) if servers else ""))
+            return self.send(200, {"started": True, "job": job})
         if path == "/api/admin/security/state":
             aid, key = str(data.get("asset") or ""), str(data.get("key") or "")[:200]
             if not aid or not key:
@@ -6749,6 +6781,34 @@ def agent_skill_zip(host):
                        "# 复制为 config.env（或设为环境变量）。令牌在控制台“AI 接入”新建，不要提交到代码仓库。\n"
                        "MONITOR_URL=https://%s\nMONITOR_TOKEN=opk_xxxxxxxxxxxx_xxxxxxxx\n" % host)
     return buf.getvalue()
+
+
+def start_tool_job(tool, action, servers=None):
+    """2.48: install / uninstall an optional tool or dependency in the background."""
+    job = "tool:" + tool
+    with SEC_LOCK:
+        if job in SEC_JOBS:
+            return False, "这项操作正在进行"
+        if len(SEC_JOBS) >= 4:
+            return False, "同时进行的任务较多，请稍后"
+        SEC_JOBS.add(job)
+
+    def work():
+        try:
+            res = secscan.manage_tool(tool, action, servers)
+            if not isinstance(res, dict):
+                res = {"ok": False, "msg": "未知结果"}
+        except Exception as e:
+            res = {"ok": False, "msg": "%s: %s" % (type(e).__name__, str(e)[:300])}
+        try:
+            secscan.save_tool_job(tool, action, res)
+        except Exception as e:
+            print("security tool job save error:", e, flush=True)
+        finally:
+            with SEC_LOCK:
+                SEC_JOBS.discard(job)
+    threading.Thread(target=work, daemon=True).start()
+    return True, job
 
 
 def start_scan_job(kind, server, aid):

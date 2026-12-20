@@ -3425,7 +3425,7 @@ function renderConfigResult(r, applied){
 }
 
 /* ============================== 自定义报表（2.36） ============================== */
-const RPT = {el:null, data:{defs:[], groups:[], components:[], weekdays:[], freqs:{}, formats:{}, pdf:null}};
+const RPT = {el:null, data:{defs:[], groups:[], components:[], weekdays:[], freqs:{}, formats:{}, pdf:null}, pdfTimer:null};
 
 M.views.reports = {
   async enter(el){
@@ -3447,9 +3447,12 @@ M.views.reports = {
         <div class="section"><div class="panel table-wrap" id="rpList"></div></div>`;
       el.querySelector('#rpNew').addEventListener('click', ()=>editReport(null));
       el.querySelector('#rpList').addEventListener('click', onReportAction);
+      el.querySelector('#rpPdf').addEventListener('click', onReportPdfAction);
     }
+    clearTimeout(RPT.pdfTimer);
     await loadReports();
-  }
+  },
+  leave(){ clearTimeout(RPT.pdfTimer); }
 };
 
 /* ============================== 多租户（2.42） ============================== */
@@ -4057,15 +4060,36 @@ async function restoreRun(kind, btn){
 
 async function loadReports(){
   const r = await guard(()=>M.api('/api/admin/reports'));
-  if(!r) return;
+  if(!r || !RPT.el) return;
   RPT.data = r;
-  const pdf = r.pdf || {};
+  const pdf = r.pdf || {}, job = r.pdf_job || {running:false}, busy = !!r.pdf_running || !!job.running;
   const box = RPT.el.querySelector('#rpPdf');
-  box.innerHTML = pdf.available
+  const depBtn = busy ? '<span class="sub">依赖处理中…</span>'
+    : (pdf.available
+      ? '<button class="btn sm" type="button" data-pdf-act="uninstall">卸载 PDF 依赖</button>'
+      : '<button class="btn sm primary" type="button" data-pdf-act="install">安装 PDF 依赖</button>');
+  const jobNote = (!busy && job.msg && !job.running)
+    ? `<span class="sub${job.ok ? '' : ' form-err'}"> 上次${job.action === 'uninstall' ? '卸载' : '安装'}${job.ok ? '成功' : '失败'}：${esc(job.msg)}</span>` : '';
+  box.innerHTML = (pdf.available
     ? `PDF 导出可用（字体：${esc(pdf.font || '-')}）${pdf.message ? `<span class="sub">${esc(pdf.message)}</span>` : ''}`
-    : `<span class="badge warn">PDF 不可用</span> ${esc(pdf.message || '')}`;
+    : `<span class="badge warn">PDF 不可用</span> ${esc(pdf.message || '')}`) + ` ${depBtn}${jobNote}`;
   RPT.el.querySelector('#rpHead').textContent = `${(r.defs || []).length} 份报表`;
   renderReportList();
+  clearTimeout(RPT.pdfTimer);
+  if(busy && location.hash.startsWith('#/reports')) RPT.pdfTimer = setTimeout(loadReports, 1500);
+}
+
+async function onReportPdfAction(e){
+  const b = e.target.closest('[data-pdf-act]');
+  if(!b) return;
+  const action = b.dataset.pdfAct;
+  if(action === 'uninstall' && !await M.confirmDlg('卸载 PDF 依赖',
+      '将卸载 reportlab，已生成的 PDF 不受影响，之后导出 PDF 将不可用。', '卸载', true)) return;
+  const r = await guard(()=>M.api('/api/admin/reports/pdf-dep', {action}), b);
+  if(r){
+    M.toast(action === 'install' ? '已开始安装 PDF 依赖，完成后自动刷新' : '已开始卸载 PDF 依赖，完成后自动刷新');
+    loadReports();
+  }
 }
 
 const RP_STATUS = {sent:'已发送', failed:'失败'};

@@ -68,6 +68,18 @@ def _register_font():
     return FONT
 
 
+def invalidate():
+    """pip 安装 / 卸载 reportlab 后刷新导入缓存与字体缓存（控制台可在页面直接安装 / 卸载依赖）。"""
+    import sys
+    import importlib
+    with LOCK:
+        FONT.clear()
+    for name in list(sys.modules):
+        if name == "reportlab" or name.startswith("reportlab."):
+            sys.modules.pop(name, None)
+    importlib.invalidate_caches()
+
+
 def status():
     """给控制台用：能不能出 PDF、用的是哪个字体。"""
     try:

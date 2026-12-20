@@ -126,6 +126,7 @@ sudo bash get.sh --package opspulse-standard-2.47.1.tar.gz --domain monitor.exam
 3. **添加服务器**：控制台“监控对象” → 添加监控对象，输入目标服务器的密码即可自动部署监控公钥；或手动把 `/root/.ssh/opspulse_ed25519.pub` 加到目标服务器 `authorized_keys`。
 4. **告警通知与品牌**：“告警与通知”里配置企业微信 / 钉钉 / 飞书 / Webhook / 邮件；“系统设置 → 品牌与外观”可换成你自己的名称和 Logo。控制台对外网开放时，建议勾选“中性登录页”。
 5. **（可选）安全检查工具**：
+   - **Lynis / Trivy / Grype / Nmap**：可直接在“安全检查 → 工具与设置”的对应卡片点“安装”/“卸载”（后台下载或调用系统包管理器，结果显示在卡片上；Trivy/Grype 安装在所选扫描节点并同时更新漏洞库，Nmap 安装到监控服务器）；OpenSCAP 可在该页选择 Linux 服务器批量安装/卸载。PDF 报表（reportlab）、AI 附件 PDF 解析（pdftotext）也配置了同样的安装/卸载按钮。也可以按下面方式手工放置/安装：
    - **Lynis**（深度审计）：下载官方发布包，解压到 `<安装目录>/sectools/lynis/`；在“安全检查 → 工具与设置 → 自动检查计划”把深度审计设为每周一次。
    - **Trivy**（漏洞扫描）：漏洞库约 2 GB，**内存 2 GB 以下的服务器不要放在本机**。放到一台内存更大的 Linux 服务器（扫描节点）的 `/opt/opspulse-sectools/trivy`，在该服务器上执行
      `/opt/opspulse-sectools/trivy image --download-db-only --cache-dir /opt/opspulse-sectools/trivy-cache`，
