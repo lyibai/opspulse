@@ -52,7 +52,7 @@ import time
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-VERSION = "2.47.1"
+VERSION = "2.50.0"
 IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"
@@ -1542,6 +1542,11 @@ def collect(cfg=None):
         d["load1"], d["load5"], d["load15"] = l1, l5, l15
         d["cpus"] = cpus()
         d["cpu_pct"] = cpu_pct()
+        if IS_LINUX:                                    # 2.50: 累计计数，平台据此算两次上报之间的平均使用率
+            try:
+                d["cpu_ticks"] = list(_linux_cpu_times())
+            except Exception:
+                pass
         up = uptime_seconds()
         d["uptime_sec"] = up
         d["uptime"] = pretty_uptime(up)

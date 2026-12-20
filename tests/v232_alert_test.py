@@ -84,6 +84,8 @@ def capture(ncfg, title, lines, stamp, only=None):
 alerts.send = capture
 try:
     settings()
+    snapshot(now - 120, 98)                     # 2.50: CPU 默认连续 2 次超限才告警
+    check("第一次超限只观察不通知", not alerts.run_notifications(now - 110) and not SENT, SENT)
     snapshot(now, 98)
     events = alerts.run_notifications(now)
     check("首次严重告警正常通知", [(e[0], e[2]["key"]) for e in events] == [("fire", "cpu")], events)

@@ -13,9 +13,16 @@ const $ = id => document.getElementById(id);
 
 /* ============================== 1 配置 ============================== */
 const REFRESH_MS = 30000;
-const COLLECT_INTERVAL = 300;
-const STALE_AFTER = 3 * COLLECT_INTERVAL;
-const GAP = 3 * COLLECT_INTERVAL;
+/* 2.50：采集周期由“运行与智能”设置，登录后从 /api/session 取得，默认 120 秒 */
+let COLLECT_INTERVAL = 120;
+let STALE_AFTER = Math.max(900, 3 * COLLECT_INTERVAL);
+let GAP = 3 * COLLECT_INTERVAL;
+function setCollectInterval(n){
+  n = Number(n); if(!(n >= 10)) return;
+  COLLECT_INTERVAL = n; STALE_AFTER = Math.max(900, 3 * n); GAP = 3 * n;
+}
+function applySession(ses){ if(!ses) return; setCollectInterval(ses.collect_interval); ME.aiStream = ses.ai_stream !== false; }
+function intervalText(){ return COLLECT_INTERVAL < 60 ? COLLECT_INTERVAL + ' 秒' : (COLLECT_INTERVAL % 60 ? COLLECT_INTERVAL + ' 秒' : (COLLECT_INTERVAL / 60) + ' 分钟'); }
 const OVERVIEW_HOURS = 72;
 const FULL_RELOAD_AFTER = 50 * 60;
 const TREND_CACHE_TTL = 120;
@@ -33,7 +40,7 @@ const METRICS = {
 };
 const TABS = [{key:'apps',label:'应用'},{key:'users',label:'登录用户'},{key:'ports',label:'端口'},{key:'procs',label:'进程'}];
 const ROUTES = {
-  overview:{title:'监控总览'}, servers:{title:'监控对象',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true},
+  overview:{title:'监控总览'}, servers:{title:'监控对象',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true}, tuning:{title:'运行与智能',admin:true},
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, approvals:{title:'待审批',admin:true}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
@@ -41,7 +48,7 @@ const ROUTES = {
   aiops:{title:'智能运维'}, logs:{title:'日志检索'}, config:{title:'配置即代码',admin:true}, reports:{title:'自定义报表',admin:true},
   restore:{title:'恢复演练',admin:true}, ha:{title:'高可用',admin:true}, traces:{title:'调用链与 APM'}, tenants:{title:'租户管理',admin:true},
 };
-const PLATFORM_ROUTES = new Set(['settings','hostagent','templates','uploads','agent','security','config','restore','ha','system','tenants']);
+const PLATFORM_ROUTES = new Set(['settings','tuning','hostagent','templates','uploads','agent','security','config','restore','ha','system','tenants']);
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
 /* ============================== 2 工具 ============================== */
@@ -97,7 +104,8 @@ function prettyUptime(u){
 /* ======================== 3 接口 / 登录 / 路由 ======================== */
 class AuthError extends Error{}
 async function api(path, body, method){
-  const opts = {credentials:'same-origin', cache:'no-store', headers:{'X-Requested-With':'monitor'}};
+  /* 2.50：概览接口带 ETag，浏览器每次向服务器确认，数据未变时收到 304 并直接用本地副本 */
+  const opts = {credentials:'same-origin', cache: path === '/api/latest' ? 'no-cache' : 'no-store', headers:{'X-Requested-With':'monitor'}};
   if(body !== undefined || method === 'POST'){
     opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body || {});
   }
@@ -242,6 +250,7 @@ function showLogin(msg){
 }
 async function finishLogin(res){
   const ses = await api('/api/session').catch(()=>null);
+  applySession(ses);
   enterApp((ses && ses.user) || res.user, ses && ses.version, ses && ses.terminal, ses && ses.ai, ses && ses.license, ses && ses.branding);
   if(res.recovery_left != null) toast(`已使用恢复码登录，还剩 ${res.recovery_left} 个。请在“个人设置”中重新生成恢复码`, res.recovery_left < 3 ? 'err' : '');
 }
@@ -268,7 +277,7 @@ async function ssoReturn(){  // 返回 true 表示已处理
     const res = await api('/api/login/sso', {ticket: m[1]});
     if(res.bind){
       const ses = await api('/api/session').catch(()=>null);
-      if(ses && ses.user){ enterApp(ses.user, ses.version, ses.terminal, ses.ai, ses.license, ses.branding); location.hash = '#/account'; toast(res.message); }
+      if(ses && ses.user){ applySession(ses); enterApp(ses.user, ses.version, ses.terminal, ses.ai, ses.license, ses.branding); location.hash = '#/account'; toast(res.message); }
       else showLogin(res.message);
       return true;
     }
@@ -686,7 +695,7 @@ async function refresh(force){
 }
 async function refreshHistory(forceFull){
   const full = forceFull || !histFetchedAt || nowSec()-histFetchedAt > FULL_RELOAD_AFTER;
-  /* 概览火花线用采样后的 72 小时历史（约 15 分钟一个点），大图趋势仍通过 /api/trend 获取完整分辨率 */
+  /* 概览火花线用 72 小时历史：2.50 起按小时汇总（平均值 + 峰值），大图趋势仍通过 /api/trend 获取完整分辨率 */
   const data = (await api('/api/history?hours=' + (full ? OVERVIEW_HOURS : 1) + (full ? '&max_points=288' : ''))) || {};
   if(full){ histCache = data; histSampled = true; }
   else Object.keys(data).forEach(sid=>{
@@ -711,7 +720,7 @@ function renderStatus(){
     const age = nowSec()-snapTs;
     el.textContent = `数据更新于 ${fmtTime(snapTs)}（${fmtAgo(age)}）`;
     if(fetchError) cls = 'err'; else if(age > STALE_AFTER) cls = 'warn';
-    el.parentElement.title = age > STALE_AFTER ? '超过 15 分钟没有新的采集数据，请检查采集服务 opspulse-collector' : '采集器每 5 分钟采集一次，页面每 30 秒刷新';
+    el.parentElement.title = age > STALE_AFTER ? '超过 ' + fmtSpan(STALE_AFTER) + '没有新的采集数据，请检查采集服务 opspulse-collector' : '采集器每 ' + intervalText() + '采集一次，页面每 30 秒刷新';
   }
   dot.className = 'dot pulse ' + cls;
   const bar = $('errBar');
@@ -1099,11 +1108,18 @@ function sparkHtml(sid, pts, m){
   const vmax = m.kind === 'pct' ? 100 : m.kind === 'load' ? Math.max(cpus*1.2, ...series.map(p=>p.v*1.15), 0.5)
     : Math.max(1, ...series.map(p=>p.v*1.15));
   const sx = t => (t-t0)/span*W, sy = v => pad + (H-pad*2)*(1 - Math.max(0, Math.min(vmax, v))/vmax);
-  let line = '';
-  splitSegments(series).forEach(seg=>{
+  let line = '', peak = '';
+  /* 2.50：概览历史按时间段汇总（72 小时约 1 小时一个点），断线判定按点间隔放宽，否则每个点都会被当成孤立点 */
+  const step = pts.length > 2 ? (pts[pts.length-1].ts - pts[0].ts) / (pts.length - 1) : 0;
+  const gap = Math.max(GAP, pts.some(p=>p.mx) ? step * 2.5 : 0);
+  splitSegments(series, gap).forEach(seg=>{
     const s = downsample(seg, t0, span/300);
     line += (s.length === 1 ? `M ${(sx(s[0].t)-1).toFixed(1)} ${sy(s[0].v).toFixed(1)} L ${(sx(s[0].t)+1).toFixed(1)} ${sy(s[0].v).toFixed(1)}` : linePath(s, sx, sy)) + ' ';
   });
+  /* 2.50：按时间段汇总的点带峰值（mx），淡色虚线画出峰值，平均值看不出的尖峰也能看到 */
+  const peaks = toPeaks(pts, m.field);
+  if(peaks.length >= 2 && pts.some(p=>p.mx && p.ok !== 0 && (metricValue(p.mx, m.field) || 0) > (metricValue(p, m.field) || 0) + 0.5))
+    splitSegments(peaks, gap).forEach(seg=>{ if(seg.length > 1) peak += linePath(seg, sx, sy) + ' '; });
   const refV = m.kind === 'pct' ? thrOf(sid, m.thr)[1] : m.kind === 'load' ? cpus * thrOf(sid,'load')[0] : null;
   const off = offlineRanges(pts, t0, t1).map(([a,b])=>`<rect class="sp-off" x="${(sx(a)-2).toFixed(1)}" y="${H-pad-3}" width="${Math.max(4, sx(b)-sx(a)+4).toFixed(1)}" height="3"/>`).join('');
   const last = series.length ? series[series.length-1].v : null;
@@ -1113,6 +1129,7 @@ function sparkHtml(sid, pts, m){
     `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true" focusable="false">` +
     `<line class="sp-base" x1="0" y1="${H-pad}" x2="${W}" y2="${H-pad}"/>` +
     (refV != null && refV <= vmax ? `<line class="sp-ref" x1="0" y1="${sy(refV).toFixed(1)}" x2="${W}" y2="${sy(refV).toFixed(1)}"/>` : '') +
+    (peak ? `<path class="sp-line sp-peak" d="${peak}" stroke="${m.color}"/>` : '') +
     `<path class="sp-line" d="${line}" stroke="${m.color}"/>${off}</svg>` +
     `<span class="cf"><span>${fmtFull(t0)}</span><span>${fmtFull(t1)}</span></span>`;
 }
@@ -1715,7 +1732,7 @@ function renderTrend(){
   const covered = allLast - allFirst, want = (r.fixed ? Math.min(r.to, nowSec()) - r.from : r.hours*3600);
   if(!trend.zoom && covered < want*0.9 && allFirst > t0 + Math.max(trend.res, 600)*2) meta.push(`所选 ${r.label}，最早的数据从 ${fmtPt(allFirst, trend.res)} 开始`);
   if(m.field === 'load1'){ const c = cpusOf(trend.sid); if(c) meta.push(`${c} 核 CPU，负载持续 ≥ ${c} 表示满载`); }
-  if(m.kind === 'rate') meta.push('按相邻两次采集的平均速率计算（5 分钟平均）');
+  if(m.kind === 'rate') meta.push('按相邻两次采集的平均速率计算（' + intervalText() + '平均）');
   $('trendMeta').innerHTML = meta.map(x=>`<span>${esc(x)}</span>`).join(' · ');
   updateZoomBar();
 }
@@ -1959,7 +1976,7 @@ const FIELD_TIPS = {
   '采集位置': '设备在内网时，选同网段已监控的 Linux 服务器做探针，由它代为查询。',
   '检测位置': 'Ping、TCP、HTTP 等检测从平台发起，还是从内网探针发起。',
   '监控模板': '决定采集哪些指标和默认阈值，选好后还可以逐项微调。',
-  '拉取端口': '仅“平台拉取”方式使用：Agent 在本机监听这个端口，平台每 5 分钟来取一次。',
+  '拉取端口': '仅“平台拉取”方式使用：Agent 在本机监听这个端口，平台每个采集周期来取一次。',
   '平台名称': '显示在页面标题、登录页和大屏上的系统名称。',
   '平台标题': '浏览器标签和登录页大标题；留空使用默认名称。',
   'Logo': '建议使用透明背景的 PNG 或 SVG，高度 32–48 像素。',
@@ -2069,7 +2086,7 @@ views.guide = {
 };
 
 /* ============================== 12 启动 ============================== */
-window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
+window.Mon = {api, setCollectInterval, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
               applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,
@@ -2219,7 +2236,7 @@ document.addEventListener('DOMContentLoaded', async ()=>{
     try{ await ssoStart(b.dataset.sso); }catch(err){ $('loginErr').textContent = err.message; b.disabled = false; }
   });
   if(/^#sso=/.test(location.hash)){ showLogin(''); if(await ssoReturn()) return; }
-  try{ const res = await api('/api/session'); if(res && res.auth){ enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
+  try{ const res = await api('/api/session'); if(res && res.auth){ applySession(res); enterApp(res.user, res.version, res.terminal, res.ai, res.license, res.branding); return; } }catch(e){}
   showLogin('');
 });
 })();

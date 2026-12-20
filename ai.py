@@ -302,10 +302,83 @@ def _err_text(raw):
         return raw[:300]
 
 
-def chat_completion(profile, messages, tools=None):
-    """One non-streaming chat completion. Returns the assistant message dict and the usage dict."""
+def _read_stream(r, on_delta):
+    """2.50: OpenAI-style server-sent events → (message dict, usage). on_delta(text so far) after each content piece."""
+    content, reasoning, calls, finish, usage = [], [], {}, "", {}
+    last_push = 0.0
+    for raw_line in r:
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            j = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(j, dict):
+            continue
+        if j.get("error"):
+            raise AIError("模型接口返回错误：%s" % _err_text(data))
+        if isinstance(j.get("usage"), dict):
+            usage = j["usage"]
+        for ch in j.get("choices") or []:
+            if not isinstance(ch, dict):
+                continue
+            if ch.get("finish_reason"):
+                finish = str(ch["finish_reason"])
+            d = ch.get("delta") or {}
+            if not isinstance(d, dict):
+                continue
+            if d.get("reasoning_content"):
+                reasoning.append(str(d["reasoning_content"]))
+            if d.get("content"):
+                content.append(str(d["content"]))
+                now = time.time()
+                if on_delta and now - last_push >= 0.15:
+                    last_push = now
+                    on_delta("".join(content))
+            for tc in d.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                cur = calls.setdefault(int(tc.get("index") or 0), {"id": "", "type": "function",
+                                                                  "function": {"name": "", "arguments": ""}})
+                if tc.get("id"):
+                    cur["id"] = str(tc["id"])
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    cur["function"]["name"] += str(fn["name"])
+                if fn.get("arguments"):
+                    cur["function"]["arguments"] += str(fn["arguments"])
+    msg = {"role": "assistant", "content": "".join(content), "_finish": finish}
+    if reasoning:
+        msg["reasoning_content"] = "".join(reasoning)
+    if calls:
+        msg["tool_calls"] = [calls[i] for i in sorted(calls)]
+    if on_delta and content:
+        on_delta(msg["content"])
+    return msg, usage
+
+
+def chat_completion(profile, messages, tools=None, on_delta=None):
+    """One chat completion. Returns the assistant message dict and the usage dict.
+    on_delta (2.50): ask for a streamed answer and report the text so far while it is generated; a provider that
+    rejects streaming (HTTP 400/404/415/422) is asked again without it, one that ignores it answers normally."""
+    if on_delta:
+        try:
+            return _chat_request(profile, messages, tools, on_delta)
+        except AIError as e:
+            if getattr(e, "http_code", 0) not in (400, 404, 415, 422):
+                raise
+    return _chat_request(profile, messages, tools, None)
+
+
+def _chat_request(profile, messages, tools, on_delta):
     url = profile["base_url"].rstrip("/") + "/chat/completions"
-    body = {"model": profile["model"], "messages": messages, "stream": False}
+    body = {"model": profile["model"], "messages": messages, "stream": bool(on_delta)}
+    if on_delta:
+        body["stream_options"] = {"include_usage": True}
     if tools and profile.get("tools", True):
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -317,13 +390,17 @@ def chat_completion(profile, messages, tools=None):
     ctx = ssl.create_default_context() if url.startswith("https:") else None
     try:
         with urllib.request.urlopen(req, timeout=profile.get("timeout") or 120, context=ctx) as r:
+            if on_delta and "text/event-stream" in (r.headers.get("Content-Type") or ""):
+                return _read_stream(r, on_delta)
             raw = r.read(4 * 1024 * 1024).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         try:
             raw = e.read(65536).decode("utf-8", "replace")
         except Exception:
             raw = ""
-        raise AIError("模型接口返回 HTTP %d：%s" % (e.code, _err_text(raw) or e.reason))
+        err = AIError("模型接口返回 HTTP %d：%s" % (e.code, _err_text(raw) or e.reason))
+        err.http_code = e.code
+        raise err
     except urllib.error.URLError as e:
         raise AIError("无法连接模型接口：%s" % (getattr(e, "reason", None) or e))
     except (OSError, ValueError) as e:
@@ -2272,6 +2349,10 @@ def view(conn, chat):
         "failed": sum(1 for x in tools if x.get("state") in ("failed", "error", "denied")),
         "elapsed": max(0, int(chat.get("updated_at") or 0) - int(chat.get("created_at") or 0)),
     }
+    if chat["status"] == "running":                        # 2.50: the answer being generated right now
+        part = _partial(chat["id"])
+        if part:
+            items.append({"t": "ai", "text": part, "partial": True})
     cfg = load_settings(conn)
     done_chat = chat["status"] in ("idle", "error") and summary["pending"] == 0 and summary["running"] == 0
     return {"id": chat["id"], "title": chat["title"], "status": chat["status"], "error": chat.get("error") or "",
@@ -2366,9 +2447,11 @@ def clean_form(form):
     return out
 
 
-def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, skip_pending=False, form=None):
+def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, skip_pending=False, form=None,
+          readonly=False):
     """Append a user message (new chat when chat_id is empty) and run the agent in a background thread.
-    v2.17.2: `files` = ids of uploaded attachments (documents become text, pictures image parts)."""
+    v2.17.2: `files` = ids of uploaded attachments (documents become text, pictures image parts).
+    readonly (2.50): automatic investigations - the whole chat may only use read-only tools, also on later turns."""
     message = str(message or "").strip()
     if not message and files:
         message = "请查看附件" if lang != "en" else "Please look at the attachment(s)"
@@ -2433,6 +2516,8 @@ def start(username, role, sid, lang, chat_id, message, ctx, audit, files=None, s
         if isinstance(form, dict) and form:
             content += "\n\n[Form on screen, JSON]\n" + _clip(clean_form(form), 16000)
         um = {"role": "user", "content": content, "_show": message, "_ctx": str(ctx or "")[:60]}
+        if readonly:
+            um["_readonly"] = 1
         if len(stash) != before:
             um["_redacted"] = len(stash) - before
         if frows:
@@ -2821,11 +2906,11 @@ def _fix_calls(calls):
     return out
 
 
-def _complete(cfg, chat, msgs, tools):
+def _complete(cfg, chat, msgs, tools, on_delta=None):
     """One model call with the active profile; on failure, once with the backup profile (1.6.8)."""
     prof = active_profile(cfg)
     try:
-        return chat_completion(prof, msgs, tools) + (prof,)
+        return chat_completion(prof, msgs, tools, on_delta) + (prof,)
     except AIError as e:
         fb = fallback_profile(cfg)
         if not fb:
@@ -2856,6 +2941,41 @@ def _final_text(cfg, chat, msgs, lang):
     return str(reply.get("content") or "").strip()
 
 
+def is_readonly(chat):
+    return any(m.get("_readonly") for m in chat.get("messages") or [] if m.get("role") == "user")
+
+
+def last_answer(chat):
+    """2.50: the latest assistant text of a chat (the conclusion of an automatic investigation)."""
+    for m in reversed(chat.get("messages") or []):
+        if m.get("role") == "assistant" and str(m.get("content") or "").strip():
+            return str(m["content"]).strip()
+    return ""
+
+
+def _stream_sink(chat_id):
+    """2.50: where a streamed answer goes while it is generated (shown by view()); None when 运行与智能 turns it off."""
+    try:
+        import tuning
+        if not tuning.cached().get("ai_stream", True):
+            return None
+    except Exception:                                          # noqa: BLE001
+        pass
+    return lambda text: _set_partial(chat_id, text)
+
+
+def _set_partial(chat_id, text):
+    with _lock:
+        st = _running.get(chat_id)
+        if st is not None:
+            st["partial"] = text
+
+
+def _partial(chat_id):
+    with _lock:
+        return (_running.get(chat_id) or {}).get("partial") or ""
+
+
 def _loop(chat_id, username, role, sid, lang, audit):
     conn = mdb.connect()
     chat = None
@@ -2866,6 +2986,8 @@ def _loop(chat_id, username, role, sid, lang, audit):
         if not chat:
             return
         chat["_sid"] = sid                                     # 1.6.2: "remember for this session" grants
+        if is_readonly(chat):                                  # 2.50: automatic investigation: read-only tools only
+            role = "viewer"
         msgs = []
         for _ in range(cfg.get("max_steps", 8)):
             with _lock:
@@ -2874,7 +2996,8 @@ def _loop(chat_id, username, role, sid, lang, audit):
                     return
             msgs = [_system_msg(cfg, username, role, lang)] + _with_images(conn, profile, chat["messages"],
                                                                              _budget(chat["messages"]), lang)
-            reply, usage, used = _complete(cfg, chat, msgs, tools_for(cfg, role))
+            reply, usage, used = _complete(cfg, chat, msgs, tools_for(cfg, role), _stream_sink(chat_id))
+            _set_partial(chat_id, "")
             _add_usage(chat, usage, used)
             content = str(reply.get("content") or "")
             calls = _fix_calls(reply.get("tool_calls") or [])
