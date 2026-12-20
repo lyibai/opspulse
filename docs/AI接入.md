@@ -87,7 +87,7 @@ AI 助手 ──(MCP 或 REST，Bearer 令牌)──▶ 监控平台 ──(SSH�
 
 ### Skill（支持技能的 AI 助手）
 
-- **下载**：在控制台“AI 接入”页点“下载 server-monitor-skill.zip”（已填好本平台地址）。也可以从仓库的 `integrations/server-monitor-skill/` 获取。
+- **下载**：在控制台“AI 接入”页点“下载 opspulse-skill.zip”（已填好本平台地址）。也可以从仓库的 `integrations/opspulse-skill/` 获取。
 - **包含**：
   - `SKILL.md`：何时使用、各场景的步骤和规则；
   - `references/tools.md`：全部工具和参数；
@@ -109,7 +109,7 @@ AI 助手 ──(MCP 或 REST，Bearer 令牌)──▶ 监控平台 ──(SSH�
 | `create_ops_request` | 服务器运维 | 运维申请：安装软件包、服务操作、命令 |
 | `confirm_change_request`、`cancel_change_request` | 修复或运维 | 对话中确认（需开启）、撤回 |
 
-参数详见 `integrations/server-monitor-skill/references/tools.md`。
+参数详见 `integrations/opspulse-skill/references/tools.md`。
 
 ## 5. 安全设计
 

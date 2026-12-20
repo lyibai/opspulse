@@ -139,7 +139,7 @@ def _database_metadata(url):
         raise JoinError("共享数据库 URL 格式无效")
 
 
-def build_plan(node, install_dir, primary, standby, db_url, etc_dir="/etc/monitor", python="python3",
+def build_plan(node, install_dir, primary, standby, db_url, etc_dir="/etc/opspulse", python="python3",
                source="environment:MONITOR_DB_URL"):
     """构造完全可序列化且不含秘密的编排计划，不执行任何远端操作。"""
     node = _node(node)
@@ -166,7 +166,7 @@ def build_plan(node, install_dir, primary, standby, db_url, etc_dir="/etc/monito
                       {"id": "upgrade-standby", "target": standby,
                        "description": "调用既有 deploy/install.sh --upgrade --rewrite-units"},
                       {"id": "verify-services", "target": standby,
-                       "description": "确认节点标识与 monitor-webapp/monitor-collector 服务已启动"}]}
+                       "description": "确认节点标识与 opspulse-webapp/opspulse-collector 服务已启动"}]}
 
 
 def render_environment(plan, db_url, db_password=""):
@@ -283,7 +283,7 @@ def apply_plan(plan, runner, db_url, db_password="", yes=False):
     _execute(runner, target, command, "既有 install.sh 备机升级")
     completed.append("upgrade-standby")
     verify_node = "import sys; p,n=sys.argv[1:]; sys.exit(0 if 'MONITOR_NODE_ID='+n in open(p).read().splitlines() else 1)"
-    command = "%s -c %s %s %s && systemctl is-active --quiet monitor-webapp && systemctl is-active --quiet monitor-collector" % (
+    command = "%s -c %s %s %s && systemctl is-active --quiet opspulse-webapp && systemctl is-active --quiet opspulse-collector" % (
         _remote_python(plan), shlex.quote(verify_node), shlex.quote(plan["environment_file"]),
         shlex.quote(plan["node"]))
     _execute(runner, target, command, "备机服务验收")
@@ -292,7 +292,7 @@ def apply_plan(plan, runner, db_url, db_password="", yes=False):
 
 
 def parser():
-    p = argparse.ArgumentParser(description="Server Monitor 共享数据库 HA 备机编排（要求备机已有安装）")
+    p = argparse.ArgumentParser(description="OpsPulse 共享数据库 HA 备机编排（要求备机已有安装）")
     p.add_argument("command", nargs="?", choices=("plan", "apply"), default="plan")
     p.add_argument("--node", "--node-name", required=True, help="备机 MONITOR_NODE_ID")
     p.add_argument("--install-dir", "--dir", required=True, help="主备相同的已有安装目录")
@@ -302,7 +302,7 @@ def parser():
     source.add_argument("--db-url-file", help="600/400 本机文件：裸 URL 或 monitor.env")
     source.add_argument("--db-url-env", default="MONITOR_DB_URL", help="URL 环境变量名（默认 MONITOR_DB_URL）")
     p.add_argument("--db-password-env", default="MONITOR_DB_PASSWORD", help="可选密码环境变量名，不接收明文参数")
-    p.add_argument("--etc-dir", default="/etc/monitor", help="远端配置目录（默认 /etc/monitor）")
+    p.add_argument("--etc-dir", default="/etc/opspulse", help="远端配置目录（默认 /etc/opspulse）")
     p.add_argument("--python", default="python3", help="远端 Python 3.6+ 解释器")
     p.add_argument("--dry-run", action="store_true", help="只输出计划，apply 也不连接远端")
     p.add_argument("-y", "--yes", action="store_true", help="确认 apply 修改备机并重启服务")

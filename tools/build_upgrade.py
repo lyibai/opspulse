@@ -12,7 +12,7 @@
 
 签名
     用 RSA 私钥对 manifest.json 做 SHA-256 签名（openssl dgst -sha256 -sign）。
-    平台内置的是配套公钥；自建包需要把公钥放到 /etc/monitor/upgrade-pub.pem，
+    平台内置的是配套公钥；自建包需要把公钥放到 /etc/opspulse/upgrade-pub.pem，
     或在“系统升级 → 允许未签名包”中明确打开（仅建议在受控环境使用）。
 """
 import argparse

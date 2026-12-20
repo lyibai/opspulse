@@ -31,7 +31,7 @@ def deployment_status():
     if backend not in ("sqlite", "postgres", "mysql"):
         backend = "unknown"
     env_url = bool(str(os.environ.get("MONITOR_DB_URL") or "").strip())
-    etc = os.environ.get("MONITOR_ETC") or "/etc/monitor"
+    etc = os.environ.get("MONITOR_ETC") or "/etc/opspulse"
     return {"node": node_id(), "node_id_configured": bool(os.environ.get("MONITOR_NODE_ID")),
             "install_dir": os.path.dirname(os.path.abspath(__file__)),
             "database_backend": backend, "database_configured": backend != "sqlite" or env_url,

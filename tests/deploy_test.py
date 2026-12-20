@@ -116,6 +116,30 @@ class DeployScriptsTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("--line", err)
 
+    def test_commercial_directories(self):
+        service = read(os.path.join(DEPLOY, "monitor-otlp-grpc.service"))
+        self.assertIn("WorkingDirectory=/opt/opspulse", service)
+        self.assertIn("EnvironmentFile=-/etc/opspulse/monitor.env", service)
+        self.assertIn("ExecStart=/usr/bin/python3 /opt/opspulse/otlpgrpc.py", service)
+        self.assertNotIn("/opt/server-monitor", service)
+        self.assertNotIn("/etc/monitor", service)
+        for name in ("upgrade.py", "dbstore.py", "ha.py", "cloudmon.py", "guide.py"):
+            text = read(os.path.join(ROOT, name))
+            self.assertNotIn("/etc/monitor/", text, name)
+            self.assertNotIn('"/etc/monitor"', text, name)
+        ha_join = read(os.path.join(ROOT, "tools", "ha_join.py"))
+        self.assertIn("/etc/opspulse", ha_join)
+        self.assertIn("opspulse-webapp", ha_join)
+        self.assertNotIn("monitor-webapp", ha_join)
+        self.assertNotIn('"/etc/monitor"', ha_join)
+        guide = read(os.path.join(ROOT, "docs", "部署指南.md"))
+        self.assertNotIn("/opt/monitor-sectools", guide)
+        self.assertNotIn("/opt/server-monitor", guide.split("## 8.")[0])
+        doc = read(os.path.join(ROOT, "docs", "架构与代码说明.md"))
+        self.assertNotIn("/etc/monitor/", doc)
+        self.assertNotIn("monitor-webapp", doc)
+        self.assertNotIn("server-monitor-skill", doc)
+
     def test_install_summary_uses_runtime_db_config(self):
         text = read(os.path.join(DEPLOY, "install.sh"))
         self.assertIn("db.json", text)

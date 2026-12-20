@@ -274,7 +274,7 @@ class FakeRunner(object):
 def ha_tests():
     secret = "postgres://monitor:UrlSecret246@db.internal:5432/monitor"
     password = "PasswordSecret246"
-    args = ["--node", "node-b", "--install-dir", "/opt/server-monitor", "--primary", "ops@192.0.2.1",
+    args = ["--node", "node-b", "--install-dir", "/opt/opspulse", "--primary", "ops@192.0.2.1",
             "--standby", "ops@192.0.2.2"]
     environ = {"MONITOR_DB_URL": secret, "MONITOR_DB_PASSWORD": password}
     fake = FakeRunner()
@@ -284,7 +284,7 @@ def ha_tests():
     output = stdout.getvalue() + stderr.getvalue()
     check("HA plan dry-run 不连接 SSH", rc == 0 and not fake.calls and json.loads(stdout.getvalue())["dry_run"] is True)
     check("HA plan 不输出 URL 或密码", secret not in output and password not in output and "UrlSecret246" not in output, output)
-    plan = ha_join.build_plan("node-b", "/opt/server-monitor", "ops@192.0.2.1", "ops@192.0.2.2", secret)
+    plan = ha_join.build_plan("node-b", "/opt/opspulse", "ops@192.0.2.1", "ops@192.0.2.2", secret)
     try:
         ha_join.apply_plan(plan, fake, secret, password, yes=False)
         confirmed = False
@@ -307,6 +307,9 @@ def ha_tests():
           and "UrlSecret246" not in commands and secret not in output and password not in output, output)
     check("apply 调用既有 install.sh 升级并重写服务单元", "deploy/install.sh" in commands
           and "--upgrade" in commands and "--rewrite-units" in commands)
+    check("apply 验收商业版服务与配置目录", "opspulse-webapp" in commands and "opspulse-collector" in commands
+          and "/etc/opspulse/monitor.env" in commands and "monitor-webapp" not in commands
+          and "/etc/monitor/" not in commands, commands[-300:])
     failed = FakeRunner(fail_on=" --upgrade ")
     try:
         ha_join.apply_plan(plan, failed, secret, password, yes=True)

@@ -369,8 +369,11 @@ class OtlpGrpcTest(unittest.TestCase):
         path = os.path.join(ROOT, "deploy", "monitor-otlp-grpc.service")
         with io.open(path, encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("EnvironmentFile=-/etc/monitor/monitor.env", text)
-        self.assertIn("ExecStart=/usr/bin/python3 /opt/server-monitor/otlpgrpc.py", text)
+        self.assertIn("WorkingDirectory=/opt/opspulse", text)
+        self.assertIn("EnvironmentFile=-/etc/opspulse/monitor.env", text)
+        self.assertIn("ExecStart=/usr/bin/python3 /opt/opspulse/otlpgrpc.py", text)
+        self.assertNotIn("/opt/server-monitor", text)
+        self.assertNotIn("/etc/monitor", text)
         self.assertIn("MONITOR_OTLP_GRPC_HOST=127.0.0.1", text)
         self.assertIn("MONITOR_OTLP_GRPC_PORT=4317", text)
         for setting in ("NoNewPrivileges=true", "PrivateTmp=true", "ProtectSystem=full", "ProtectHome=true",

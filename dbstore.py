@@ -234,8 +234,8 @@ def sqlite_schema(conn):
 # ------------------------------------------------------------------ 运行时外部库（2.30）
 # 各模块继续按 SQLite 的习惯写 SQL（? 占位符、row["col"]、lastrowid、PRAGMA table_info、
 # INSERT OR REPLACE / IGNORE、instr / group_concat / IFNULL / 两参数 MAX），由这一层翻译成
-# PostgreSQL / MySQL 方言；monitor_db.connect() 按 MONITOR_DB_URL 或 /etc/monitor/db.json 选择。
-RUNTIME_CONF = os.path.join(os.environ.get("MONITOR_ETC") or "/etc/monitor", "db.json")
+# PostgreSQL / MySQL 方言；monitor_db.connect() 按 MONITOR_DB_URL 或 /etc/opspulse/db.json 选择。
+RUNTIME_CONF = os.path.join(os.environ.get("MONITOR_ETC") or "/etc/opspulse", "db.json")
 _LIT = re.compile(r"'(?:[^']|'')*'")
 # 平台里被当作列名 / 表名、但它本身是 SQL 保留字的几个（都写成小写；SQL 关键字在平台里都是大写）
 _RESERVED = ("key", "groups", "read", "release", "rank", "condition", "window", "system", "empty", "optional",
@@ -247,7 +247,7 @@ _BE_CACHE = {}
 
 
 def runtime_url():
-    """运行时数据库地址：MONITOR_DB_URL 优先，其次 /etc/monitor/db.json；空字符串表示 SQLite。"""
+    """运行时数据库地址：MONITOR_DB_URL 优先，其次 /etc/opspulse/db.json；空字符串表示 SQLite。"""
     url = str(os.environ.get("MONITOR_DB_URL") or "").strip()
     if url:
         return url
@@ -280,7 +280,7 @@ def runtime_backend():
 
 def _sync_env(url):
     """把 MONITOR_DB_URL 同步到服务的环境文件（存在时），避免环境变量把 db.json 覆盖回去。"""
-    p = os.path.join(os.environ.get("MONITOR_ETC") or "/etc/monitor", "monitor.env")
+    p = os.path.join(os.environ.get("MONITOR_ETC") or "/etc/opspulse", "monitor.env")
     if not os.path.isfile(p):
         return
     try:
@@ -1311,7 +1311,7 @@ def doctor(base=None):
                       "（? 占位符、row[\"col\"]、lastrowid、PRAGMA table_info、INSERT OR REPLACE / IGNORE、"
                       "instr / group_concat / IFNULL / 两参数 MAX），业务模块不用改写法。" % heavy)
     out["checklist"] = [
-        "monitor_db.connect() 已按 MONITOR_DB_URL 或 /etc/monitor/db.json 选择驱动",
+        "monitor_db.connect() 已按 MONITOR_DB_URL 或 /etc/opspulse/db.json 选择驱动",
         "方言翻译集中在 dbstore._Conn._prepare / translate（PRAGMA、UPSERT、日期函数、保留字）",
         "切换前用 python3 dbstore.py test --url … 校验连接与驱动",
         "切换时先迁移数据（系统设置 → 平台存储，或 dbstore.py migrate），重启服务后生效",

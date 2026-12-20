@@ -193,7 +193,7 @@ def _detect_collector(conn, now):
                                       "判定阈值：%d 分钟" % (stale // 60)],
                             causes=["采集进程退出或卡死", "监控服务器负载过高、数据库被锁",
                                     "系统时间跳变", "升级或重启后服务未拉起"],
-                            actions=["在监控服务器执行 systemctl status monitor-collector 并查看最近日志",
+                            actions=["在监控服务器执行 systemctl status opspulse-collector 并查看最近日志",
                                      "检查数据库连接与磁盘空间", "恢复后在“监控总览”确认数据开始更新"],
                             confidence=0.95))
     try:
