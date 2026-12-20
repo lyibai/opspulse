@@ -1,6 +1,6 @@
 # OpsPulse 开发与文字标准
 
-本文件是 OpsPulse 所有开发、文档和发布工作的统一标准，三条产品线（标准版、千台版、五千台版）都要遵守。标准以标准版分支 `release/1.6` 中的本文件为准；修改标准也走同样的提交流程。
+本文件是 OpsPulse 所有开发、文档和发布工作的统一标准，三条产品线（标准版、千台版、五千台版）都要遵守。标准以标准版分支 `main` 中的本文件为准，`scale-1000`、`scale-5000` 保持同一内容；修改标准也走同样的提交流程。
 
 ## 1. 对外文字
 
@@ -38,12 +38,12 @@ python3 tools/check_text.py
 | `main` | 标准版 | 与另外两条在维护分支统一（当前 2.47.1） |
 | `scale-1000` | 千台版 | 与另外两条在维护分支统一（当前 2.47.1） |
 | `scale-5000` | 五千台版 | 与另外两条在维护分支统一（当前 2.47.1） |
-| `release/1.6` | 历史标准版 | 1.6.x，独立维护 |
+| `release/1.6` | 历史标准版 | 1.6.16，停止更新，仅保留历史 |
 
-1. 共有的改动先在 `main` 上完成并通过测试，再分别合入 `scale-1000` 和 `scale-5000`；冲突时保留规模分支专属能力。`release/1.6` 不再与 `main` 自动同步。
+1. 共有的改动先在 `main` 上完成并通过测试，再分别合入 `scale-1000` 和 `scale-5000`；冲突时保留规模分支专属能力。`release/1.6` 已停止更新，不再合入新改动。
 2. 只属于大规模线的改动（如节点、热备、读取进程）只在对应分支上修改。
 3. 每次发布同时更新 `monitor_db.py` 的 `VERSION`、`hostagent.py` 的 `AGENT_VERSION`、`agent/monitor_agent.py` 的 `VERSION` 和 `CHANGELOG.md`，三条在维护分支使用同一发布号；`deploy/get.sh` 里的 `LINE=` 每个分支保持自己的值。
-4. 不保留临时分支和标签；工作完成后合并并删除。
+4. 不保留临时分支和标签；同步或修复用的临时分支在合并后立即删除，远端只保留上表四个分支。
 
 ## 3. 提交
 
@@ -51,6 +51,12 @@ python3 tools/check_text.py
 
    ```bash
    git -c user.name="Kai Fu" -c user.email="wwfu@outlook.com" commit
+   ```
+
+   推送前确认本次所有提交的作者和提交人都是这一身份（每行都应是 `Kai Fu <wwfu@outlook.com> | Kai Fu <wwfu@outlook.com>`）：
+
+   ```bash
+   git log --format='%an <%ae> | %cn <%ce>' origin/<分支>..HEAD
    ```
 
 2. 提交说明只写改动内容，不附加其他署名行（如 `Co-Authored-By`）或工具链接。
