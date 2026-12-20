@@ -644,11 +644,11 @@ function confirmDlg(title, html, okLabel, danger){
 }
 
 /* ============================ 5 数据刷新 ============================ */
-let latestCache = {}, histCache = {}, histFetchedAt = 0, lastSnapshotTs = 0, sitesCache = [];
+let latestCache = {}, histCache = {}, histFetchedAt = 0, lastSnapshotTs = 0, sitesCache = [], histSampled = false;
 let refreshTimer = null, refreshing = false, fetchError = '';
 
 function resetState(){
-  latestCache = {}; histCache = {}; histFetchedAt = 0; lastSnapshotTs = 0; fetchError = '';
+  latestCache = {}; histCache = {}; histFetchedAt = 0; lastSnapshotTs = 0; sitesCache = []; histSampled = false; fetchError = '';
   trendCache.clear();
   ['kpis','alerts','srvTiles','srvTable','sparks'].forEach(id=>resetHtml($(id), ''));
   tileState.clear(); sparkState.clear();
@@ -680,8 +680,9 @@ async function refresh(force){
 }
 async function refreshHistory(forceFull){
   const full = forceFull || !histFetchedAt || nowSec()-histFetchedAt > FULL_RELOAD_AFTER;
-  const data = (await api('/api/history?hours=' + (full ? OVERVIEW_HOURS : 1))) || {};
-  if(full) histCache = data;
+  /* 概览火花线用采样后的 72 小时历史（约 15 分钟一个点），大图趋势仍通过 /api/trend 获取完整分辨率 */
+  const data = (await api('/api/history?hours=' + (full ? OVERVIEW_HOURS : 1) + (full ? '&max_points=288' : ''))) || {};
+  if(full){ histCache = data; histSampled = true; }
   else Object.keys(data).forEach(sid=>{
     const add = data[sid] || [], cur = histCache[sid];
     if(!cur || !cur.length){ histCache[sid] = add.slice(); return; }
@@ -1637,7 +1638,7 @@ function renderTrendSum(){
 }
 function localTrendData(sid, hours){
   const h = histCache[sid];
-  if(hours <= OVERVIEW_HOURS && h && h.length && nowSec()-histFetchedAt < 2*COLLECT_INTERVAL+60) return sliceHours(h, hours);
+  if(!histSampled && hours <= OVERVIEW_HOURS && h && h.length && nowSec()-histFetchedAt < 2*COLLECT_INTERVAL+60) return sliceHours(h, hours);
   let best = null;
   trendCache.forEach((v,k)=>{ const i=k.lastIndexOf('|'), s=k.slice(0,i), hh=+k.slice(i+1);
     if(s===sid && hh>=hours && nowSec()-v.at<TREND_CACHE_TTL && (!best || hh<best.h)) best={h:hh, pts:v.pts}; });

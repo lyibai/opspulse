@@ -437,7 +437,25 @@ def get_sites(scope=None):
     return {"sites": out, "ts": now, "tenants": tenant_opts}
 
 
-def get_history(hours=72, server_id=None, scope=None):
+def _sample_series(series, limit):
+    """2.49: evenly sample a history series, keeping a representative point per bucket (prefer offline) and the last point."""
+    n = len(series)
+    if limit < 2 or n <= limit:
+        return series
+    step = (n + limit - 1) // limit
+    out = []
+    for start in range(0, n, step):
+        bucket = series[start:start + step]
+        if not bucket:
+            continue
+        off = next((p for p in bucket if p.get("ok") == 0), None)
+        out.append(off or bucket[0])
+    if out and out[-1] is not series[-1]:
+        out[-1] = series[-1]
+    return out
+
+
+def get_history(hours=72, server_id=None, scope=None, max_points=0):
     hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
     since = int(time.time()) - hours * 3600
     conn = mdb.connect()
@@ -465,6 +483,9 @@ def get_history(hours=72, server_id=None, scope=None):
             # v2.1 additions (absent in older snapshots)
             "cpu_pct": d.get("cpu_pct"), "net_rx_rate": d.get("net_rx_rate"),
             "net_tx_rate": d.get("net_tx_rate"), "tcp_est": d.get("tcp_est")})
+    if max_points and int(max_points) >= 2:                 # 概览趋势点采样，降低大范围历史响应体与前端解析耗时
+        for sid in list(out):
+            out[sid] = _sample_series(out[sid], int(max_points))
     return out
 
 
@@ -1708,9 +1729,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             try:
                 hours = int(q.get("hours", "72"))
+                max_points = int(q.get("max_points") or 0)
             except ValueError:
                 raise HttpError(400, "hours 参数无效")
-            return self.send(200, get_history(hours, q.get("server") or None, None if sc.platform_admin else sc))
+            return self.send(200, get_history(hours, q.get("server") or None, None if sc.platform_admin else sc, max_points))
         if path == "/api/service":
             return self.service_detail(u, q)
         if path == "/api/me/mfa":
