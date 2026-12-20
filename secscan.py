@@ -34,6 +34,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import ssl
 import struct
@@ -48,6 +49,7 @@ from urllib.parse import urlsplit
 
 import baseline
 import secsched
+import toolmgr
 import monitor_db as mdb
 
 TOOLS_DIR = os.environ.get("MONITOR_SECTOOLS", os.path.join(mdb.BASE_DIR, "sectools"))
@@ -71,6 +73,8 @@ def clean_engines(raw, strict=False):
             continue
         out[k] = v
     return out
+
+
 # cisa.gov answers 403 to some networks (seen from some cloud regions); the GitHub mirror is the same data
 KEV_URLS = ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
             "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"]
@@ -243,7 +247,8 @@ NODE_ERR = {"notrivy": "扫描节点上未放置 Trivy（%s/trivy）", "nodb": "
             "grype": "Grype 执行失败：%s", "engines": "所选的扫描引擎都没有运行成功：%s",
             "nopy": "扫描节点上没有 python3", "busy": "扫描节点上另一个漏洞扫描正在进行", "nonode": "扫描节点不存在或已停用",
             "update": "漏洞库更新失败：%s", "trivy": "Trivy 执行失败：%s", "runner": "扫描节点执行出错：%s", "ssh": "连接扫描节点失败：%s",
-            "kev": "无法下载 KEV 清单"}
+            "kev": "无法下载 KEV 清单", "install": "安装失败：%s", "unsupported": "不支持：%s",
+            "download": "下载失败：%s", "extract": "解压失败：%s"}
 
 
 def node_error(res, folder=""):
@@ -393,17 +398,311 @@ def nmap_version():
         return None
 
 
+TOOL_NAMES = ("lynis", "trivy", "grype", "nmap", "openscap", "reportlab", "pdftotext")
+
+
+def tool_jobs():
+    """最近一次安装 / 卸载操作的结果（内存任务结束后落盘到 meta，供刷新后的页面显示成功或失败原因）。"""
+    conn = mdb.connect()
+    try:
+        out = {}
+        for name in TOOL_NAMES:
+            rec = _meta_json(conn, "tooljob:" + name)
+            if rec:
+                out[name] = rec
+        return out
+    finally:
+        conn.close()
+
+
+def tool_job(name):
+    conn = mdb.connect()
+    try:
+        return _meta_json(conn, "tooljob:" + name)
+    finally:
+        conn.close()
+
+
+def save_tool_job(tool, action, res):
+    """保存后台安装 / 卸载任务的结果（只保留简短信息，不保存任何凭据）。"""
+    rec = {"tool": tool, "action": action, "ok": bool(res.get("ok")), "msg": str(res.get("msg") or "")[:600],
+           "ts": int(time.time())}
+    if res.get("servers"):
+        rec["servers"] = [{"id": str(x.get("id") or ""), "name": str(x.get("name") or "")[:120],
+                           "ok": bool(x.get("ok")), "msg": str(x.get("msg") or "")[:200]} for x in res["servers"][:100]]
+    _save_meta("tooljob:" + tool, rec)
+    return rec
+
+
 def tool_status(refresh=False):
     d = lynis_dir()
     st = node_status(refresh)
     gdb = st.get("grype_db") or {}
-    return {"dir": TOOLS_DIR, "lynis": {"present": bool(d), "version": lynis_version(d) if d else None},
-            "node": st, "trivy": {"present": bool(st.get("trivy")), "version": st.get("version")}, "db": db_status(),
-            "grype": {"present": bool(st.get("grype")), "version": st.get("grype_version"), "db": bool(gdb.get("present")),
-                      "updated": _iso_ts(gdb.get("updated")), "size_mb": gdb.get("size_mb")},
-            "nmap": {"present": bool(nmap_bin()), "version": nmap_version()},
-            "openscap": {"where": "target", "note": "openscap-scanner + scap-security-guide on each Linux server"},
-            "kev": kev_status(), "mem_mb": mem_available_mb()}
+    out = {"dir": TOOLS_DIR, "lynis": {"present": bool(d), "version": lynis_version(d) if d else None},
+           "node": st, "trivy": {"present": bool(st.get("trivy")), "version": st.get("version")}, "db": db_status(),
+           "grype": {"present": bool(st.get("grype")), "version": st.get("grype_version"), "db": bool(gdb.get("present")),
+                     "updated": _iso_ts(gdb.get("updated")), "size_mb": gdb.get("size_mb")},
+           "nmap": {"present": bool(nmap_bin()), "version": nmap_version()},
+           "openscap": {"where": "target", "note": "openscap-scanner + scap-security-guide on each Linux server"},
+           "kev": kev_status(), "mem_mb": mem_available_mb()}
+    out["jobs"] = tool_jobs()
+    try:
+        out["deps"] = toolmgr.deps_status()
+    except Exception:
+        out["deps"] = {}
+    return out
+
+
+# ------------------------------------------------------------------ 2.48: tool install / uninstall from the page
+def _safe_extract_tar(archive, dest):
+    """解压 tar.gz 到 dest，拒绝绝对路径、.. 与指向目录外的链接。"""
+    root = os.path.realpath(dest)
+    with tarfile.open(archive, "r:gz") as tf:
+        for m in tf.getmembers():
+            p = os.path.realpath(os.path.join(dest, m.name))
+            if p != root and not p.startswith(root + os.sep):
+                raise RuntimeError("压缩包包含非法路径")
+            if m.issym() or m.islnk():
+                tgt = os.path.realpath(os.path.join(os.path.dirname(p), m.linkname))
+                if not tgt.startswith(root + os.sep):
+                    raise RuntimeError("压缩包包含非法链接")
+            if m.isdir() or m.isfile() or m.issym() or m.islnk():
+                tf.extract(m, dest)
+
+
+def lynis_install():
+    """下载官方 Lynis 发布包并解压到 TOOLS_DIR/lynis（随时可卸载）。"""
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    base = os.path.join(TOOLS_DIR, "lynis")
+    tmp = tempfile.mkdtemp(prefix=".lynis-install-", dir=TOOLS_DIR)
+    try:
+        tag = toolmgr.latest_release_tag("CISOfy/lynis")
+        url = "https://github.com/CISOfy/lynis/archive/refs/tags/%s.tar.gz" % tag
+        arc = os.path.join(tmp, "lynis.tar.gz")
+        toolmgr.download(url, arc, timeout=180)
+        ex = os.path.join(tmp, "x")
+        os.makedirs(ex)
+        _safe_extract_tar(arc, ex)
+        found = None
+        for root, dirs, files in os.walk(ex):
+            if "lynis" in files and "include" in dirs:
+                found = root
+                break
+        if not found:
+            raise RuntimeError("发布包结构不正确（没有找到 lynis 与 include）")
+        new = os.path.join(TOOLS_DIR, ".lynis.new")
+        old = os.path.join(TOOLS_DIR, ".lynis.old")
+        for p in (new, old):
+            if os.path.exists(p):
+                shutil.rmtree(p, ignore_errors=True)
+        shutil.copytree(found, new, symlinks=True)
+        try:
+            os.chmod(os.path.join(new, "lynis"), 0o755)
+        except OSError:
+            pass
+        if os.path.exists(base):
+            os.replace(base, old)
+        os.replace(new, base)
+        shutil.rmtree(old, ignore_errors=True)
+        d = lynis_dir()
+        if not d:
+            raise RuntimeError("安装后没有找到 Lynis 目录")
+        return {"ok": True, "msg": "Lynis %s 已安装" % (lynis_version(d) or tag)}
+    except Exception as e:
+        return {"ok": False, "msg": "安装 Lynis 失败：%s" % str(e)[:300]}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def lynis_uninstall():
+    base = os.path.join(TOOLS_DIR, "lynis")
+    try:
+        if os.path.islink(base) or os.path.isfile(base):
+            os.remove(base)
+        elif os.path.isdir(base):
+            shutil.rmtree(base)
+    except OSError as e:
+        return {"ok": False, "msg": "卸载 Lynis 失败：%s" % e}
+    return {"ok": True, "msg": "Lynis 已卸载"}
+
+
+def nmap_manage(action):
+    """安装 / 卸载 Nmap：优先由系统包管理器安装；TOOLS_DIR/nmap 存在时直接删除该文件。"""
+    local = os.path.join(TOOLS_DIR, "nmap")
+    if action == "install":
+        if nmap_bin():
+            return {"ok": True, "msg": "Nmap 已安装（%s）" % nmap_bin()}
+        ok, out = toolmgr.pkg_install(["nmap"], timeout=900)
+        if nmap_bin():
+            return {"ok": True, "msg": "Nmap %s 已安装" % (nmap_version() or "")}
+        return {"ok": False, "msg": "安装 Nmap 失败：%s" % (toolmgr._tail(out) or "包管理器没有安装成功")}
+    try:
+        if os.path.islink(local) or os.path.isfile(local):
+            os.remove(local)
+    except OSError as e:
+        return {"ok": False, "msg": "卸载 Nmap 失败：%s" % e}
+    if shutil.which("nmap") and shutil.which("nmap") != local:
+        ok, out = toolmgr.pkg_remove(["nmap"], timeout=300)
+        if nmap_bin():
+            return {"ok": False, "msg": "卸载 Nmap 失败：%s" % (toolmgr._tail(out) or "系统中仍存在 nmap")}
+    if nmap_bin():
+        return {"ok": False, "msg": "卸载 Nmap 后仍检测到：%s" % nmap_bin()}
+    return {"ok": True, "msg": "Nmap 已卸载"}
+
+
+def _node_tool_manage(tool, action):
+    conn = mdb.connect()
+    try:
+        cfg = load_settings(conn)
+    finally:
+        conn.close()
+    srv, folder = node_target(cfg)
+    if action == "install":
+        res = node_call(cfg, {"mode": "install", "tool": tool}, timeout=1200)
+        if not res.get("ok"):
+            return {"ok": False, "msg": node_error(res, folder)}
+        msg = "%s %s 已安装" % (tool.capitalize(), res.get("version") or "")
+        upd = node_call(cfg, {"mode": "update"}, timeout=1800)
+        node_status(refresh=True)
+        if not upd.get("ok"):
+            msg += "；漏洞库更新失败：%s（可稍后点“立即更新漏洞库”重试）" % (
+                upd.get("detail") or node_error(upd, folder))
+        else:
+            msg += "，漏洞库已更新"
+        return {"ok": True, "msg": msg}
+    res = node_call(cfg, {"mode": "uninstall", "tool": tool}, timeout=180)
+    node_status(refresh=True)
+    if not res.get("ok"):
+        return {"ok": False, "msg": node_error(res, folder)}
+    return {"ok": True, "msg": "%s 已卸载（含漏洞库缓存）" % tool.capitalize()}
+
+
+OSCAP_INSTALL_SCRIPT = r'''
+export DEBIAN_FRONTEND=noninteractive
+LOG=/tmp/monitor-oscap-pkg.log
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends openscap-scanner ssg-debderived >"$LOG" 2>&1
+  if ! command -v oscap >/dev/null 2>&1; then
+    apt-get update -qq >/dev/null 2>&1
+    apt-get install -y --no-install-recommends openscap-scanner ssg-debderived >"$LOG" 2>&1
+  fi
+  if ! command -v oscap >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends openscap-scanner scap-security-guide >>"$LOG" 2>&1
+  fi
+  if ! command -v oscap >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends libopenscap8 ssg-debderived >>"$LOG" 2>&1
+  fi
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y openscap-scanner scap-security-guide >"$LOG" 2>&1
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y openscap-scanner scap-security-guide >"$LOG" 2>&1
+elif command -v apk >/dev/null 2>&1; then
+  apk add --no-cache openscap-scanner >"$LOG" 2>&1
+else
+  echo "no package manager" >"$LOG"
+fi
+if command -v oscap >/dev/null 2>&1; then
+  echo "@@OSCAP@@ok $(oscap --version 2>/dev/null | head -1)"
+  exit 0
+fi
+echo "@@OSCAP@@fail $(tail -3 "$LOG" 2>/dev/null | tr '\n' ' ' | cut -c1-260)"
+exit 1
+'''
+OSCAP_UNINSTALL_SCRIPT = r'''
+export DEBIAN_FRONTEND=noninteractive
+LOG=/tmp/monitor-oscap-pkg.log
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get remove -y openscap-scanner libopenscap8 scap-security-guide ssg-debderived >"$LOG" 2>&1
+elif command -v dnf >/dev/null 2>&1; then
+  dnf remove -y openscap-scanner scap-security-guide openscap >"$LOG" 2>&1
+elif command -v yum >/dev/null 2>&1; then
+  yum remove -y openscap-scanner scap-security-guide openscap >"$LOG" 2>&1
+elif command -v apk >/dev/null 2>&1; then
+  apk del openscap-scanner openscap >"$LOG" 2>&1
+else
+  echo "no package manager" >"$LOG"
+fi
+if command -v oscap >/dev/null 2>&1; then
+  echo "@@OSCAP@@fail 卸载后仍检测到 oscap"
+  exit 1
+fi
+echo "@@OSCAP@@ok 已卸载"
+exit 0
+'''
+
+
+def _oscap_manage_server(server, action):
+    if server["conn_type"] not in ("ssh", "local"):
+        return {"ok": False, "msg": "OpenSCAP 仅支持 Linux 服务器"}
+    script = OSCAP_INSTALL_SCRIPT if action == "install" else OSCAP_UNINSTALL_SCRIPT
+    try:
+        rc, out, err = _exec_script(server, script, b"", timeout=1200)
+    except Exception as e:
+        return {"ok": False, "msg": "执行失败：%s" % str(e)[:200]}
+    text = (out or "").strip()
+    line = ""
+    for x in text.splitlines():
+        if x.startswith("@@OSCAP@@"):
+            line = x[len("@@OSCAP@@"):].strip()
+    ok = rc == 0 and line.lower().startswith("ok")
+    if line.lower().startswith("ok"):
+        msg = line[3:].strip()
+    elif line.lower().startswith("fail"):
+        msg = line[5:].strip()
+    elif (err or "").strip():
+        msg = mdb.explain_ssh_error(err)
+    else:
+        msg = "命令返回 %s（无输出）" % rc
+    return {"ok": ok, "msg": (msg or ("成功" if ok else "失败"))[:260]}
+
+
+def oscap_manage(action, servers):
+    ids = [str(x) for x in (servers or [])][:64]
+    if not ids:
+        return {"ok": False, "msg": "请选择要操作的 Linux 服务器"}
+    conn = mdb.connect()
+    try:
+        targets = {s["id"]: s for s in mdb.list_servers(conn, enabled_only=True)
+                   if s["conn_type"] in ("ssh", "local")}
+    finally:
+        conn.close()
+    chosen = [targets[i] for i in ids if i in targets]
+    if not chosen:
+        return {"ok": False, "msg": "所选服务器不存在、已停用或不是 Linux 服务器"}
+    results = []
+    for s in chosen:
+        r = _oscap_manage_server(s, action)
+        results.append({"id": s["id"], "name": s["name"], "ok": bool(r.get("ok")), "msg": r.get("msg") or ""})
+        try:
+            _save_meta("toolstate:openscap:" + s["id"], {"ok": bool(r.get("ok")), "action": action,
+                                                         "msg": (r.get("msg") or "")[:260], "ts": int(time.time())})
+        except Exception:
+            pass
+    bad = [x for x in results if not x["ok"]]
+    verb = "安装" if action == "install" else "卸载"
+    msg = "OpenSCAP %s完成：成功 %d 台" % (verb, len(results) - len(bad))
+    if bad:
+        msg += "，失败 %d 台（%s）" % (len(bad), "；".join("%s：%s" % (x["name"], x["msg"]) for x in bad[:4]))
+    return {"ok": not bad, "msg": msg[:600], "servers": results}
+
+
+def manage_tool(tool, action, servers=None):
+    """后台任务统一入口：install/uninstall 安全工具或依赖；返回 {"ok", "msg", "servers"?}。"""
+    if tool not in TOOL_NAMES:
+        return {"ok": False, "msg": "未知工具：%s" % tool}
+    if action not in ("install", "uninstall"):
+        return {"ok": False, "msg": "未知操作：%s" % action}
+    if tool in ("reportlab", "pdftotext"):
+        return toolmgr.manage(tool, action)
+    if tool == "lynis":
+        return lynis_install() if action == "install" else lynis_uninstall()
+    if tool == "nmap":
+        return nmap_manage(action)
+    if tool in ("trivy", "grype"):
+        return _node_tool_manage(tool, action)
+    if tool == "openscap":
+        return oscap_manage(action, servers)
+    return {"ok": False, "msg": "未知工具：%s" % tool}
 
 
 def mem_available_mb():

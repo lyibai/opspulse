@@ -13,21 +13,25 @@
 #  Preview / 预览:        add --dry-run
 #
 #  Options of this script / 本脚本参数:
-#    --line L        product line: standard (up to ~200 objects), 1000 (up to 1,000), 5000 (1,000-5,000, collector
-#                    nodes, standby). Default: the line of the branch this script came from.
+#    --line L        product line: standard (main, up to ~200 objects), 1000 (scale-1000, up to 1,000),
+#                    5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main).
 #    --ref R         a branch, tag or commit to install instead of the line's latest version
 #    --package F     install from a release package on this server (no download); checked with F.sha256 if present
 #    --url U         download the code from this address instead of GitHub (a mirror of the release package)
 #    --sha256 H      expected SHA-256 of the downloaded or local package
 #    --keep N        source folders kept under /root/opspulse-src for rollback (default 3)
+#    -h, --help      show this help
 #  Every other option goes to deploy/install.sh (run it with --help), e.g. --dir, --instance, --ssl, -y.
-#  The code is unpacked into a new, empty folder under /root/opspulse-src/; nothing else is touched by this script.
+#  Inside a git clone of this repository, without --package / --url / --ref / --line, the current checkout is used.
+#  Otherwise the code is unpacked into a new, empty folder under /root/opspulse-src/; nothing else is touched.
 # =====================================================================================================================
 set -Eeuo pipefail
 
-LINE="scale-5000"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
+LINE="scale-5000"                  # 产品线标识：release/1.6（标准版，main）| scale-1000 | scale-5000
+BRANCH="scale-5000"                 # 对应默认下载分支：标准版为 main；千台 / 五千台版为各自规模分支
 REPO="${OPSPULSE_REPO:-lyibai/opspulse}"
 REF=""
+LINE_SET=0; REF_SET=0
 PKG=""
 URL="${OPSPULSE_URL:-}"
 SHA=""
@@ -39,16 +43,42 @@ say()  { printf '%s\n' "$*"; }
 die()  { printf '错误 / error: %s\n' "$*" >&2; exit 1; }
 warn() { printf '注意 / note: %s\n' "$*" >&2; }
 
+usage() {
+  cat <<'USAGE'
+OpsPulse one-command deployment / 一键部署
+
+  curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash
+  curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- \
+       --domain monitor.example.com --email admin@example.com [--line standard|1000|5000]
+  Upgrade / 升级:     ... | sudo bash -s -- --upgrade [--instance NAME] [--line 1000|5000]
+  Uninstall / 卸载:   ... | sudo bash -s -- --uninstall [--purge]
+  Offline / 离线:     sudo bash get.sh --package opspulse-<line>-<version>.tar.gz --domain ...
+  Preview / 预览:     add --dry-run
+  Inside a git clone / 仓库克隆目录内: sudo bash deploy/get.sh --domain ...（直接使用当前克隆）
+
+Options of this script / 本脚本参数:
+  --line L        product line: standard (main, up to ~200 objects), 1000 (scale-1000, up to 1,000),
+                  5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main).
+  --ref R         a branch, tag or commit to install instead of the line's latest version
+  --package F     install from a release package on this server (no download); checked with F.sha256 if present
+  --url U         download the code from this address instead of GitHub (a mirror of the release package)
+  --sha256 H      expected SHA-256 of the downloaded or local package
+  --keep N        source folders kept under /root/opspulse-src for rollback (default 3)
+  -h, --help      show this help
+Every other option goes to deploy/install.sh (run it with --help), e.g. --dir, --instance, --ssl, -y.
+USAGE
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --line)
       case "${2:-}" in
-        standard|1.6|release/1.6) LINE="release/1.6" ;;
-        1000|1.7|scale-1000) LINE="scale-1000" ;;
-        5000|2.0|scale-5000) LINE="scale-5000" ;;
+        standard|1.6|release/1.6) LINE="release/1.6"; BRANCH="main" ;;
+        1000|1.7|scale-1000) LINE="scale-1000"; BRANCH="scale-1000" ;;
+        5000|2.0|scale-5000) LINE="scale-5000"; BRANCH="scale-5000" ;;
         *) die "--line 取值 standard / 1000 / 5000" ;;
-      esac; shift 2 ;;
-    --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
+      esac; LINE_SET=1; shift 2 ;;
+    --ref) REF="${2:?--ref needs a value}"; REF_SET=1; shift 2 ;;
     --package) PKG="${2:?--package needs a file}"; shift 2 ;;
     --url) URL="${2:?--url needs a value}"; shift 2 ;;
     --sha256) SHA="${2:?--sha256 needs a value}"; shift 2 ;;
@@ -62,10 +92,11 @@ while [ $# -gt 0 ]; do
     --instance) INSTANCE="${2:-}"; ARGS+=("$1" "${2:-}"); shift 2 ;;
     --dry-run) DRY=1; ARGS+=("$1"); shift ;;
     -y|--yes) YES=1; ARGS+=("$1"); shift ;;
+    -h|--help) usage; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
   esac
 done
-REF="${REF:-$LINE}"
+REF="${REF:-$BRANCH}"
 echo "$KEEP" | grep -Eq '^[1-9][0-9]?$' || die "--keep 取值 1–99"
 
 # ---------------------------------------------------------------- checks before anything is downloaded / 预检查
@@ -103,6 +134,16 @@ if [ "$ACTION" = install ] && [ "$NODE" = 0 ] && [ -z "$DOMAIN" ] && [ "$YES" = 
 fi
 if [ -n "$DOMAIN" ] && [ "$ACTION" = install ]; then
   printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || die "域名格式不正确 / invalid domain: $DOMAIN"
+fi
+
+# ---------------------------------------------------------------- 在仓库克隆目录内：直接使用当前克隆
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || true)"
+if [ "$LINE_SET" = 0 ] && [ "$REF_SET" = 0 ] && [ -z "$PKG" ] && [ -z "$URL" ] && [ "$NODE" = 0 ] \
+   && [ -n "$REPO_ROOT" ] && [ -d "$REPO_ROOT/.git" ] && [ -f "$SCRIPT_DIR/install.sh" ] && [ -f "$REPO_ROOT/monitor_db.py" ]; then
+  VER="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$REPO_ROOT/monitor_db.py" | head -1)"
+  say "使用当前仓库克隆 / using local checkout: $REPO_ROOT（版本 $VER）"
+  exec bash "$SCRIPT_DIR/install.sh" ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 # ---------------------------------------------------------------- get the code / 获取代码
@@ -146,6 +187,7 @@ if [ "$DRY" = 0 ]; then
 fi
 
 # ---------------------------------------------------------------- install / 安装
+rm -rf "$TMP"; trap - EXIT
 if [ "$NODE" = 1 ]; then
   [ -f "$DEST/deploy/install-node.sh" ] || die "采集节点只在五千台版（--line 5000）提供 / collector nodes need the 5000 line"
   exec bash "$DEST/deploy/install-node.sh" ${ARGS[@]+"${ARGS[@]}"}

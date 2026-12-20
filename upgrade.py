@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""2.6 系统升级：离线升级包上传、校验、应用与回滚。
+"""1.12 系统升级：离线升级包上传、校验、应用与回滚。
 
 为什么这样做（参考 Zabbix / Grafana / Checkmk 的通行做法）
   * 升级包是一个完整代码包（tar.gz），不是“补丁片段”：安装脚本按目录整体覆盖，版本号、依赖与静态资源保持一致。
@@ -49,7 +49,7 @@ VER_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){1,3}([-+][A-Za-z0-9.]+)?$")
 SAFE_PATH = re.compile(r"^\w[\w./-]{0,199}$", re.UNICODE)  # 允许中文文档名；禁止反斜杠、控制符、绝对路径与空格
 
 # 对外发布包的公钥（私钥由厂商离线保管，不在仓库、不在服务器上）。
-# 运维自建包时：把公钥文件放到 /etc/monitor/upgrade-pub.pem，或设置 MONITOR_UPGRADE_PUBKEY 指向它。
+# 运维自建包时：把公钥文件放到 /etc/opspulse/upgrade-pub.pem，或设置 MONITOR_UPGRADE_PUBKEY 指向它。
 PUBKEY_PEM = """-----BEGIN PUBLIC KEY-----
 MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAurfmC5zD1FfewF+VdA2y
 QEg8loh4lD2CP0Nq+X7+r2mDxM/s2MpxAfZLVvsyckSk3DQBJRrqa3gKtl9nmz3b
@@ -202,11 +202,16 @@ def _pem_file(path):
         return ""
 
 
+def _etc_dir():
+    """商业版配置目录：优先 MONITOR_ETC（安装脚本写入服务环境），默认 /etc/opspulse。"""
+    return os.environ.get("MONITOR_ETC") or "/etc/opspulse"
+
+
 def public_pems():
     """发布公钥环：环境变量/文件优先，其次是内置的 legacy 与两把新密钥。"""
     out = []
     p = os.environ.get("MONITOR_UPGRADE_PUBKEY") or ""
-    for cand in (p, "/etc/monitor/upgrade-pub.pem"):
+    for cand in (p, os.path.join(_etc_dir(), "upgrade-pub.pem")):
         if cand and os.path.isfile(cand):
             out.append(_pem_file(cand))
             break
@@ -217,7 +222,7 @@ def public_pems():
 def feed_pems():
     out = []
     p = os.environ.get("MONITOR_FEED_PUBKEY") or ""
-    for cand in (p, "/etc/monitor/feed-pub.pem"):
+    for cand in (p, os.path.join(_etc_dir(), "feed-pub.pem")):
         if cand and os.path.isfile(cand):
             out.append(_pem_file(cand))
             break

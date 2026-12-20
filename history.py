@@ -54,8 +54,11 @@ def audit_filters(args, export=False):
     }
 
 
-def audit_search(conn, filters, now=None):
+def audit_search(conn, filters, now=None, tenant_id=None):
     where, params = [], []
+    if tenant_id is not None:
+        where.append("tenant_id=?")
+        params.append(int(tenant_id))
     if filters["days"]:
         now = int(now or time.time())
         where.append("ts>=?")
@@ -106,15 +109,19 @@ def target_names(conn):
         names[s["id"]] = s["name"]
     for r in conn.execute("SELECT id, name FROM sites"):
         names["site:%d" % r["id"]] = "网站 " + r["name"]
-    for r in conn.execute("SELECT id, name FROM collector_nodes"):
-        names["node:" + r["id"]] = "采集节点 " + r["name"]
+    try:
+        for r in conn.execute("SELECT id, name FROM trace_rules"):
+            names["trace:%d" % r["id"]] = "Trace " + r["name"]
+    except Exception:
+        pass
     return names
 
 
 # ------------------------------------------------------------------ incidents
 def _incident(event):
+    tenant_id = event["tenant_id"] if "tenant_id" in event.keys() else 0
     return {"server_id": event["server_id"], "key": event["key"], "level": event["level"],
-            "message": event["message"], "start": event["ts"], "end": None,
+            "message": event["message"], "start": event["ts"], "end": None, "tenant_id": int(tenant_id or 0),
             "silenced": bool(event["silenced"]), "ack_at": None, "ack_by": "", "ack_note": ""}
 
 
@@ -174,8 +181,11 @@ def incidents(conn, since, until=None, server="", level="", status=""):
     for st in conn.execute("SELECT * FROM alert_state WHERE since<?", (since,)):
         k = (st["server_id"], st["key"])
         if k not in seen:
+            event = conn.execute("SELECT tenant_id FROM alert_events WHERE server_id=? AND key=? ORDER BY ts DESC,id DESC LIMIT 1",
+                                 (k[0], k[1])).fetchone()
             inc = {"server_id": k[0], "key": k[1], "level": st["level"], "message": st["message"],
-                   "start": st["since"], "end": None, "silenced": False, "ack_at": None, "ack_by": "", "ack_note": ""}
+                   "start": st["since"], "end": None, "tenant_id": int(event[0] or 0) if event else 0,
+                   "silenced": False, "ack_at": None, "ack_by": "", "ack_note": ""}
             if st["ack_at"]:
                 _set_ack(inc, st["ack_at"], st["ack_by"], st["ack_note"])
             out.append(inc)

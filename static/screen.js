@@ -883,7 +883,7 @@ function gate(){
   const b = S.br || {};
   app.innerHTML = `<div class="bg grid"></div><div class="bg glow"></div><div class="gate"><form id="gf">${b.logo ? `<img src="${esc(b.logo)}" alt="">` : ''}
     <h2>${esc((S.share && S.share.name) || '运行状态监控大屏')}</h2><p>这个大屏需要访问密码</p>
-    <input type="password" id="gp" autocomplete="current-password" placeholder="访问密码" required><div class="err" id="ge"></div><button type="submit">进入大屏</button></form></div>`;
+    <input type="password" id="gp" autocomplete="current-password" required><div class="err" id="ge"></div><button type="submit">进入大屏</button></form></div>`;
   $('#gp').focus();
   $('#gf').onsubmit = async e => { e.preventDefault();
     try{ await api(`/api/share/${TOKEN}/unlock`, {password: $('#gp').value}); boot(); }
@@ -991,7 +991,7 @@ function renderEditor(){
   }else if(S.panel === 'widget' && w){
     const cat = S.cat[w.type];
     body = `<div class="sec">${esc(cat.name)}</div><div class="hint">${esc(cat.description)}</div>
-      ${field('标题（留空用默认名称）', `<input type="text" id="fTitle" maxlength="40" value="${esc(w.title)}" placeholder="${esc(cat.name)}">`)}
+      ${field('标题（留空用默认名称）', `<input type="text" id="fTitle" maxlength="40" value="${esc(w.title)}">`)}
       <label>位置与大小（列 x、行 y、宽、高）</label><div class="row4"><input type="number" data-g="x" value="${w.x}" min="0" max="23"><input type="number" data-g="y" value="${w.y}" min="0"><input type="number" data-g="w" value="${w.w}" min="${cat.min_w}" max="24"><input type="number" data-g="h" value="${w.h}" min="${cat.min_h}"></div>
       ${propEditor(w)}
       <div style="display:flex;gap:6px;margin-top:16px"><button type="button" class="btn" id="fDup">复制组件</button><button type="button" class="btn dng" id="fDel">删除组件</button></div>
@@ -1000,7 +1000,7 @@ function renderEditor(){
     S.panel = S.panel === 'json' ? 'json' : 'screen';
     body = `<div class="sec">屏幕设置</div>
       ${field('大屏名称', `<input type="text" id="sName" maxlength="40" value="${esc(c.name)}">`)}
-      ${field('大标题（留空：' + DEF_TITLE + '）', `<input type="text" id="sTitle" maxlength="60" value="${esc(c.title)}" placeholder="${DEF_TITLE}">`)}
+      ${field('大标题（留空：' + DEF_TITLE + '）', `<input type="text" id="sTitle" maxlength="60" value="${esc(c.title)}">`)}
       ${field('副标题（留空：品牌名称 · 大屏名称）', `<input type="text" id="sSub" maxlength="100" value="${esc(c.subtitle)}">`)}
       ${field('色系', `<select id="sTheme">${Object.entries(S.themes).map(([k, n]) => `<option value="${k}" ${c.theme === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`)}
       <label>主色（留空用色系默认）</label><div class="row2"><input type="color" id="sAccent" value="${c.accent || SWATCH[themeOf()] || '#00e5ff'}"><button type="button" class="btn" id="sAccentClr">${c.accent ? '清除主色 ' + esc(c.accent) : '未设置'}</button></div>

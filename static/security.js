@@ -83,7 +83,7 @@ function render(){
 function renderAssets(body, run){
   if(!body.querySelector('#secAssetTools')){
     body.innerHTML = `<div class="sec-filter" id="secAssetTools">
-        <input class="input search" type="search" id="secQ" placeholder="搜索名称" aria-label="搜索名称">
+        <input class="input search" type="search" id="secQ" aria-label="搜索名称">
         <select class="input" id="secKind" aria-label="类型"><option value="">全部类型</option>
           ${Object.entries(KIND).filter(([k])=>k !== 'local').map(([k, v])=>`<option value="${k}">${v}</option>`).join('')}</select>
         <select class="input" id="secGrp" aria-label="分组"><option value="">全部分组</option>
@@ -188,7 +188,7 @@ function drawDetail(){
         ${vu.error ? `<div class="callout danger">最近一次扫描未完成（${esc(M.fmtDate(vu.failed_ts))}）：${esc(vu.error)}。下面是上次成功扫描的结果。</div>` : ''}
         ${vu.eosl ? '<div class="callout warn">该系统已停止支持：大量漏洞不会再有官方修复，漏洞数量仅供参考。优先处理“已被利用”和“有修复版本”的项，并规划升级系统。</div>' : ''}
         <div class="sec-filter"><select class="input" id="vulnSev" aria-label="严重程度"><option value="">全部严重程度</option>${Object.entries(SEV).map(([k, v])=>`<option value="${k}" ${S.vsev === k ? 'selected' : ''}>${v[1]}</option>`).join('')}<option value="kev" ${S.vsev === 'kev' ? 'selected' : ''}>仅已被利用</option><option value="fix" ${S.vsev === 'fix' ? 'selected' : ''}>仅有修复版本</option></select>
-          <input class="input search" type="search" id="vulnQ" placeholder="搜索 CVE / 软件包" aria-label="搜索 CVE / 软件包" value="${esc(S.vq)}"></div><div class="table-wrap" id="vulnTable"></div>`
+          <input class="input search" type="search" id="vulnQ" aria-label="搜索 CVE / 软件包" value="${esc(S.vq)}"></div><div class="table-wrap" id="vulnTable"></div>`
         : `<div class="callout danger">未完成：${esc(vu.error)}</div>` : '<div class="dim sec-none">尚未执行</div>'}</div>` : ''}
     ${(d.exposure || []).filter(h=>h.host).map(h=>`<div class="sec-group"><h3>暴露面 <span class="mono">${esc(h.host)}${h.ip && h.ip !== h.host ? ' (' + esc(h.ip) + ')' : ''}</span></h3>
       ${h.engines ? `<div class="sec-line dim">${h.engines.includes('nmap') ? 'Nmap 前 1000 个常用端口' + (h.engines.includes('builtin') ? ' + 内置探测' : '') : '内置探测（常见端口）'}${h.fallback ? '（未安装 Nmap，已改用内置探测）' : ''}</div>` : ''}
@@ -263,7 +263,7 @@ async function onDetailClick(e){
 function acceptDlg(it){
   const {id} = S.detail, a = S.detail.a;
   M.dialog({title:'接受风险', html:`<div class="callout">${esc(a.name)}：<b>${esc(it.title)}</b></div>
-    <div class="form-row"><label for="accNote">理由（必填，会记入操作日志）</label><textarea class="input" id="accNote" rows="3" placeholder="例如：已由安全组限制来源；业务依赖暂不能修改"></textarea></div>
+    <div class="form-row"><label for="accNote">理由（必填，会记入操作日志）</label><textarea class="input" id="accNote" rows="3"></textarea></div>
     <div class="form-row"><label for="accDays">有效期（到期后重新提醒）</label><select class="input" id="accDays"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="180">180 天</option><option value="365">1 年</option><option value="0">长期</option></select></div>`,
     buttons:[{label:'取消', onClick:dd=>{ dd.close(true); openDetail(id); }}, {label:'接受风险', cls:'primary', onClick:async (dd, b)=>{
       const note = dd.body.querySelector('#accNote').value.trim(), days = +dd.body.querySelector('#accDays').value;
@@ -332,19 +332,54 @@ function renderDecisions(body){
 /* ---------------- 工具与设置 ---------------- */
 function renderTools(body, run){
   const t = S.data.tools, c = S.data.settings;
-  const card = (title, ok, line, hint) => `<div class="panel panel-pad sec-tool"><div class="sec-ch"><span class="badge ${ok ? 'ok' : 'muted'}">${ok ? '已就绪' : '未就绪'}</span> <b>${title}</b></div>
-    <div class="sec-line">${line}</div>${hint ? `<div class="dim sec-hint">${hint}</div>` : ''}</div>`;
+  const jobs = t.jobs || {}, deps = t.deps || {};
+  const card = (title, ok, line, hint, extra='') => `<div class="panel panel-pad sec-tool"><div class="sec-ch"><span class="badge ${ok ? 'ok' : 'muted'}">${ok ? '已就绪' : '未就绪'}</span> <b>${title}</b></div>
+    <div class="sec-line">${line}</div>${extra || ''}${hint ? `<div class="dim sec-hint">${hint}</div>` : ''}</div>`;
+  const jobNote = tool => {
+    const j = jobs[tool]; if(!j) return '';
+    const label = (j.action === 'uninstall' ? '卸载' : '安装') + (j.ok ? '成功' : '失败');
+    return `<div class="sec-line sec-tool-job ${j.ok ? 'dim' : 'warn-t'}">上次操作：${esc(label)}${j.msg ? ' · ' + esc(j.msg) : ''}</div>`;
+  };
+  const toolBtns = (tool, present, labels) => {
+    const busy = run.includes('tool:' + tool), lb = labels || ['安装', '重新安装'];
+    return `<div class="sec-line sec-btns sec-tool-acts">
+      <button class="btn sm${present ? '' : ' primary'}" type="button" data-act="tool-install" data-tool="${tool}" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : (present ? lb[1] : lb[0])}</button>
+      <button class="btn sm danger" type="button" data-act="tool-uninstall" data-tool="${tool}" ${busy || !present ? 'disabled' : ''}>${busy ? '处理中…' : '卸载'}</button></div>`;
+  };
+  const depBtns = (tool, present) => `<div class="sec-line sec-btns sec-tool-acts">
+      <button class="btn sm${present ? '' : ' primary'}" type="button" data-act="tool-install" data-tool="${tool}" ${run.includes('tool:' + tool) ? 'disabled' : ''}>${run.includes('tool:' + tool) ? '处理中…' : (present ? '重新安装' : '安装')}</button>
+      <button class="btn sm danger" type="button" data-act="tool-uninstall" data-tool="${tool}" ${run.includes('tool:' + tool) || !present ? 'disabled' : ''}>${run.includes('tool:' + tool) ? '处理中…' : '卸载'}</button></div>`;
+  const oscapBtns = () => {
+    const busy = run.includes('tool:openscap');
+    return `<div class="sec-line sec-btns sec-tool-acts">
+      <button class="btn sm" type="button" data-act="openscap-install" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '安装到 Linux 服务器'}</button>
+      <button class="btn sm danger" type="button" data-act="openscap-uninstall" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '卸载'}</button></div>`;
+  };
   const dbAge = t.db.age_days;
+  const rl = deps.reportlab || {}, pt = deps.pdftotext || {};
   body.innerHTML = `<div class="sec-cards">
-    ${card('Lynis（深度审计）', t.lynis.present, t.lynis.present ? 'Lynis ' + esc(t.lynis.version || '') : '未放置', `放到 <span class="mono">${esc(t.dir)}/lynis/</span>（解压官方发布包即可）。运行时复制到被检查服务器的 /var/tmp/monitor-lynis，只读审计。`)}
-    ${nodeCard(t, c, dbAge)}
-    ${grypeCard(t, c)}
+    ${card('Lynis（深度审计）', t.lynis.present, t.lynis.present ? 'Lynis ' + esc(t.lynis.version || '') : '未放置',
+      `放到 <span class="mono">${esc(t.dir)}/lynis/</span>（解压官方发布包即可）。运行时复制到被检查服务器的 /var/tmp/monitor-lynis，只读审计。`,
+      toolBtns('lynis', !!t.lynis.present) + jobNote('lynis'))}
+    ${nodeCard(t, c, dbAge, toolBtns('trivy', !!(t.node && t.node.trivy)) + jobNote('trivy'))}
+    ${grypeCard(t, c, toolBtns('grype', !!(t.grype && t.grype.present)) + jobNote('grype'))}
     ${card('Nmap（暴露面端口扫描，可选）', t.nmap && t.nmap.present, t.nmap && t.nmap.present ? 'Nmap ' + esc(t.nmap.version || '') : '未安装',
-      `在监控服务器上安装（dnf / apt install nmap，或放到 <span class="mono">${esc(t.dir)}/nmap</span>）。选择 Nmap 引擎后扫描前 1000 个常用端口；未安装时自动使用内置探测。`)}
-    ${card('OpenSCAP（深度审计，可选）', true, '在被检查的服务器上运行', '在需要的 Linux 服务器上安装 openscap-scanner 和 scap-security-guide；选择 OpenSCAP 引擎后用 oscap xccdf eval 只读评估（不修复），结果按规则列出。服务器未安装时，审计结果会提示安装方法。')}
+      `在监控服务器上安装（dnf / apt install nmap，或放到 <span class="mono">${esc(t.dir)}/nmap</span>）。选择 Nmap 引擎后扫描前 1000 个常用端口；未安装时自动使用内置探测。`,
+      toolBtns('nmap', !!(t.nmap && t.nmap.present)) + jobNote('nmap'))}
+    ${card('OpenSCAP（深度审计，可选）', true, '在被检查的服务器上运行', '在需要的 Linux 服务器上安装 openscap-scanner 和 scap-security-guide；选择 OpenSCAP 引擎后用 oscap xccdf eval 只读评估（不修复），结果按规则列出。服务器未安装时，审计结果会提示安装方法。',
+      oscapBtns() + jobNote('openscap'))}
     ${card('CISA 已被利用漏洞清单（KEV）', t.kev.present, t.kev.present ? `${t.kev.count} 条 · 更新于 ${esc(M.fmtDate(t.kev.updated))}` : '未放置', `每周自动下载（cisa.gov → GitHub 镜像 → 经扫描节点），都访问不了时可手动放到 <span class="mono">${esc(t.dir)}/kev.json</span>。`)}
 
     </div>
+    <div class="section"><div class="section-head"><h2>其他可选依赖</h2><span class="dim sec-note">可选依赖可在页面直接安装或卸载，无需登录服务器执行 pip / apt</span></div>
+      <div class="sec-cards">
+        ${card('PDF 报表导出（reportlab）', !!rl.present, rl.present ? '已安装' : '未安装',
+          `自定义报表导出 PDF 需要 reportlab（安装到运行本服务的 Python）。未安装时仍可使用 CSV 和打印页。${rl.message ? ' ' + esc(rl.message) : ''}`,
+          depBtns('reportlab', !!rl.present) + jobNote('reportlab'))}
+        ${card('AI 附件 PDF 解析（pdftotext）', !!pt.present, pt.present ? 'pdftotext ' + esc(pt.version || '') : '未安装',
+          '上传 PDF 附件给 AI 分析时需要 poppler-utils 提供的 pdftotext 提取文字；未安装时 PDF 附件无法提取文本。',
+          depBtns('pdftotext', !!pt.present) + jobNote('pdftotext'))}
+      </div></div>
     <div class="sec-line sec-btns"><button class="btn sm" type="button" data-act="node" ${run.includes('node') ? 'disabled' : ''}>${run.includes('node') ? '检测中…' : '检测扫描节点'}</button>
       <button class="btn sm" type="button" data-act="db" ${run.includes('db') || !t.trivy.present ? 'disabled' : ''}>${run.includes('db') ? '更新中…' : '立即更新漏洞库'}</button>
       <button class="btn sm" type="button" data-act="kev" ${run.includes('kev') ? 'disabled' : ''}>${run.includes('kev') ? '更新中…' : '立即更新 KEV 清单'}</button></div>
@@ -367,7 +402,7 @@ function renderTools(body, run){
       <div class="sec-row"><label for="setDir">节点上的工具目录</label><input class="input mono" id="setDir" value="${esc(c.node_dir)}"><span class="dim">选择其他服务器时使用</span></div>
       <div class="sec-row"><label for="setMem">扫描节点最低可用内存</label><input class="input" type="number" id="setMem" min="512" max="16000" value="${c.min_mem_mb}"><span>MB</span>
         <span class="dim">不足时不启动 Trivy；漏洞库较大时自动提高（漏洞库一半 + 512 MB）</span></div>
-      <div class="sec-row"><label for="setLp">本机公网地址</label><input class="input mono" id="setLp" value="${esc(c.local_public)}" placeholder="monitor.example.com"><span class="dim">用于扫描监控服务器自身的暴露面</span></div>
+      <div class="sec-row"><label for="setLp">本机公网地址</label><input class="input mono" id="setLp" value="${esc(c.local_public)}"><span class="dim">用于扫描监控服务器自身的暴露面</span></div>
       <div><button class="btn primary" type="button" data-act="save">保存设置</button></div></div></div>`;
 }
 
@@ -384,15 +419,15 @@ function engineRows(c, t){
     <select class="input sec-node" id="eng_${k}" data-eng="${k}">${opts.map(([v, n])=>`<option value="${v}" ${(e[k] || opts[0][0]) === v ? 'selected' : ''}>${n}</option>`).join('')}</select>
     ${note[k] ? `<span class="warn-t">${note[k]}</span>` : ''}</div>`).join('');
 }
-function grypeCard(t, c){
+function grypeCard(t, c, acts){
   const g = t.grype || {}, n = t.node || {}, f = n.folder || c.node_dir;
   const ok = g.present && g.db;
   const line = g.present ? 'Grype ' + esc(g.version || '') + ' · ' + (g.db ? '漏洞库 ' + (g.updated ? esc(M.fmtDate(g.updated)) : '') : '漏洞库未下载') : '未放置（可选）';
   return `<div class="panel panel-pad sec-tool"><div class="sec-ch"><span class="badge ${ok ? 'ok' : 'muted'}">${ok ? '已就绪' : '未就绪'}</span> <b>Grype（漏洞扫描，可选）</b></div>
-    <div class="sec-line">${line}</div>
+    <div class="sec-line">${line}</div>${acts || ''}
     <div class="dim sec-hint">与 Trivy 读取同一份软件包清单（SBOM），可单独使用或与 Trivy 合并去重。放到扫描节点的 <span class="mono">${esc(f)}/grype</span>，漏洞库在 <span class="mono">${esc(f)}/grype-db/</span>（“立即更新漏洞库”会一并下载）。</div></div>`;
 }
-function nodeCard(t, c, dbAge){
+function nodeCard(t, c, dbAge, acts){
   const n = t.node || {}, ok = n.trivy && t.db.present && !n.error;
   const name = n.node ? (n.node_name || n.node) : '本机（监控服务器）';
   const mem = n.mem_avail != null ? `可用内存 ${n.mem_avail} MB / 共 ${n.mem_total} MB，扫描需要 ${n.need} MB` : '';
@@ -400,8 +435,25 @@ function nodeCard(t, c, dbAge){
     t.db.present ? '漏洞库 ' + (t.db.updated ? esc(M.fmtDate(t.db.updated)) : '') + (dbAge != null ? `（${dbAge} 天前）` : '') : '漏洞库未放置'].join(' · ');
   const low = n.mem_avail != null && n.need && n.mem_avail < n.need;
   return `<div class="panel panel-pad sec-tool"><div class="sec-ch"><span class="badge ${ok && !low ? 'ok' : n.error || low ? 'warn' : 'muted'}">${ok && !low ? '已就绪' : low ? '内存不足' : '未就绪'}</span> <b>Trivy（漏洞扫描）</b></div>
-    <div class="sec-line">扫描节点：${esc(name)}</div><div class="sec-line">${line}</div>${mem ? `<div class="sec-line${low ? ' warn-t' : ''}">${mem}</div>` : ''}
+    <div class="sec-line">扫描节点：${esc(name)}</div><div class="sec-line">${line}</div>${mem ? `<div class="sec-line${low ? ' warn-t' : ''}">${mem}</div>` : ''}${acts || ''}
     <div class="dim sec-hint">节点上放 <span class="mono">${esc(n.folder || c.node_dir)}/trivy</span> 和漏洞库 <span class="mono">${esc(n.folder || c.node_dir)}/trivy-cache/db/</span>。被检查的服务器只读取软件包清单，不安装任何东西；扫描结果在节点上压缩后才传回。${dbAge != null && dbAge > 7 ? '<br><b class="warn-t">漏洞库已超过 7 天，结果可能不完整。</b>' : ''}</div></div>`;
+}
+
+function openscapDialog(action){
+  const list = S.data.linux_targets || (S.data.linux || []).map(x=>({id:x.id, name:x.name, conn_type:'ssh'}));
+  if(!list.length){ M.toast('还没有可操作的 Linux 服务器', 'err'); return; }
+  const rows = list.map(s=>`<label class="check" style="display:flex;gap:6px;align-items:center;padding:3px 0"><input type="checkbox" data-oscap-target value="${esc(s.id)}" checked><span>${esc(s.name)}${s.conn_type === 'local' ? '（本机）' : ''}</span><span class="dim mono">${esc(s.id)}</span></label>`).join('');
+  M.dialog({title:(action === 'install' ? '安装' : '卸载') + ' OpenSCAP', html:
+    `<p class="dim" style="margin:0 0 8px">选择要${action === 'install' ? '安装' : '卸载'} OpenSCAP 的 Linux 服务器（需要 root 权限与可用软件源；个别服务器可能因软件源不可用而失败）。</p><div style="max-height:280px;overflow:auto">${rows}</div>`,
+    buttons:[{label:'取消'},
+      {label: action === 'install' ? '开始安装' : '开始卸载', cls: action === 'install' ? 'primary' : 'danger', onClick: async d=>{
+         const ids = [...d.body.querySelectorAll('[data-oscap-target]:checked')].map(x=>x.value);
+         if(!ids.length){ M.toast('请至少选择一台服务器', 'err'); return; }
+         try{
+           await M.api('/api/admin/security/tools', {tool:'openscap', action, servers: ids});
+           d.close(); M.toast('已开始，完成后自动刷新'); load();
+         }catch(e){ if(!(e instanceof M.AuthError)) M.toast(e.message, 'err'); }
+      }}]});
 }
 
 /* ---------------- 自动检查计划（v2.15.2） ---------------- */
@@ -434,7 +486,7 @@ function readSched(){
 function blackRow(r){
   return `<div class="sec-brow"><input class="input" type="date" data-b="from" value="${esc(r.from)}" aria-label="开始日期"><span>至</span>
     <input class="input" type="date" data-b="to" value="${esc(r.to)}" aria-label="结束日期">
-    <input class="input" data-b="note" value="${esc(r.note || '')}" placeholder="说明（可选）" aria-label="说明" maxlength="60">
+    <input class="input" data-b="note" value="${esc(r.note || '')}" aria-label="说明" maxlength="60">
     <button class="btn sm" type="button" data-act="black-del">删除</button></div>`;
 }
 function readBlack(){
@@ -471,6 +523,19 @@ async function onClick(e){
   if(act === 'black-del'){ t.closest('.sec-brow').remove(); return; }
   if(act === 'exposure' || act === 'db' || act === 'kev' || act === 'node'){
     if(await guard(()=>M.api('/api/admin/security/run', {kind:act}), t)){ M.toast('已开始，完成后自动刷新'); load(); }
+  }else if(act === 'tool-install' || act === 'tool-uninstall'){
+    const tool = t.dataset.tool || '', action = act === 'tool-install' ? 'install' : 'uninstall';
+    if(action === 'uninstall'){
+      const warn = {lynis:'将删除 Lynis 目录', trivy:'将删除扫描节点上的 Trivy 二进制和漏洞库缓存',
+        grype:'将删除扫描节点上的 Grype 二进制和漏洞库缓存', nmap:'将卸载 Nmap',
+        reportlab:'将卸载 PDF 报表依赖 reportlab', pdftotext:'将卸载 poppler-utils（pdftotext）'}[tool] || '确定卸载？';
+      if(!await M.confirmDlg('卸载确认', esc(warn) + '，确定继续？', '卸载', true)) return;
+    }
+    if(await guard(()=>M.api('/api/admin/security/tools', {tool, action}), t)){
+      M.toast(action === 'install' ? '已开始安装，完成后自动刷新' : '已开始卸载，完成后自动刷新'); load();
+    }
+  }else if(act === 'openscap-install' || act === 'openscap-uninstall'){
+    openscapDialog(act === 'openscap-install' ? 'install' : 'uninstall');
   }else if(act === 'all-baseline'){
     t.disabled = true;
     await Promise.all(S.data.assets.filter(a=>a.kind !== 'site').map(a=>M.api('/api/admin/security/run', {asset:a.id, kind:'baseline'}).catch(()=>null)));

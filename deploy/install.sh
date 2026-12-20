@@ -72,8 +72,8 @@ Options
   --cert F --key F    certificate files for --ssl existing
   --source PATH       code to install (default: the repository this script is in)
   --python PATH       Python 3.6+ interpreter (default: python3 from PATH)
-  --db TYPE           平台数据存储：sqlite（默认）| postgres | mysql。外部库会先校验连通性、
-                      建表并记录连接地址，可用 dbstore.py 迁移现有数据（运行时切换见部署文档）
+  --db TYPE           平台数据存储：sqlite（默认）| postgres | mysql。外部库会校验连通性、
+                      建表并写入运行时配置（/etc/opspulse/db.json 与 monitor.env，600），重启后生效
   --db-url URL        直接给连接地址：postgres://user:pass@host:5432/monitor
   --db-host H --db-port N --db-name DB --db-user U --db-pass P
                       分开填写连接参数（不写 --db-url 时用它们拼装）
@@ -84,6 +84,7 @@ Options
   --dry-run           show what would be done, change nothing
   -y, --yes           do not ask questions
   -h, --help          this help
+  After install / upgrade: bash deploy/verify.sh [--instance NAME]  部署后自检（只读）
 EOF
 }
 
@@ -374,11 +375,27 @@ cloud_dir() {                  # 1.6.2: credential files for cloud accounts (fil
   mkdir -p "$MON_ETC/cloud" && chmod 700 "$MON_ETC/cloud"
 }
 
-configure_db() {               # 1.12: 部署时选择平台数据库（SQLite 默认；外部库校验 + 迁移工具）
+configure_db() {               # 1.12: 部署时选择平台数据库；2.30 起写入运行时配置并真正切换外部库
   [ "$DB_SET" = 1 ] || [ "$DB_BACKEND" = "sqlite" ] || return 0
   step "数据存储"
   if [ "$DB_BACKEND" = "sqlite" ]; then
     info "使用 SQLite（默认单文件数据库）：$DIR/monitor.db"
+    if [ "$DB_SET" = 1 ] && [ "$DRY" != 1 ]; then
+      rm -f "$MON_ETC/db.json"                                   # 2.30: 明确切回 SQLite
+      if [ -f "$MON_ETC/monitor.env" ]; then
+        "$PYTHON" - "$MON_ETC/monitor.env" <<'PY'
+import sys
+p = sys.argv[1]
+try:
+    lines = open(p).read().splitlines()
+except OSError:
+    lines = []
+lines = [l for l in lines if not l.startswith("MONITOR_DB_URL=")]
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+      fi
+      ok "已切回 SQLite（外部库中的数据不会被删除）"
+    fi
     return 0
   fi
   case "$DB_BACKEND" in postgres|mysql) ;; *) die "--db 只能是 sqlite / postgres / mysql" ;; esac
@@ -391,7 +408,24 @@ configure_db() {               # 1.12: 部署时选择平台数据库（SQLite �
   if [ -z "$url" ]; then
     url="$DB_BACKEND://$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
   fi
-  if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并记录到 $MON_ETC/db-target（600）"; return 0; fi
+  if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并写入运行时配置 $MON_ETC/db.json（600）"; return 0; fi
+  if [ -n "$DB_PASS" ]; then
+    # 把密码（URL 编码）写入连接地址，否则仅保存的密码在运行时无法使用
+    url="$("$PYTHON" - "$url" "$DB_PASS" <<'PY'
+import sys
+from urllib.parse import urlsplit, urlunsplit, quote
+url, pw = sys.argv[1], sys.argv[2]
+u = urlsplit(url)
+if u.password:
+    print(url)
+else:
+    netloc = "%s:%s@%s" % (quote(u.username or "", safe=""), quote(pw, safe=""), u.hostname or "")
+    if u.port:
+        netloc += ":%d" % u.port
+    print(urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment)))
+PY
+)" || die "无法把数据库密码写入连接地址"
+  fi
   mkdir_p "$MON_ETC"
   printf '%s\n' "$url" | write_file "$MON_ETC/db-target" 600
   if MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" "$DIR/dbstore.py" test --url "$url"; then
@@ -410,9 +444,27 @@ configure_db() {               # 1.12: 部署时选择平台数据库（SQLite �
   else
     printf 'MONITOR_DB_BACKEND=%s\n' "$DB_BACKEND" >> "$MON_ETC/monitor.env"
   fi
-  warn "本版本运行时仍以 SQLite 为系统库：外部库已建表并完成数据镜像，运行时切换在下一阶段（见 docs/部署指南.md）"
+  # 2.30：写入运行时配置（db.json 600 + monitor.env），重启服务后真正使用外部库
+  ( cd "$DIR" && MONITOR_ETC="$MON_ETC" MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" - "$url" <<'PY'
+import sys
+import dbstore
+print("运行时配置：%s" % dbstore.save_runtime(sys.argv[1]))
+PY
+  ) || die "写入运行时数据库配置失败"
+  "$PYTHON" - "$MON_ETC/monitor.env" "$url" <<'PY'
+import sys
+p, url = sys.argv[1], sys.argv[2]
+try:
+    lines = open(p).read().splitlines()
+except OSError:
+    lines = []
+lines = [l for l in lines if not l.startswith("MONITOR_DB_URL=")]
+lines.append("MONITOR_DB_URL=%s" % url)
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+  chmod 600 "$MON_ETC/monitor.env" "$MON_ETC/db.json" 2>/dev/null
+  ok "运行时已配置为 $DB_BACKEND（重启服务后生效）"
 }
-
 
 write_admin_note() {
   printf 'OpsPulse 初始管理员\n网址：%s\n账号：%s\n密码：%s\n\n首次登录后会要求设置二次验证。请把密码保存到密码管理器，然后删除本文件：rm %s\n' \
@@ -878,6 +930,7 @@ do_upgrade() {
     final_check
   fi
   ok "升级完成：$old → $new。回退：tar -xzf ${BACKUP_FILE:-<备份>} -C $DIR && systemctl restart $WEB_SVC $COL_SVC"
+  [ -f "$SELF/verify.sh" ] && info "部署后自检：bash $SELF/verify.sh${INSTANCE:+ --instance $INSTANCE}"
   print_warnings
 }
 
@@ -933,8 +986,9 @@ summary() {
   printf '  网址：        %s\n' "$(site_url)"
   printf '  管理员：      %s（密码见 %s，仅 root 可读）\n' "$ADMIN" "$MON_ETC/initial-admin.txt"
   printf '  程序目录：    %s\n' "$DIR"
-  printf '  数据存储：    %s\n' "$( [ "$DB_BACKEND" = "sqlite" ] && echo "SQLite（$DIR/monitor.db）" || echo "$DB_BACKEND（配置见 $MON_ETC/db-target）" )"
+  printf '  数据存储：    %s\n' "$( [ "$DB_BACKEND" = "sqlite" ] && echo "SQLite（$DIR/monitor.db）" || echo "$DB_BACKEND（配置见 $MON_ETC/db.json）" )"
   printf '  服务：        systemctl status %s %s\n' "$WEB_SVC" "$COL_SVC"
+  [ -f "$SELF/verify.sh" ] && printf '  自检：        bash %s%s\n' "$SELF/verify.sh" "${INSTANCE:+ --instance $INSTANCE}"
   printf '  监控公钥：    %s/%s.pub（加到被监控服务器的 authorized_keys，或在控制台“服务器管理”里一键部署）\n' "$SSH_DIR" "$KEY_NAME"
   printf '  升级：        bash %s --upgrade%s\n' "$0" "${INSTANCE:+ --instance $INSTANCE}"
   printf '  可选：        安全检查用的 Lynis / Trivy 见 docs/zh/installation.md 第 4 节\n'

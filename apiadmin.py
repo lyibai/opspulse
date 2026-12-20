@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""2.6 对外 API 管理：总开关、来源限制、限速、令牌、接口目录与 OpenAPI。
+"""1.12 对外 API 管理：总开关、来源限制、限速、令牌、接口目录与 OpenAPI。
 
 平台原有的对外接口
   /mcp                    Model Context Protocol（Streamable HTTP，Bearer opk_… 令牌）
@@ -101,7 +101,7 @@ def _opk_items():
         {"kind": "REST", "method": "GET", "path": "/api/agent/v1/metrics", "scope": "read",
          "summary": "读取平台自身 Prometheus 指标（仅聚合值，不含监控对象标签）",
          "params": "无；令牌只通过 Authorization 请求头传递",
-         "curl": "curl -s https://<平台地址>/api/agent/v1/metrics -H 'Authorization: Bearer opk_…'",
+         "curl": "curl -s https://<平台地址>/api/agent/v1/metrics -H 'Authorization: Bearer smk_…'",
          "response": "Prometheus 0.0.4 纯文本指标"},
         {"kind": "REST", "method": "POST", "path": "/api/agent/v1/call", "scope": "read/manage/fix/ops",
          "summary": "调用一个工具，与 MCP 的工具参数一致",
@@ -109,6 +109,13 @@ def _opk_items():
          "curl": "curl -s https://<平台地址>/api/agent/v1/call -H 'Authorization: Bearer opk_…' "
                  "-H 'Content-Type: application/json' -d '{\"tool\":\"get_overview\",\"arguments\":{}}'",
          "response": "{\"ok\":true,\"result\":…}"},
+        {"kind": "REST", "method": "POST", "path": "/api/agent/v1/logs", "scope": "ingest",
+         "summary": "结构化日志上报（2.34），每批条数与单条长度受系统设置限制，请求体可用 gzip",
+         "params": "{\"events\":[{\"ts\":1700000000,\"source\":\"web1/nginx\",\"level\":\"error\","
+                   "\"message\":\"upstream timed out\",\"attrs\":{\"status\":503}}]}",
+         "curl": "curl -s https://<平台地址>/api/agent/v1/logs -H 'Authorization: Bearer smk_…' "
+                 "-H 'Content-Type: application/json' --data-binary @logs.json",
+         "response": "{\"ok\":true,\"accepted\":1,\"skipped\":0,\"retention_days\":7}"},
         {"kind": "文档", "method": "GET", "path": "/api/openapi.json", "scope": "read",
          "summary": "本平台对外接口的 OpenAPI 3.1 文档（令牌或管理员会话都可访问）",
          "params": "无", "curl": "curl -s https://<平台地址>/api/openapi.json -H 'Authorization: Bearer opk_…'",

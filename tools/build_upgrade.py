@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""2.6 制作离线升级包（厂商 / 运维自建包都用它）。
+"""1.12 制作离线升级包（厂商 / 运维自建包都用它）。
 
 用法
-    python3 tools/build_upgrade.py --version 2.6.0 --key /path/to/signing-key.pem \
+    python3 tools/build_upgrade.py --version 1.12.0 --key /path/to/signing-key.pem \
         --notes "本次修复……" [--line community] [--out dist]
 
 产出
@@ -12,7 +12,7 @@
 
 签名
     用 RSA 私钥对 manifest.json 做 SHA-256 签名（openssl dgst -sha256 -sign）。
-    平台内置的是配套公钥；自建包需要把公钥放到 /etc/monitor/upgrade-pub.pem，
+    平台内置的是配套公钥；自建包需要把公钥放到 /etc/opspulse/upgrade-pub.pem，
     或在“系统升级 → 允许未签名包”中明确打开（仅建议在受控环境使用）。
 """
 import argparse
@@ -29,11 +29,12 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INCLUDE_DIRS = ("static", "i18n", "tools", "integrations", "clouds", "agent", "skills", "docs")
+INCLUDE_FILES = ("deploy/requirements-otlp.txt", "deploy/monitor-otlp-grpc.service")
 EXCLUDE = ("__pycache__", ".pyc", ".git", "monitor.db", ".db", ".sqlite", ".log")
 
 
 def collect():
-    files = []
+    files = [os.path.join(ROOT, name) for name in INCLUDE_FILES if os.path.isfile(os.path.join(ROOT, name))]
     for name in sorted(os.listdir(ROOT)):
         p = os.path.join(ROOT, name)
         if os.path.isfile(p) and name.endswith(".py"):
@@ -53,7 +54,7 @@ def collect():
 
 def main():
     ap = argparse.ArgumentParser(description="制作离线升级包")
-    ap.add_argument("--version", required=True, help="包版本号，例如 2.6.0")
+    ap.add_argument("--version", required=True, help="包版本号，例如 1.12.0")
     ap.add_argument("--key", required=True, help="RSA 私钥文件（PEM）")
     ap.add_argument("--line", default="opspulse", help="产品线：community / any / 其他（需与平台一致）")
     ap.add_argument("--notes", default="", help="更新说明（显示在升级页面）")

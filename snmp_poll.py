@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""SNMP v2c poller for network devices (v2.10).
+"""SNMP v2c / v3 poller for network devices (v2.10, v3 in 2.37.0).
 
 Standalone on purpose: the collector either runs it on the monitoring server (device reachable directly) or sends
 its source over SSH to a monitored Linux server in the device's network (the "probe") and runs it there with
 python3 (or python 2.7). Standard library only; Python 2.7 / 3.x compatible; read-only (GET / GETNEXT / GETBULK).
 
-Usage from the collector: source + "\\nmain(PARAMS)\\n", where PARAMS = {"host", "port", "community", "vendor"}.
+Usage from the collector: source + "\\nmain(PARAMS)\\n", where PARAMS = {"host", "port", "community", "vendor"}
+(v3 instead: "version": "3", "v3_user", "auth_proto", "auth_key", "priv_proto", "priv_key").
 Prints one line "@@SNMP@@" + JSON.
 """
 import json
@@ -14,6 +15,28 @@ import socket
 import struct
 import sys
 import time
+
+try:                                                       # 本机执行时直接导入；探针上由 snmp_probe 注入源码
+    from snmpv3 import V3Client, V3Error
+except ImportError:
+    V3Client = None
+
+    class V3Error(Exception):
+        """snmpv3.py 未注入时的占位，保证下面的 except 子句在任何环境下都能解析。"""
+
+
+def _client(params):
+    """按 version 返回只读客户端（v3 与 v2c 的 get / walk / close 接口一致）。"""
+    if str(params.get("version") or "2c") == "3":
+        if V3Client is None:
+            raise SnmpError("缺少 SNMPv3 支持模块（snmpv3.py）")
+        return V3Client(params["host"], params.get("port", 161), params.get("v3_user") or "",
+                        auth_proto=params.get("auth_proto") or "", auth_key=params.get("auth_key") or "",
+                        priv_proto=params.get("priv_proto") or "", priv_key=params.get("priv_key") or "",
+                        timeout=float(params.get("timeout", 2)), retries=int(params.get("retries", 2)))
+    return Client(params["host"], params.get("port", 161), params.get("community", "public"),
+                  timeout=float(params.get("timeout", 2)), retries=int(params.get("retries", 2)))
+
 
 # ------------------------------------------------------------------ BER
 def _len(n):
@@ -329,8 +352,7 @@ def fortigate(c):
 
 
 def poll(params):
-    c = Client(params["host"], params.get("port", 161), params.get("community", "public"),
-               timeout=float(params.get("timeout", 2)), retries=int(params.get("retries", 2)))
+    c = _client(params)
     try:
         t0 = time.time()
         g = c.get(list(SYS.values()))
@@ -784,8 +806,7 @@ def device(params):
     if params.get("snmp_on"):
         sn = {"ok": False}
         try:
-            c = Client(params["host"], params.get("port", 161), params.get("community", "public"),
-                       timeout=float(params.get("timeout", 2)), retries=int(params.get("retries", 2)))
+            c = _client(params)
             try:
                 t0 = time.time()
                 g = c.get(list(SYS.values()))
@@ -808,6 +829,8 @@ def device(params):
                 sn["requests"] = c.requests
             finally:
                 c.close()
+        except V3Error as e:
+            sn["error"] = "SNMPv3 失败：%s" % e
         except SnmpError as e:
             sn["error"] = "SNMP 无响应（%s）：检查地址、团体字、ACL 和 UDP 161 是否放行" % e
         except socket.gaierror:
@@ -875,8 +898,7 @@ def device(params):
 
 def walk_only(params):
     """Read-only subtree walk for building templates (used by the AI assistant)."""
-    c = Client(params["host"], params.get("port", 161), params.get("community", "public"),
-               timeout=float(params.get("timeout", 2)), retries=int(params.get("retries", 1)))
+    c = _client(params)
     try:
         base = params["base"].strip(".")
         rows = c.walk(base, limit=int(params.get("limit", 100)))
@@ -906,6 +928,8 @@ def main(params):
                                                    int(params.get("fc", 3)), int(params["addr"]), int(params.get("count", 10)))}
         else:
             out = poll(params)
+    except V3Error as e:
+        out = {"ok": False, "error": "SNMPv3 失败：%s" % e}
     except SnmpError as e:
         out = {"ok": False, "error": "SNMP 无响应（%s）：检查设备地址、团体字、ACL 和 UDP 161 是否放行" % e}
     except socket.gaierror:

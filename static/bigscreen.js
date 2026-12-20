@@ -93,7 +93,7 @@ async function onCard(e){
 function newScreen(){
   const r = B.data;
   const d = M.dialog({title:'新建大屏', html:`
-    <div class="field"><label for="ns_name">名称</label><input class="input" id="ns_name" maxlength="40" placeholder="例如：机房值班大屏"></div>
+    <div class="field"><label for="ns_name">名称</label><input class="input" id="ns_name" maxlength="40"></div>
     <div class="field"><label for="ns_from">起点</label><select class="input" id="ns_from"><option value="">空白画布</option>${r.screens.map(s => `<option value="${esc(s.id)}">复制“${esc(s.name)}”的布局</option>`).join('')}</select>
       <span class="hint">创建后在新窗口打开拖拽编辑：添加组件、拖动位置、拖右下角改大小；也可以让 AI 助手设计。</span></div><div class="err" id="ns_err"></div>`,
     buttons:[{label:'取消'}, {label:'创建并编辑', cls:'primary', onClick:async (dd, btn)=>{
@@ -132,7 +132,7 @@ async function aiDesign(sid, btn){
       <textarea class="input" id="scAiPrompt" rows="12" maxlength="2800">${esc(r.prompt || '')}</textarea>
       <span class="hint">默认内容来自当前真实监控概况、分组、对象与网站清单，不包含账号、密码、令牌或密钥；请勿在补充需求中填写这些信息。</span></div>
     <div class="field"><label for="scAiExtra">补充需求（可选）</label>
-      <textarea class="input" id="scAiExtra" rows="3" maxlength="500" placeholder="例如：突出核心数据库与官网，减少工单组件，标题为“华东运营中心”"></textarea></div>
+      <textarea class="input" id="scAiExtra" rows="3" maxlength="500"></textarea></div>
     <div class="field"><label for="scAiTheme">色系</label><select class="input" id="scAiTheme">${Object.entries(r.themes || {}).map(([k,n])=>
       `<option value="${esc(k)}" ${k === currentTheme ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
     <div class="form-err" id="scAiErr"></div>`,
@@ -198,7 +198,7 @@ function toLocal(ts){ if(!ts) return ''; const d = new Date(ts * 1000), p = n =>
 function shareForm(s, only){
   const r = B.data, ids = s ? s.screens : (only ? [only] : r.screens.slice(0, 1).map(x => x.id));
   const html = `
-    <div class="field"><label for="sh_name">名称</label><input class="input" id="sh_name" maxlength="40" value="${esc(s ? s.name : '')}" placeholder="例如：一楼值班室电视"></div>
+    <div class="field"><label for="sh_name">名称</label><input class="input" id="sh_name" maxlength="40" value="${esc(s ? s.name : '')}"></div>
     <div class="field"><label>包含的大屏（多选时页头可切换，也可自动轮播）</label>${r.screens.map(x => `<label class="check"><input type="checkbox" class="sh_sc" value="${esc(x.id)}" ${ids.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>
     ${(r.twins || []).length ? `<div class="field"><label>数字孪生站点（3D 实景，按状态实时着色）</label>${r.twins.map(x => `<label class="check"><input type="checkbox" class="sh_sc" value="${esc(x.id)}" ${ids.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div>` : ''}
     <div class="row2"><div class="field"><label for="sh_rot">自动轮播（秒，0 = 不轮播）</label><input class="input" id="sh_rot" type="number" min="0" max="3600" value="${s ? s.rotate : 0}"></div>

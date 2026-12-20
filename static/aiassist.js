@@ -94,7 +94,7 @@ function build(){
     <div class="aid-body" id="aidBody"></div>
     <div class="aid-approve-host" id="aidApprove"></div>
     <div class="aid-chips" id="aidChips"></div>
-    <form class="aid-compose" id="aidForm"><textarea class="input" id="aidText" rows="2" placeholder="${tt('问我任何关于本平台的问题，或让我帮你填写 / 检查表单…', 'Ask anything about the platform, or let me fill in / check the form…')}"></textarea>
+    <form class="aid-compose" id="aidForm"><textarea class="input" id="aidText" rows="2"></textarea>
       <button class="btn primary" type="submit" id="aidSend">${tt('发送', 'Send')}</button></form>`;
   document.body.appendChild(el);
   el.querySelector('#aidClose').addEventListener('click', close);

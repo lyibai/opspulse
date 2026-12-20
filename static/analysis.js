@@ -80,7 +80,7 @@ function render(){
   body.innerHTML = kpis() + `<div class="section"><div class="section-head">
       <div class="seg" id="anTabs"><button type="button" data-t="servers" class="${A.tab === 'servers' ? 'active' : ''}">服务器与设备（${d.servers.length}）</button>
         <button type="button" data-t="sites" class="${A.tab === 'sites' ? 'active' : ''}">网站（${d.sites.length}）</button></div>
-      <div class="tools"><input class="input" id="anQ" placeholder="搜索名称" value="${esc(A.q)}" style="width:180px">
+      <div class="tools"><input class="input" id="anQ" value="${esc(A.q)}" style="width:180px">
         ${groups.length ? `<select class="input" id="anGroup" style="width:auto"><option value="">全部分组</option>${groups.map(g => `<option ${g === A.group ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
         <button class="btn" type="button" id="anCsv">导出 CSV</button></div></div>
     <div class="panel"><div class="table-wrap"><table class="tbl an-tbl"><thead><tr>${cols.map(c => `<th data-k="${c[0]}" class="${c[0] === 'name' || c[0] === 'group' ? '' : 'num'} sortable" aria-sort="${c[0] === sk ? (sd > 0 ? 'ascending' : 'descending') : 'none'}">${esc(c[1])}${c[0] === sk ? (sd > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('')}</tr></thead>

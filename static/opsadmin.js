@@ -1,6 +1,6 @@
 'use strict';
 /* =====================================================================
- * 服务器监控中心 · 系统设置里的三块运维功能（2.6）
+ * 服务器监控中心 · 系统设置里的三块运维功能（1.12）
  *   系统升级  #/system → 系统升级   离线包上传 / 验签 / 预检 / 应用 / 回滚 / 在线检查与下载
  *   对外 API  #/system → 对外 API   总开关、来源限制、限速、令牌、接口目录、OpenAPI
  *   获取支持  #/system → 获取支持   故障日志与运行信息打包下载，发给厂商排查
@@ -111,7 +111,7 @@ function upgradeHtml(){
             <span class="hint">仅建议在自建包、受控网络中使用；打开后仍需文件哈希一致</span></label>
           <label class="check"><input type="checkbox" id="upg_online" ${set.online_enabled?'checked':''}> 启用在线升级检查（只检查版本，不自动下载）</label>
           <div class="field"><label for="upg_url">在线升级地址</label>
-            <input class="input mono" id="upg_url" placeholder="https://updates.example.com/monitor" value="${esc(set.online_url||'')}"></div>
+            <input class="input mono" id="upg_url" value="${esc(set.online_url||'')}"></div>
           <button class="btn sm" type="button" id="upg_save">保存高级设置</button>
         </div>
       </details>
@@ -282,7 +282,7 @@ function supportHtml(){
         <li>不包含：指标历史、告警正文、工单内容、上传文件、任何明文密码。</li>
       </ul>
       <div class="field"><label for="sup_note">问题描述（可选，会写进包里）</label>
-        <textarea class="input" id="sup_note" rows="3" maxlength="2000" placeholder="例如：今天 10:20 开始总览打不开，重启服务后恢复"></textarea></div>
+        <textarea class="input" id="sup_note" rows="3" maxlength="2000"></textarea></div>
       <label class="check"><input type="checkbox" id="sup_metrics"> 包含指标趋势（最近 3 天，按小时聚合的 CPU / 内存 / 磁盘 / 负载 CSV）</label>
       <button class="btn primary" type="button" id="sup_dl">打包下载支持包</button>
       <span class="hint">生成后浏览器直接下载 zip；发送前可以自己解压确认内容</span>
@@ -334,7 +334,7 @@ function apiHtml(){
           <input class="input" id="api_rate" type="number" min="10" max="${a.rate_max||6000}" value="${s.rate_limit||120}"></div>
       </div>
       <div class="field"><label for="api_ips">允许的来源 IP（留空 = 不限制）</label>
-        <textarea class="input mono" id="api_ips" rows="2" placeholder="每行或逗号分隔，如 203.0.113.8、10.0.0.0/8">${esc(s.allow_ips||'')}</textarea>
+        <textarea class="input mono" id="api_ips" rows="2">${esc(s.allow_ips||'')}</textarea>
         <span class="hint">作为全局白名单，与每个令牌自己的来源限制同时生效</span></div>
       <label class="check"><input type="checkbox" id="api_docs" ${s.docs_enabled?'checked':''}> 允许用令牌读取 OpenAPI 文档（/api/openapi.json）</label>
       <div class="btn-group" style="margin-top:10px"><button class="btn primary" type="button" id="api_save">保存 API 设置</button>
@@ -427,7 +427,7 @@ async function newToken(){
   if(!users) return;
   const accounts = users.users.filter(u=>u.enabled).map(u=>u.username);
   const html = `<div class="row2" style="grid-template-columns:1fr 1fr">
-      <div class="field"><label for="tk_name">名称</label><input class="input" id="tk_name" maxlength="40" placeholder="如：运维 AI 助手"></div>
+      <div class="field"><label for="tk_name">名称</label><input class="input" id="tk_name" maxlength="40"></div>
       <div class="field"><label for="tk_acct">绑定账号</label><select class="input" id="tk_acct">
         ${accounts.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>
         <span class="hint">令牌继承该账号的角色与分组权限</span></div>
@@ -438,7 +438,7 @@ async function newToken(){
     </div><span class="hint">“读取”始终包含；其他范围仅管理员账号可用</span></div>
     <div class="row2" style="grid-template-columns:1fr 1fr">
       <div class="field"><label for="tk_days">有效期（天，0 = 不过期）</label><input class="input" id="tk_days" type="number" min="0" max="730" value="90"></div>
-      <div class="field"><label for="tk_ips">来源 IP 限制（可留空）</label><input class="input mono" id="tk_ips" placeholder="203.0.113.8, 10.0.0.0/8"></div>
+      <div class="field"><label for="tk_ips">来源 IP 限制（可留空）</label><input class="input mono" id="tk_ips"></div>
     </div>
     <label class="check"><input type="checkbox" id="tk_chat"> 允许在 AI 对话中用验证码确认变更申请</label>
     ${M.ME.mfa ? M.stepUpHtml() : '<div class="field"><label for="tk_pw">控制台密码</label><input class="input" id="tk_pw" type="password" autocomplete="current-password"></div>'}

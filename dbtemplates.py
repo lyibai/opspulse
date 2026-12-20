@@ -509,7 +509,7 @@ db.createUser({user: "monitor", pwd: "强密码", roles: [{role: "clusterMonitor
      "off": ["deletes"],
      "example": """# Firestore 是托管服务，通过 Cloud Monitoring API 读取指标（只读）：
 # 1) 在探针上安装 Google Cloud SDK，用服务账号登录：
-#    gcloud auth activate-service-account --key-file=/etc/monitor/gcp-ro.json
+#    gcloud auth activate-service-account --key-file=/etc/opspulse/gcp-ro.json
 # 2) 服务账号只授予 “Monitoring Viewer”（roles/monitoring.viewer）。
 # 3) “GCP 项目 ID”填 Firestore 所在项目；指标约有 1–4 分钟延迟。"""},
     # ---------------- wide column
@@ -716,7 +716,7 @@ ALTER USER monitor ADD PROGRAMMATIC ACCESS TOKEN mon_pat ROLE_RESTRICTION = 'MON
      "off": ["slots"],
      "example": """# BigQuery 通过 bq 命令行查询 INFORMATION_SCHEMA.JOBS（只读元数据，扫描量很小）：
 # 1) 在探针上安装 Google Cloud SDK，用服务账号登录：
-#    gcloud auth activate-service-account --key-file=/etc/monitor/gcp-ro.json
+#    gcloud auth activate-service-account --key-file=/etc/opspulse/gcp-ro.json
 #    gcloud config set project 你的项目ID
 # 2) 服务账号授予 “BigQuery Resource Viewer”（roles/bigquery.resourceViewer）+ “BigQuery Job User”。
 # 3) “区域”填数据集所在区域，如 us、eu、asia-east1。"""},

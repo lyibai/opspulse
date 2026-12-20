@@ -261,31 +261,8 @@ def main():
         check("历史接口显示确认信息且已确认不再出现确认操作", st == 200 and len(incidents) == 2 and
               all(not i.get("can_ack") for i in incidents) and
               any(i.get("ack_by") == "manager" and i.get("ack_note") == "值守已接手" for i in incidents), (st, incidents))
-
         conn = mdb.connect()
-        conn.execute("INSERT INTO collector_nodes(id,name,token_hash,enabled) VALUES('edge-a','Edge A','not-a-token',1)")
-        conn.execute("INSERT INTO alert_state(server_id,key,level,message,since,last_notified) "
-                     "VALUES('node:edge-a','offline','crit','collector offline',?,?)", (now - 100, now - 90))
-        add_event(conn, now - 100, "node:edge-a", "offline", "fire")
-        conn.commit()
-        conn.close()
-        st, raw, _ = admin.req("GET", "/api/alerts/history?days=1&server=node%3Aedge-a&status=open")
-        node_items = data(raw).get("incidents", [])
-        check("节点历史显示名称且管理员可确认", st == 200 and len(node_items) == 1 and
-              node_items[0].get("server_name") == "采集节点 Edge A" and node_items[0].get("can_ack"), (st, node_items))
-        st, _, _ = manager.req("POST", "/api/alerts/ack", {"server_id": "node:edge-a", "key": "offline"})
-        check("分组管理员不能探测或确认节点告警", st == 404, st)
-        st, raw, _ = admin.req("POST", "/api/alerts/ack", {"server_id": "node:edge-a", "key": "offline", "note": "节点值守接手"})
-        check("全局管理员可确认采集节点告警", st == 200 and data(raw).get("ack", {}).get("ack_by") == "admin" and
-              data(raw).get("ack", {}).get("ack_note") == "节点值守接手", (st, raw))
-        st, raw, _ = admin.req("GET", "/api/alerts/history?days=1&server=node%3Aedge-a&status=open")
-        node_items = data(raw).get("incidents", [])
-        check("节点确认在历史中留痕且不再重复确认", st == 200 and len(node_items) == 1 and
-              node_items[0].get("ack_by") == "admin" and not node_items[0].get("can_ack"), (st, node_items))
-
-        conn = mdb.connect()
-        audit_ack = conn.execute("SELECT username,target,detail FROM audit_log WHERE action='alert_ack' AND target='ack-target' "
-                                 "ORDER BY id DESC LIMIT 1").fetchone()
+        audit_ack = conn.execute("SELECT username,target,detail FROM audit_log WHERE action='alert_ack' ORDER BY id DESC LIMIT 1").fetchone()
         conn.close()
         check("确认写入 alert_ack 操作日志", audit_ack and audit_ack["username"] == "admin" and
               audit_ack["target"] == "ack-target" and "管理员接手" in audit_ack["detail"], dict(audit_ack) if audit_ack else None)
