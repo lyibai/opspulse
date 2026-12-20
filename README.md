@@ -39,7 +39,7 @@ Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; wit
 | `scale-1000` | Scale 1000 | up to 1,000 |
 | `scale-5000` | Scale 5000 | 1,000–5,000, collector nodes per site, warm standby |
 
-Standard `main` is release 2.47.1. `scale-1000` and `scale-5000` retain their scale-specific branches and are not overwritten by this synchronisation; `release/1.6` remains a legacy branch.
+All three maintained branches (`main`, `scale-1000`, `scale-5000`) are release 2.47.1: `scale-1000` keeps API caching, upstream-object alert suppression, asynchronous collector scheduling and read workers; `scale-5000` adds collector nodes and warm standby; `release/1.6` remains a legacy branch.
 
 ## Documents
 

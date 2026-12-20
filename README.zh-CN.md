@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 | `scale-1000` | 千台版 | 1000 个以内 |
 | `scale-5000` | 五千台版 | 1000–5000 个，多站点采集节点、热备 |
 
-标准版 `main` 当前为 2.47.1；`scale-1000` 与 `scale-5000` 保留各自规模分支，本次同步不覆盖；`release/1.6` 是历史分支，不会自动合入这些分支。
+三个维护分支（`main`、`scale-1000`、`scale-5000`）当前均为 2.47.1：`scale-1000` 额外保留 API 缓存、上游设备告警抑制、异步采集调度与读取进程；`scale-5000` 还保留采集节点与热备；`release/1.6` 是历史分支。
 
 ## 文档
 

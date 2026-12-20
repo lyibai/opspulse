@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPLOY = os.path.join(ROOT, "deploy")
 PRODUCT = "OpsPulse"
 SVC = "opspulse"
-PKG_PREFIX = "opspulse-standard"
+PKG_PREFIX = "opspulse-1000"
 
 
 def read(path):

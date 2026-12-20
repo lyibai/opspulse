@@ -27,8 +27,8 @@
 # =====================================================================================================================
 set -Eeuo pipefail
 
-LINE="release/1.6"                  # 产品线标识：release/1.6（标准版，main）| scale-1000 | scale-5000
-BRANCH="main"                       # 对应默认下载分支：标准版为 main；千台 / 五千台版为各自规模分支
+LINE="scale-1000"                  # 产品线标识：release/1.6（标准版，main）| scale-1000 | scale-5000
+BRANCH="scale-1000"                 # 对应默认下载分支：标准版为 main；千台 / 五千台版为各自规模分支
 REPO="${OPSPULSE_REPO:-lyibai/opspulse}"
 REF=""
 LINE_SET=0; REF_SET=0
