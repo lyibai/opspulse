@@ -168,6 +168,12 @@ def main():
     missing_views = [k for k in route_keys if k not in view_keys]
     check("所有前端路由都有对应视图容器（防止切换页面空指针卡死）",
           bool(route_keys) and not missing_views and "if(v) v.hidden" in appjs, missing_views)
+    adminjs = open(os.path.join(ROOT, "static", "admin.js"), encoding="utf-8").read()
+    lm = re.search(r"async function loadServers\(\)\{.*?\n\}", adminjs, re.S)
+    lb = lm.group(0) if lm else ""
+    check("监控对象页先渲染列表再异步加载模板/引擎目录",
+          "renderServerTable();" in lb and "loadServerAux();" in lb
+          and lb.index("renderServerTable();") < lb.index("loadServerAux();"), "")
 
     n = sum(RESULTS)
     print("\n%d/%d passed" % (n, len(RESULTS)))
