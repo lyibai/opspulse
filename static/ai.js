@@ -158,9 +158,10 @@ async function pendingBadge(){
   const n = r.items.length + r.fixes.length;
   b.hidden = !n; b.textContent = tt('待审批 ' + n + ' 项 · 一键确认', n + ' waiting · approve all');
 }
-async function approveAll(after){
+async function approveAll(after, chatId){
   let r;
   try{ r = await M.api('/api/ai/pending'); }catch(e){ if(e instanceof M.AuthError) return M.handleError(e); M.toast(e.message, 'err'); return; }
+  if(chatId){ r.items = (r.items || []).filter(x=>x.chat_id === chatId); r.fixes = []; }
   if(!r.items.length && !r.fixes.length){ M.toast(tt('没有待审批的 AI 申请', 'Nothing is waiting for approval')); if(after) after(); return; }
   const row = (key, val, on, dis, head, body, risk)=>`<label class="ai-bulk-row${dis ? ' dis' : ''}"><input type="checkbox" data-${key}="${esc(val)}" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''}>
       <span><b>${esc(head)}</b>${body ? `<span class="mono dim" data-i18n-skip> ${esc(body)}</span>` : ''}${risk ? `<span class="aid-risk"> ⚠ ${esc(risk)}</span>` : ''}</span></label>`;
@@ -186,7 +187,7 @@ async function approveAll(after){
   if(need && M.ME.mfa) M.wireStepUp(d.body, ()=>go(d, null));
   async function go(dd, b){
     const err = dd.body.querySelector('#ai_err'), pw = dd.body.querySelector('#ai_pw'), code = dd.body.querySelector('#su_code');
-    const body = {lang: L(), ids: [...dd.body.querySelectorAll('[data-id]:checked')].map(x=>+x.dataset.id),
+    const body = {lang: L(), chat_id: chatId || '', ids: [...dd.body.querySelectorAll('[data-id]:checked')].map(x=>+x.dataset.id),
                   fix_ids: [...dd.body.querySelectorAll('[data-fix]:checked')].map(x=>x.dataset.fix)};
     if(!body.ids.length && !body.fix_ids.length){ err.textContent = tt('请至少勾选一项', 'Select at least one'); return; }
     if(need){
@@ -276,7 +277,7 @@ function stopSpeak(){ V.speakGen = (V.speakGen || 0) + 1; if(V.tts) try{ window.
 function markSpeakUI(){
   if(!V.speaking) return;
   document.querySelectorAll('.ai-speak').forEach(b=>{
-    const node = b.closest('.ai-msg'), t = node && node.querySelector('.ai-md');
+    const node = b.closest('.ai-msg'), t = node && (node.querySelector('.ai-long-full') || node.querySelector('.ai-md'));
     if(t && plainText(t.textContent).slice(0,120) === V.speakKey){ b.classList.add('on');
       b.setAttribute('aria-label', tt('停止朗读', 'Stop reading')); b.title = tt('停止朗读', 'Stop reading'); }
   });
@@ -339,7 +340,7 @@ function speakText(text){
 }
 function speakButtonClick(btn){
   if(V.speaking && btn.classList.contains('on')){ stopSpeak(); return; }
-  const node = btn.closest('.ai-msg'), t = node && node.querySelector('.ai-md');
+  const node = btn.closest('.ai-msg'), t = node && (node.querySelector('.ai-long-full') || node.querySelector('.ai-md'));
   speakText(t ? t.textContent : '');
 }
 function autoSpeakIfNew(){
@@ -414,6 +415,7 @@ function chatShell(){
       <button type="button" class="ai-hbtn ai-voice-toggle" id="aiAutoToggle" aria-label="自动朗读" title="自动朗读">${SPK_OFF_SVG}</button>
       <button type="button" class="ai-hbtn" data-export aria-label="导出对话" title="导出对话（Markdown）">${EXPORT_SVG}</button>
       <button type="button" class="ai-hbtn" data-new aria-label="新对话" title="新对话">${NEW_SVG}</button></div>
+    <div class="ai-status" id="aiStatus" hidden></div>
     <div class="ai-msgs" id="aiMsgs"></div>
     <form class="ai-composer" id="aiForm" autocomplete="off">
       <div class="ai-files" id="aiFiles" hidden></div>
@@ -488,7 +490,7 @@ function renderMain(scroll){
       <p class="muted">我可以查看监控数据、在服务器上执行只读命令排查问题，并给出结论和建议。修改服务器的命令会先请${M.isAdmin() ? '你' : '管理员'}确认。</p>
       <div class="ai-quick">${QUICK.map((q,i)=>`<button type="button" class="ai-chip" data-quick="${i}">${esc(tt(q.zh, q.en))}</button>`).join('')}</div>
       <button type="button" class="link-btn ai-rename" data-rename>${M.ME.ai_name_own ? '改个昵称' : '给助手起个昵称'}</button></div>`;
-  const plan = d && (d.plan || []).length ? `<div class="ai-plan"><h4>${esc(tt('执行计划', 'Plan'))}</h4><ol>${d.plan.map(p=>`<li class="${esc(p.status)}" data-i18n-skip>${esc(p.text)}</li>`).join('')}</ol></div>` : '';
+  const plan = d && (d.plan || []).length ? `<details class="ai-plan"${d.plan.some(p=>p.status !== 'done' && p.status !== 'skipped') ? ' open' : ''}><summary>${esc(tt('执行计划', 'Plan'))} · ${d.plan.filter(p=>p.status === 'done').length}/${d.plan.length}</summary><ol>${d.plan.map(p=>`<li class="${esc(p.status)}" data-i18n-skip>${esc(p.text)}</li>`).join('')}</ol></details>` : '';
   box.innerHTML = plan + items +
     (d && d.status === 'running' ? '<div class="ai-thinking"><span class="ai-dots"><i></i><i></i><i></i></span>思考中…</div>' : '') +
     (d && d.status === 'error' ? `<div class="callout danger">出错了：${esc(d.error)}${d.can_retry ? ' <button type="button" class="btn sm" data-retry>重试</button>' : ''}</div>` : '') +
@@ -497,6 +499,7 @@ function renderMain(scroll){
   const cur = A.chats.find(c=>c.id === A.cur);
   $('aiTitle').textContent = cur ? cur.title || '…' : tt('新对话', 'New chat');
   $('aiModelChip').textContent = A.model || '';
+  renderStatus(d);
   const send = $('aiSend'), ta = $('aiText');
   if(d && d.status === 'running'){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
   else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
@@ -664,6 +667,67 @@ function configCard(it){
   </div>`;
 }
 const secChips = (h)=> h.replace(/\[\[secret#(\d+)\]\]/g, (m, n)=> `<span class="ai-sec">🔒 ${esc(tt('密钥', 'secret'))} #${n}</span>`);
+function fmtDur(sec){
+  sec = Math.max(0, Math.round(sec || 0));
+  if(L() === 'en') return sec < 60 ? sec + 's' : sec < 3600 ? Math.floor(sec / 60) + 'm ' + (sec % 60) + 's'
+    : Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+  if(sec < 60) return sec + ' 秒';
+  if(sec < 3600) return Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒';
+  return Math.floor(sec / 3600) + ' 小时 ' + Math.floor((sec % 3600) / 60) + ' 分';
+}
+function renderStatus(d){
+  const bar = $('aiStatus'); if(!bar) return;
+  if(!d || !d.items || !d.items.length){ bar.hidden = true; bar.innerHTML = ''; return; }
+  const s = d.summary || {};
+  const st = d.status === 'running' ? ['info', tt('AI 正在处理', 'Working')]
+    : d.status === 'waiting' ? ['warn', tt('等待确认', 'Waiting for approval')]
+    : d.status === 'error' ? ['err', tt('出错', 'Error')]
+    : ['ok', tt('已完成', 'Done')];
+  const parts = [];
+  if(s.done) parts.push(tt('已完成 ' + s.done + ' 步', s.done + ' done'));
+  if(s.running) parts.push(tt('执行中 ' + s.running, s.running + ' running'));
+  if(s.pending) parts.push(tt('待确认 ' + s.pending, s.pending + ' pending'));
+  if(s.failed) parts.push(tt('失败 ' + s.failed, s.failed + ' failed'));
+  let cur = '';
+  if(d.status === 'running'){
+    const items = d.items || [];
+    for(let i = items.length - 1; i >= 0; i--){
+      const x = items[i];
+      if(x.t === 'tool' && x.state === 'running'){ cur = tt('正在执行：', 'Running: ') + (TOOL_LABEL[x.name] || CONFIG_TOOLS[x.name] || x.name); break; }
+      if(x.t === 'ai') break;
+    }
+  }
+  const canDecide = M.isAdmin() && s.pending > 0;
+  bar.hidden = false;
+  bar.innerHTML = `<span class="badge ${st[0]}">${esc(st[1])}</span>
+    <span class="ai-status-txt">${esc(parts.join(' · ') || '')}${cur ? (parts.length ? ' · ' : '') + esc(cur) : ''}</span>
+    <span class="ai-status-time">${esc(fmtDur(s.elapsed))}</span>
+    ${canDecide ? `<span class="ai-status-act"><button type="button" class="btn sm primary" data-approve-all-chat>${esc(tt('全部确认（' + s.pending + '）', 'Approve all (' + s.pending + ')'))}</button>
+      <button type="button" class="btn sm" data-reject-all-chat>${esc(tt('全部拒绝', 'Reject all'))}</button></span>` : ''}`;
+}
+async function rejectPendingInChat(){
+  const ids = ((A.data && A.data.items) || []).filter(x=>x.state === 'pending' && x.action).map(x=>x.action);
+  if(!ids.length) return;
+  if(!await M.confirmDlg(tt('拒绝全部待确认操作', 'Reject all pending changes'),
+    tt(`将拒绝本对话中 ${ids.length} 项待确认操作，它们不会执行。继续？`,
+       `Reject ${ids.length} pending change(s) in this chat? They will not run.`), tt('全部拒绝', 'Reject all'), true)) return;
+  for(const id of ids){
+    try{ await M.api(`/api/ai/actions/${id}/reject`, {lang: L()}); }
+    catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } M.toast(e.message, 'err'); }
+  }
+  await refreshChat(true); await loadList();
+}
+function aiMsgHtml(it){
+  const txt = String(it.text || '');
+  const spk = `<button type="button" class="ai-speak" data-speak title="朗读" aria-label="朗读">${SPK_SVG}</button>`;
+  const long = txt.length > 1400 || txt.split('\n').length > 30;
+  if(!long) return `<div class="ai-msg bot"><div class="bubble ai-md">${spk}${md(txt)}</div></div>`;
+  const lead = txt.split('\n').slice(0, 8).join('\n');
+  return `<div class="ai-msg bot"><div class="bubble ai-md ai-long">${spk}
+    <div class="ai-long-lead">${md(lead)}</div>
+    <details class="ai-more"><summary>${esc(tt('展开完整回复（约 ' + txt.length + ' 字）', 'Show full reply (~' + txt.length + ' chars)'))}</summary>
+      <div class="ai-long-full">${md(txt)}</div></details></div></div>`;
+}
 function itemHtml(it){
   if(it.t === 'tool' && it.name === 'fill_form'){              // 1.6.3: values go into the form on screen (AI drawer)
     const n = Object.keys(it.fill || (it.args || {}).values || {}).length;
@@ -672,7 +736,7 @@ function itemHtml(it){
   if(it.t === 'user') return `<div class="ai-msg me"><div class="bubble">${(it.files || []).length ? `<div class="ai-msg-files">${it.files.map(f=>f.kind === 'image'
       ? `<a class="ai-mimg" href="/api/ai/files/${esc(f.id)}/raw" target="_blank" rel="noopener"><img src="/api/ai/files/${esc(f.id)}/raw" alt="${esc(f.name)}" loading="lazy"></a>`
       : `<span class="ai-fchip sm" title="${esc(f.note || '')}"><i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i><span class="ai-fname" data-i18n-skip>${esc(f.name)}</span><span class="ai-fmeta">${fmtSize(f.size)}</span></span>`).join('')}</div>` : ''}${secChips(esc(it.text))}</div>${it.redacted ? `<div class="ai-redacted">🔒 ${esc(tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文；配置完成后建议删除这条对话', it.redacted + ' secret(s) hidden automatically; the AI never sees them. Delete this chat when you are done'))}</div>` : ''}</div>`;
-  if(it.t === 'ai') return `<div class="ai-msg bot"><div class="bubble ai-md"><button type="button" class="ai-speak" data-speak title="朗读" aria-label="朗读">${SPK_SVG}</button>${md(it.text)}</div></div>`;
+  if(it.t === 'ai') return aiMsgHtml(it);
   if(CONFIG_TOOLS[it.name]) return configCard(it);
   if(it.name !== 'run_command'){
     const g = it.args || {}, sid = g.server_id || g.host || '', extra = g.oid || g.path || g.url || (g.fc ? 'FC' + g.fc + ' @' + g.addr : '');
@@ -916,6 +980,8 @@ async function onClick(e){
   if(t.closest('[data-list]')){ setListOpen(!A.el.querySelector('.ai-wrap').classList.contains('list-open')); return; }
   if(t.closest('.ai-side-mask')){ setListOpen(false); return; }
   if(t.closest('[data-pending]')){ setListOpen(false); approveAll(); return; }
+  if(t.closest('[data-approve-all-chat]')){ approveAll(null, A.cur); return; }
+  if(t.closest('[data-reject-all-chat]')){ rejectPendingInChat(); return; }
   if(t.closest('[data-new]')){ setListOpen(false); newChat(); history.replaceState(null, '', '#/ai'); return; }
   if(t.closest('[data-rename]')){ renameAssistant(); return; }
   if((b = t.closest('[data-del]'))){
