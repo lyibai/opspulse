@@ -161,6 +161,7 @@ try:
     check("拉取模式监听 9100 类接口", up, pull_port)
     conn = mdb.connect()
     row = conn.execute("SELECT * FROM agents WHERE mode='pull' ORDER BY first_seen DESC LIMIT 1").fetchone()
+    pull_agent_id = row["id"]
     srv_row = mdb.get_server(conn, row["server_id"])
     conn.close()
     ok, pulled, err = hostagent.poll_agent(srv_row)
@@ -288,7 +289,10 @@ check("删除后令牌不再出现在列表", all(t.get("id") != tid for t in js
 code, raw = http("POST", BASE + "/api/admin/hostagent/tokens", {"name": "不可删除", "hours": 2, "uses": 1}, headers=hdr)
 active_tid = (json.loads(raw or b"{}").get("token") or {}).get("id", "0" * 12)
 code, raw = http("POST", BASE + "/api/admin/hostagent/tokens/%s/delete" % active_tid, {}, headers=hdr)
-check("未吊销令牌不能删除", code == 400, (code, raw[:120]))
+check("未吊销令牌不能删除并提示先吊销", code == 400 and "吊销" in raw.decode("utf-8", "replace"), (code, raw[:200]))
+code, raw = http("POST", BASE + "/api/admin/hostagent/agents/%s/delete" % pull_agent_id, {}, headers=hdr)
+check("在用 Agent 不能直接删除并提示先吊销或删监控对象", code == 400 and "吊销" in raw.decode("utf-8", "replace")
+      and "监控对象" in raw.decode("utf-8", "replace"), (code, raw[:240]))
 code, raw = http("POST", BASE + "/api/admin/hostagent/agents/%s/delete" % cfg["agent_id"], {}, headers=hdr)
 check("页面删除已吊销 Agent 记录", code == 200, (code, raw[:120]))
 check("删除后 Agent 记录已从数据库移除",
@@ -299,6 +303,25 @@ body = json.loads(raw or b"{}")
 check("2.24 起可以在监控对象里新增 Agent 接入对象并拿到安装命令",
       code == 200 and body.get("ok") and (body.get("agent") or {}).get("token", "").startswith("agt_"),
       (code, raw[:200]))
+bound_tid = (body.get("agent") or {}).get("token_id") or (body.get("agent") or {}).get("id")
+if not bound_tid:
+    conn = mdb.connect()
+    row = conn.execute("SELECT id FROM agent_tokens WHERE server_id='agent-manual' ORDER BY created_at DESC LIMIT 1").fetchone()
+    conn.close()
+    bound_tid = row["id"] if row else ""
+code, raw = http("POST", BASE + "/api/admin/hostagent/tokens/%s/delete" % bound_tid, {}, headers=hdr)
+check("绑定在用监控对象的令牌不能直接删除并提示删除监控对象", code == 400
+      and "监控对象" in raw.decode("utf-8", "replace"), (code, raw[:240]))
+code, raw = http("POST", BASE + "/api/admin/servers/agent-manual/delete", {"remove_key": False, "purge_history": False}, headers=hdr)
+check("删除监控对象成功", code == 200 and json.loads(raw or b"{}").get("ok"), (code, raw[:160]))
+conn = mdb.connect()
+left_tok = conn.execute("SELECT 1 FROM agent_tokens WHERE id=?", (bound_tid,)).fetchone()
+conn.close()
+check("删除监控对象后绑定令牌自动清理", left_tok is None, bound_tid)
+admin_js = open(os.path.join(ROOT, "static", "admin.js"), encoding="utf-8").read()
+ha_block = admin_js.split("监控 Agent（", 1)[-1].split("2.24 定制服务", 1)[0]
+check("Agent 页面事件绑定使用独立变量且无占位符", "HAZ.el" not in ha_block and "HAU.el" in ha_block
+      and 'id="ha_name" maxlength="40" placeholder' not in admin_js, "HAZ/HAU/placeholder")
 
 srv.shutdown()
 print("\n%d 项通过，%d 项跳过，%d 项失败" % (sum(R), len(SKIP), len(R) - sum(R)))

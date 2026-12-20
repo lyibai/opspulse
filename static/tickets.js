@@ -65,7 +65,7 @@ async function listView(){
     body.innerHTML = `<div class="section"><div class="section-head"><div class="seg" id="tkSt"><button type="button" data-s="open">未关闭</button><button type="button" data-s="new">待处理</button>
       <button type="button" data-s="processing">处理中</button><button type="button" data-s="pending">挂起</button><button type="button" data-s="resolved">已解决</button><button type="button" data-s="closed">已关闭</button><button type="button" data-s="all">全部</button></div>
       <select class="input" id="tkPri" style="width:auto"><option value="">全部优先级</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option></select>
-      <input class="input" id="tkQ" placeholder="搜索编号 / 标题 / 处理人" style="width:200px"><label class="check" style="margin:0"><input type="checkbox" id="tkMine"> 只看指派给我的</label>
+      <input class="input" id="tkQ" style="width:200px"><label class="check" style="margin:0"><input type="checkbox" id="tkMine"> 只看指派给我的</label>
       <div class="tools"><button class="btn primary" type="button" id="tkNew">＋ 新建工单</button></div></div>
       <div class="panel table-wrap" id="tkList"><div class="empty">加载中…</div></div></div>`;
     body.querySelector('#tkSt').addEventListener('click', e => { const b = e.target.closest('button[data-s]'); if(!b) return; T.status = b.dataset.s; loadList(); });
@@ -99,7 +99,7 @@ function ticketFields(t, r){
     <div class="row2"><div class="field"><label for="tf_pri">优先级</label><select class="input" id="tf_pri">${opt(Object.fromEntries(Object.entries(o.priorities).map(([k, v]) => [k, k + ' ' + v])), t ? t.priority : 'P3')}</select></div>
     <div class="field"><label for="tf_cat">类别</label><select class="input" id="tf_cat">${opt(o.categories, t ? t.category : 'incident')}</select></div></div>
     <div class="row2"><div class="field"><label for="tf_tgt">关联对象</label><select class="input" id="tf_tgt"><option value="">（无）</option>${(r.targets || []).map(x => `<option value="${esc(x.id)}" ${t && t.target === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
-    <div class="field"><label for="tf_asg">处理人</label><input class="input" id="tf_asg" list="tf_users" maxlength="40" value="${esc(t ? t.assignee : '')}" placeholder="账号或姓名"><datalist id="tf_users">${users.map(u => `<option value="${esc(u)}">`).join('')}</datalist></div></div>
+    <div class="field"><label for="tf_asg">处理人</label><input class="input" id="tf_asg" list="tf_users" maxlength="40" value="${esc(t ? t.assignee : '')}"><datalist id="tf_users">${users.map(u => `<option value="${esc(u)}">`).join('')}</datalist></div></div>
     <div class="field"><label for="tf_descr">描述</label><textarea class="input" id="tf_descr" rows="4" maxlength="8000">${esc(t ? t.descr : '')}</textarea></div>`;
 }
 async function newTicket(){
@@ -132,7 +132,7 @@ async function openTicket(no){
       <div class="field"><label for="td_pri">优先级</label><select class="input" id="td_pri">${opt(Object.fromEntries(Object.entries(o.priorities).map(([k, v]) => [k, k + ' ' + v])), t.priority)}</select></div></div>
       <div class="field"><label for="td_asg">处理人</label><input class="input" id="td_asg" list="td_users" maxlength="40" value="${esc(t.assignee)}"><datalist id="td_users">${(base.users || []).map(u => `<option value="${esc(u)}">`).join('')}</datalist></div>
       <div class="field"><label for="td_res">处理结果（解决 / 关闭时填写）</label><textarea class="input" id="td_res" rows="2" maxlength="4000">${esc(t.resolution)}</textarea></div>` : ''}
-    <div class="field"><label for="td_cm">添加备注</label><textarea class="input" id="td_cm" rows="2" maxlength="4000" placeholder="处置记录、排查结论、与用户沟通情况…"></textarea></div><div class="err" id="td_err"></div>`;
+    <div class="field"><label for="td_cm">添加备注</label><textarea class="input" id="td_cm" rows="2" maxlength="4000"></textarea></div><div class="err" id="td_err"></div>`;
   const btns = [{label:'关闭'}];
   if(M.isAdmin()) btns.unshift({label:'删除', cls:'danger', onClick:async d => {
     if(!await M.confirmDlg('删除工单', `删除 ${esc(t.no)} 及其处理过程，不能恢复。一般应改为“已关闭”。确定删除？`, '删除', true)) return;
@@ -179,7 +179,7 @@ async function loadOncall(){
 function shiftForm(s){
   const now = Math.floor(Date.now() / 1000);
   M.dialog({title:s ? '修改值班' : '添加值班', html:`<div class="row2"><div class="field"><label for="oc_name">姓名</label><input class="input" id="oc_name" maxlength="40" value="${esc(s ? s.name : '')}"></div>
-    <div class="field"><label for="oc_role">岗位</label><input class="input" id="oc_role" maxlength="40" value="${esc(s ? s.role : '')}" placeholder="例如：SRE、网络、DBA"></div></div>
+    <div class="field"><label for="oc_role">岗位</label><input class="input" id="oc_role" maxlength="40" value="${esc(s ? s.role : '')}"></div></div>
     <div class="row2"><div class="field"><label for="oc_ct">联系方式</label><input class="input" id="oc_ct" maxlength="60" value="${esc(s ? s.contact : '')}"></div>
     <div class="field"><label for="oc_user">平台账号（用于显示他正在处理的工单）</label><input class="input" id="oc_user" maxlength="64" value="${esc(s ? s.username : '')}"></div></div>
     <div class="row2"><div class="field"><label for="oc_start">开始</label><input class="input" id="oc_start" type="datetime-local" value="${toLocal(s ? s.start : now)}"></div>
@@ -225,7 +225,7 @@ async function cfgView(){
       <pre class="ai-code" data-i18n-skip style="margin-top:8px">${esc(curl)}</pre></details></div></div>
   <div class="section"><div class="section-head"><h2>推送到外部工单系统（Webhook）</h2><span class="muted" style="font-size:12px">本平台的工单变化实时 POST 到外部系统；外部系统通过接口改的不会推回去（避免循环）</span></div><div class="panel panel-pad">
     <label class="check"><input type="checkbox" id="to_on" ${o.enabled ? 'checked' : ''}> 启用推送</label>
-    <div class="field"><label for="to_url">推送地址</label><input class="input" id="to_url" maxlength="500" value="${esc(o.url)}" placeholder="https://itsm.example.com/hooks/monitor"></div>
+    <div class="field"><label for="to_url">推送地址</label><input class="input" id="to_url" maxlength="500" value="${esc(o.url)}"></div>
     <div class="field"><label for="to_sec">签名密钥${o.has_secret ? '（已设置，留空不修改）' : '（可选，16 位以上）'}</label><input class="input" id="to_sec" type="password" autocomplete="new-password" maxlength="200">
       ${o.has_secret ? '<label class="check"><input type="checkbox" id="to_clr"> 清除签名密钥</label>' : ''}<span class="hint">设置后每次推送带 <code>X-Monitor-Signature: sha256=HMAC(密钥, 请求体)</code>，外部系统据此验证来源。</span></div>
     <div class="field"><label>推送哪些事件</label>${r.options.events.map(e => `<label class="check"><input type="checkbox" class="to_ev" value="${e}" ${o.events.includes(e) ? 'checked' : ''}> ${{created:'新建', updated:'修改', commented:'备注', resolved:'解决', closed:'关闭'}[e]}</label>`).join('')}</div>

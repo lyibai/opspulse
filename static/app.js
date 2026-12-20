@@ -2019,7 +2019,7 @@ views.guide = {
     if(!el.__init){
       el.__init = true;
       el.innerHTML = `<div class="section-head"><h2>使用说明</h2><span class="badge muted">按功能搜索；每一行配置把鼠标放上去也有说明</span></div>
-        <div class="field"><input class="input" id="guideQ" type="search" placeholder="搜索：Agent、告警通知、大屏分享、定制、数据库…" autocomplete="off"></div>
+        <div class="field"><input class="input" id="guideQ" type="search" autocomplete="off"></div>
         <div id="guideList" class="guide-list"><div class="callout">正在加载使用说明…</div></div>`;
       el.querySelector('#guideQ').addEventListener('input', e=>renderGuideList(el.querySelector('#guideList'), e.target.value));
     }

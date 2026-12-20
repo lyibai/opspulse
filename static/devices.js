@@ -81,21 +81,21 @@ function itemCard(it, i){
     <div class="tpl-item-head"><b>#${i + 1}</b>
       <button type="button" class="btn sm ghost" data-del-item aria-label="删除监控项">删除</button></div>
     <div class="row4">
-      <div class="field"><label>名称</label><input class="input" data-f="name" maxlength="40" value="${esc(it.name || '')}" placeholder="如 剩余电量"></div>
-      <div class="field"><label>标识</label><input class="input mono" data-f="key" maxlength="24" value="${esc(it.key || '')}" placeholder="如 charge"></div>
+      <div class="field"><label>名称</label><input class="input" data-f="name" maxlength="40" value="${esc(it.name || '')}"></div>
+      <div class="field"><label>标识</label><input class="input mono" data-f="key" maxlength="24" value="${esc(it.key || '')}"></div>
       <div class="field"><label>协议</label><select class="input" data-f="proto">${opts(PROTOS, p)}</select></div>
       <div class="field"><label>类型</label><select class="input" data-f="type">${opts(TYPES, t)}</select></div>
     </div>
     <div class="row4 p-snmp" ${p === 'snmp' ? '' : 'hidden'}>
-      <div class="field"><label>OID</label><input class="input mono" data-f="oid" value="${esc(it.oid || '')}" placeholder="1.3.6.1.2.1.33.1.2.4.0"></div>
+      <div class="field"><label>OID</label><input class="input mono" data-f="oid" value="${esc(it.oid || '')}"></div>
       <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-f="table" ${it.table ? 'checked' : ''}> 表格（遍历每一行）</label></div>
-      <div class="field"><label>行名称列 OID</label><input class="input mono" data-f="label_oid" value="${esc(it.label_oid || '')}" placeholder="表格时可选"></div>
-      <div class="field"><label>百分比分母 OID</label><input class="input mono" data-f="pct_of" value="${esc(it.pct_of || '')}" placeholder="值 ÷ 它 × 100（可选）"></div>
+      <div class="field"><label>行名称列 OID</label><input class="input mono" data-f="label_oid" value="${esc(it.label_oid || '')}"></div>
+      <div class="field"><label>百分比分母 OID</label><input class="input mono" data-f="pct_of" value="${esc(it.pct_of || '')}"></div>
     </div>
     <div class="row4 p-http" ${p === 'http' ? '' : 'hidden'}>
-      <div class="field"><label>路径或网址</label><input class="input mono" data-f="path" value="${esc(it.path || '')}" placeholder="/redfish/v1/Systems/1"></div>
+      <div class="field"><label>路径或网址</label><input class="input mono" data-f="path" value="${esc(it.path || '')}"></div>
       <div class="field"><label>解析</label><select class="input" data-f="parse_http">${opts(HTTP_PARSE, it.parse || 'json')}</select></div>
-      <div class="field"><label>JSON 路径 / 正则</label><input class="input mono" data-f="expr_http" value="${esc(p === 'http' ? it.expr || '' : '')}" placeholder="Status.Health 或 a[0].b"></div>
+      <div class="field"><label>JSON 路径 / 正则</label><input class="input mono" data-f="expr_http" value="${esc(p === 'http' ? it.expr || '' : '')}"></div>
       <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" data-f="verify" ${it.verify === false ? '' : 'checked'}> 校验 HTTPS 证书</label></div>
     </div>
     <div class="row4 p-modbus" ${p === 'modbus' ? '' : 'hidden'}>
@@ -106,25 +106,25 @@ function itemCard(it, i){
     </div>
     <div class="p-command" ${p === 'command' ? '' : 'hidden'}>
       <div class="field"><label>命令（一行，只读；{host} 为设备地址）</label><input class="input mono" data-f="cmd" maxlength="500" value="${esc(it.cmd || '')}"
-        placeholder='ipmitool -I lanplus -H {host} -U "$MON_USER" -E sensor reading "Inlet Temp"'></div>
+></div>
       <div class="row3">
         <div class="field"><label>解析</label><select class="input" data-f="parse_cmd">${opts(CMD_PARSE, it.parse || 'number')}</select></div>
-        <div class="field"><label>JSON 路径 / 正则</label><input class="input mono" data-f="expr_cmd" value="${esc(p === 'command' ? it.expr || '' : '')}" placeholder="如 \\|\\s*([\\d.]+)"></div>
+        <div class="field"><label>JSON 路径 / 正则</label><input class="input mono" data-f="expr_cmd" value="${esc(p === 'command' ? it.expr || '' : '')}"></div>
         <div class="field"><label>超时（秒）</label><input class="input" type="number" min="1" max="60" data-f="timeout" value="${it.timeout || 30}"></div>
       </div>
       <div class="callout warn">命令会按采集周期在探针（未选探针时为监控服务器）上执行，请只用只读命令；所需工具要先装在探针上。</div>
     </div>
     <div class="row4 t-num" ${t === 'gauge' || t === 'counter' ? '' : 'hidden'}>
-      <div class="field"><label>单位</label><input class="input" data-f="unit" maxlength="12" value="${esc(it.unit || '')}" placeholder="% / V / °C"></div>
+      <div class="field"><label>单位</label><input class="input" data-f="unit" maxlength="12" value="${esc(it.unit || '')}"></div>
       <div class="field"><label>倍数</label><input class="input" type="number" step="any" data-f="scale" value="${it.scale ?? 1}"></div>
       <div class="field"><label>告警方向</label><select class="input" data-f="cmp">${opts([['>','高于阈值告警'], ['<','低于阈值告警']], it.cmp || '>')}</select></div>
       <div class="field"><label>警告 / 严重</label><div style="display:flex;gap:6px">
-        <input class="input" type="number" step="any" data-f="warn" value="${it.warn ?? ''}" placeholder="警告">
-        <input class="input" type="number" step="any" data-f="crit" value="${it.crit ?? ''}" placeholder="严重"></div></div>
+        <input class="input" type="number" step="any" data-f="warn" value="${it.warn ?? ''}">
+        <input class="input" type="number" step="any" data-f="crit" value="${it.crit ?? ''}"></div></div>
     </div>
     <div class="row3 t-status" ${t === 'status' ? '' : 'hidden'}>
-      <div class="field"><label>状态说明</label><input class="input mono" data-f="map" value="${esc(map)}" placeholder="2=正常, 3=电量低, 4=耗尽"></div>
-      <div class="field"><label>正常值</label><input class="input mono" data-f="ok" value="${esc((it.ok || []).join(', '))}" placeholder="2"></div>
+      <div class="field"><label>状态说明</label><input class="input mono" data-f="map" value="${esc(map)}"></div>
+      <div class="field"><label>正常值</label><input class="input mono" data-f="ok" value="${esc((it.ok || []).join(', '))}"></div>
       <div class="field"><label>异常时</label><select class="input" data-f="level">${opts([['warn','警告'], ['crit','严重']], it.level || 'warn')}</select></div>
     </div>
   </div>`;
@@ -160,9 +160,9 @@ function editor(t){
   const d = M.dialog({title: isNew ? '新建监控模板' : '编辑监控模板：' + t.name, wide:true, html:`
     <div class="row2">
       <div class="field"><label for="t_name">模板名称</label><input class="input" id="t_name" maxlength="40" value="${esc(t.name)}"></div>
-      <div class="field"><label for="t_id">模板 ID</label><input class="input mono" id="t_id" maxlength="32" value="${esc(t.id)}" ${isNew ? '' : 'readonly'} placeholder="如 ups-apc"></div>
+      <div class="field"><label for="t_id">模板 ID</label><input class="input mono" id="t_id" maxlength="32" value="${esc(t.id)}" ${isNew ? '' : 'readonly'}></div>
     </div>
-    <div class="field"><label for="t_descr">说明</label><input class="input" id="t_descr" maxlength="300" value="${esc(t.descr || '')}" placeholder="适用的设备型号、需要在设备上开启的功能"></div>
+    <div class="field"><label for="t_descr">说明</label><input class="input" id="t_descr" maxlength="300" value="${esc(t.descr || '')}"></div>
     <div id="t_items">${t.items.map(itemCard).join('')}</div>
     <button type="button" class="btn" id="t_addItem">＋ 添加监控项</button>
     <div class="tpl-test">

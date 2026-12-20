@@ -233,8 +233,8 @@ function itemPickHtml(items, onSet, thr, offKeys){
     return `<tr data-k="${esc(i.key)}"><td><input type="checkbox" data-on="${esc(i.key)}" ${onSet.has(i.key) ? 'checked' : ''} aria-label="${esc(i.name)}"></td>
       <td>${esc(i.name)} <span class="sub mono" style="display:inline">${esc(i.key)}</span>${(offKeys || []).includes(i.key) ? ' <span class="badge muted">默认不选</span>' : ''}</td>
       <td class="nowrap">${esc(i.unit || (i.type === 'status' ? '状态' : i.type === 'text' ? '文本' : ''))}</td>
-      <td>${num ? `<input class="input sm" data-w type="number" step="any" style="max-width:90px" value="${esc(String(fmt(t[0])))}" placeholder="${esc(String(fmt(i.warn)))}" title="${i.cmp === '<' ? '低于' : '高于'}此值告警">` : ''}</td>
-      <td>${num ? `<input class="input sm" data-c type="number" step="any" style="max-width:90px" value="${esc(String(fmt(t[1])))}" placeholder="${esc(String(fmt(i.crit)))}">` : ''}</td></tr>`;
+      <td>${num ? `<input class="input sm" data-w type="number" step="any" style="max-width:90px" value="${esc(String(fmt(t[0])))}" title="${i.cmp === '<' ? '低于' : '高于'}此值告警">` : ''}</td>
+      <td>${num ? `<input class="input sm" data-c type="number" step="any" style="max-width:90px" value="${esc(String(fmt(t[1])))}">` : ''}</td></tr>`;
   }).join('')}</tbody></table>`;
 }
 function itemPickRead(box, items){
@@ -264,16 +264,16 @@ function networkScanDlg(){
       默认并发 64、单端口 0.3 秒超时。填了 SNMP 团体字才能识别交换机 / 防火墙等网络设备。</div>
     <div class="row3">
       <div class="field"><label for="nd_cidr">网段或范围</label><input class="input mono" id="nd_cidr" list="nd_nets"
-        placeholder="192.168.1.0/24 或 192.168.1.10-50"><datalist id="nd_nets"></datalist>
+><datalist id="nd_nets"></datalist>
         <span class="hint">支持 CIDR、末段范围和单个 IP；多个用逗号分隔</span></div>
       <div class="field"><label for="nd_scope">扫描深度</label><select class="input" id="nd_scope">
         <option value="standard">标准（12 个常用端口，约 10–20 秒 / 24 位）</option>
         <option value="deep">深度（再加数据库、打印、邮件等端口）</option></select></div>
       <div class="field"><label for="nd_comm">SNMP 团体字（可选）</label><input class="input mono" id="nd_comm" type="password"
-        autocomplete="new-password" placeholder="用于识别网络设备"><span class="hint">只用于本次扫描，不保存</span></div>
+        autocomplete="new-password"><span class="hint">只用于本次扫描，不保存</span></div>
     </div>
     <div class="field"><label for="nd_exclude">排除地址（可选）</label><input class="input mono" id="nd_exclude"
-      placeholder="192.168.1.1, 192.168.1.200-210"><span class="hint">逗号分隔的 IP 或范围，最多 50 条；例如网关、打印机服务器</span></div>
+><span class="hint">逗号分隔的 IP 或范围，最多 50 条；例如网关、打印机服务器</span></div>
     <div class="btn-group" style="margin:4px 0 10px"><button class="btn primary" type="button" id="nd_scan">开始扫描</button>
       <button class="btn" type="button" id="nd_cancel" hidden>取消扫描</button>
       <button class="btn" type="button" id="nd_profiles">定时扫描配置</button>
@@ -300,13 +300,13 @@ function networkScanDlg(){
           <span class="hint">每行也可以单独指定；自动模式下没有口令的 Linux 会改为 Agent 待安装</span></div>
         <div class="field"><label for="nd_group">加入分组</label><select class="input" id="nd_group">${groupOptions(null)}</select></div>
         <div class="field"><label for="nd_prefix">名称前缀（可选）</label><input class="input" id="nd_prefix" maxlength="20"
-          placeholder="如 内网-"></div>
+></div>
       </div>
       <div class="grp">服务器账号（可选，用于部署公钥、Windows 和 Agent 推送）</div>
       <div class="row3">
         <div class="field"><label for="nd_user">SSH 账号</label><input class="input" id="nd_user" value="root" maxlength="64"></div>
         <div class="field"><label for="nd_pass">SSH 密码</label><input class="input" id="nd_pass" type="password"
-          autocomplete="new-password" placeholder="只用于本次接入，不保存"><span class="hint">留空则只添加对象（停用状态），不登录目标机</span></div>
+          autocomplete="new-password"><span class="hint">留空则只添加对象（停用状态），不登录目标机</span></div>
         <div class="field"><label for="nd_port">SSH 端口</label><input class="input" id="nd_port" type="number" min="1" max="65535" value="22"></div>
       </div>
       <div class="grp">网络设备 SNMP（可选）</div>
@@ -314,9 +314,9 @@ function networkScanDlg(){
         <div class="field"><label for="nd_snmpv">设备厂商</label><select class="input" id="nd_snmpv">
           ${ND_VENDORS.map(v=>`<option value="${v[0]}">${esc(v[1])}</option>`).join('')}</select></div>
         <div class="field"><label for="nd_devuser">设备管理员账号</label><input class="input" id="nd_devuser" maxlength="64"
-          placeholder="用于自动配置只读 SNMP"></div>
+></div>
         <div class="field"><label for="nd_devpass">设备管理员密码</label><input class="input" id="nd_devpass" type="password"
-          autocomplete="new-password" placeholder="只用于本次配置，不保存"></div>
+          autocomplete="new-password"></div>
       </div>
       <label class="check"><input type="checkbox" id="nd_autoconf"> 设备还没开 SNMP 时，用上面的管理员账号自动创建只读团体字和 ACL</label>
       <div class="field" style="margin-top:8px"><label for="nd_probe">设备采集位置</label><select class="input" id="nd_probe">
@@ -527,8 +527,8 @@ async function discoveryProfilesDlg(after){
     q('#dp_form').hidden = false;
     q('#dp_form').innerHTML = `<div class="grp">${p ? '编辑配置：' + esc(p.name) : '新建定时扫描配置'}</div>
       <div class="row3">
-        <div class="field"><label for="dp_name">名称</label><input class="input" id="dp_name" maxlength="40" value="${p ? esc(p.name) : ''}" placeholder="如 北京办公网"></div>
-        <div class="field"><label for="dp_cidr">网段或范围</label><input class="input mono" id="dp_cidr" value="${p ? esc(p.cidr) : ''}" placeholder="192.168.1.0/24"></div>
+        <div class="field"><label for="dp_name">名称</label><input class="input" id="dp_name" maxlength="40" value="${p ? esc(p.name) : ''}"></div>
+        <div class="field"><label for="dp_cidr">网段或范围</label><input class="input mono" id="dp_cidr" value="${p ? esc(p.cidr) : ''}"></div>
         <div class="field"><label for="dp_int">扫描周期</label><select class="input" id="dp_int">
           ${[1,2,4,6,12,24,48,72,168].map(h=>`<option value="${h}" ${p && p.interval_hours === h ? 'selected' : ''}>每 ${h} 小时</option>`).join('')}</select></div>
       </div>
@@ -536,9 +536,9 @@ async function discoveryProfilesDlg(after){
         <div class="field"><label for="dp_scope">扫描深度</label><select class="input" id="dp_scope">
           <option value="standard" ${!p || p.scope !== 'deep' ? 'selected' : ''}>标准</option>
           <option value="deep" ${p && p.scope === 'deep' ? 'selected' : ''}>深度</option></select></div>
-        <div class="field"><label for="dp_excl">排除地址</label><input class="input mono" id="dp_excl" value="${p ? esc(p.exclude) : ''}" placeholder="可选"></div>
+        <div class="field"><label for="dp_excl">排除地址</label><input class="input mono" id="dp_excl" value="${p ? esc(p.exclude) : ''}"></div>
         <div class="field"><label for="dp_comm">SNMP 团体字</label><input class="input mono" id="dp_comm" type="password"
-          autocomplete="new-password" placeholder="${p && p.has_community ? '已保存，留空保持不变' : '可选，用于识别网络设备'}">
+          autocomplete="new-password" placeholder="${p && p.has_community ? '已保存，留空保持不变' : ''}">
           <span class="hint">加密保存，接口不回显</span></div>
       </div>
       <label class="check"><input type="checkbox" id="dp_enabled" ${!p || p.enabled ? 'checked' : ''}> 启用自动扫描</label>
@@ -594,8 +594,8 @@ function serverForm(s, pre){
   const d = M.dialog({title: isNew ? '添加监控对象' : '编辑监控对象：' + s.name, html:`
     <form id="srvForm" novalidate>
       <div class="row2">
-        <div class="field"><label for="f_name">显示名称</label><input class="input" id="f_name" maxlength="40" value="${esc(s.name)}" placeholder="如 web-01 生产"></div>
-        <div class="field"><label for="f_id">服务器 ID</label><input class="input mono" id="f_id" maxlength="32" value="${esc(s.id)}" ${isNew?'':'readonly'} placeholder="如 tx-hk">
+        <div class="field"><label for="f_name">显示名称</label><input class="input" id="f_name" maxlength="40" value="${esc(s.name)}"></div>
+        <div class="field"><label for="f_id">服务器 ID</label><input class="input mono" id="f_id" maxlength="32" value="${esc(s.id)}" ${isNew?'':'readonly'}>
           <span class="hint">${isNew ? '小写字母、数字、连字符；创建后不可修改' : '创建后不可修改'}</span></div>
       </div>
       ${groupField('f_group', s.group_id)}
@@ -615,7 +615,7 @@ function serverForm(s, pre){
         自动部署公钥时，管理员账号写入 <span class="mono">C:\ProgramData\ssh\administrators_authorized_keys</span>，普通账号写入其用户目录下的 <span class="mono">.ssh\authorized_keys</span>。</div>
       <div id="snmpFields" hidden>
         <div class="row3">
-          <div class="field"><label for="f_shost">设备管理地址</label><input class="input mono" id="f_shost" value="${esc(s.host)}" placeholder="IP 或域名"></div>
+          <div class="field"><label for="f_shost">设备管理地址</label><input class="input mono" id="f_shost" value="${esc(s.host)}"></div>
           <div class="field"><label for="f_sport">SNMP 端口</label><input class="input" id="f_sport" type="number" min="1" max="65535" value="${s.conn_type === 'snmp' ? s.port : 161}"></div>
           <div class="field"><label for="f_vendor">厂商</label><select class="input" id="f_vendor">${VENDORS.map(v=>`<option value="${v[0]}" ${(sn.vendor||'') === v[0] ? 'selected' : ''}>${v[1]}</option>`).join('')}</select></div>
         </div>
@@ -633,13 +633,13 @@ function serverForm(s, pre){
         </div>
         <div id="f_v3Fields" ${sn.version === '3' ? '' : 'hidden'}>
           <div class="row3">
-            <div class="field"><label for="f_v3user">SNMPv3 用户名</label><input class="input mono" id="f_v3user" value="${esc(sn.v3_user || '')}" autocomplete="off" placeholder="设备上已存在的用户"></div>
+            <div class="field"><label for="f_v3user">SNMPv3 用户名</label><input class="input mono" id="f_v3user" value="${esc(sn.v3_user || '')}" autocomplete="off"></div>
             <div class="field"><label for="f_authp">认证协议</label><select class="input" id="f_authp">
               <option value="" ${!sn.auth_proto ? 'selected' : ''}>不认证（noAuthNoPriv）</option>
               <option value="md5" ${sn.auth_proto === 'md5' ? 'selected' : ''}>MD5（HMAC-MD5-96）</option>
               <option value="sha" ${sn.auth_proto === 'sha' ? 'selected' : ''}>SHA（HMAC-SHA-96）</option></select></div>
             <div class="field"><label for="f_authk">认证密钥</label><input class="input mono" id="f_authk" type="password" autocomplete="new-password"
-              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : ''}"></div>
           </div>
           <div class="row3">
             <div class="field"><label for="f_privp">加密协议</label><select class="input" id="f_privp">
@@ -648,7 +648,7 @@ function serverForm(s, pre){
               <option value="aes" ${sn.priv_proto === 'aes' ? 'selected' : ''}>AES-128-CFB</option></select>
               <span class="hint">加密必须同时启用认证</span></div>
             <div class="field"><label for="f_privk">加密密钥</label><input class="input mono" id="f_privk" type="password" autocomplete="new-password"
-              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : ''}"></div>
             <div class="field"></div>
           </div>
         </div>
@@ -660,7 +660,7 @@ function serverForm(s, pre){
               <option value="huawei">华为 VRP</option><option value="h3c">H3C Comware</option><option value="cisco">Cisco IOS / IOS-XE</option>
               <option value="ruijie">锐捷</option><option value="arista">Arista EOS</option><option value="fortinet">飞塔 FortiGate</option><option value="juniper">Juniper Junos</option></select></div>
             <div class="field"><label for="f_acport">SSH 端口</label><input class="input" id="f_acport" type="number" min="1" max="65535" value="22"></div>
-            <div class="field"><label for="f_acsrc">允许查询的来源 IP</label><input class="input mono" id="f_acsrc" placeholder="监控服务器或探针的地址，逗号分隔"></div>
+            <div class="field"><label for="f_acsrc">允许查询的来源 IP</label><input class="input mono" id="f_acsrc"></div>
           </div>
           <div class="row3">
             <div class="field"><label for="f_acuser">管理员账号</label><input class="input" id="f_acuser" autocomplete="off"></div>
@@ -672,7 +672,7 @@ function serverForm(s, pre){
       </div>
       <div id="devFields" hidden>
         <div class="row2">
-          <div class="field"><label for="f_dhost">设备地址</label><input class="input mono" id="f_dhost" value="${esc(s.host)}" placeholder="IP 或域名"></div>
+          <div class="field"><label for="f_dhost">设备地址</label><input class="input mono" id="f_dhost" value="${esc(s.host)}"></div>
           <div class="field"><label for="f_dprobe">检测位置</label><select class="input" id="f_dprobe">
             <option value="">监控服务器直连</option>
             ${probes.map(x=>`<option value="${esc(x.id)}" ${sn.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
@@ -681,11 +681,11 @@ function serverForm(s, pre){
         <div class="field"><label>可用性检测（至少选一种，或只用模板）</label>
           <div class="dev-checks">
             <label class="check"><input type="checkbox" id="f_dping" ${sn.ping || isNew ? 'checked' : ''}> Ping（丢包、延迟）</label>
-            <div class="dev-line"><label for="f_dtcp">TCP 端口</label><input class="input mono" id="f_dtcp" value="${esc((sn.tcp||[]).join(', '))}" placeholder="如 443, 9100（逗号分隔，最多 10 个）"></div>
-            <div class="dev-line"><label for="f_dhttp">HTTP 检查</label><input class="input mono" id="f_dhttp" value="${esc((sn.http||{}).url || '')}" placeholder="https://10.0.0.9/（留空不检查）">
-              <input class="input" id="f_dhst" type="number" min="0" max="599" value="${(sn.http||{}).status || ''}" placeholder="状态码" style="max-width:90px" title="期望的状态码，留空为 200~399">
-              <input class="input" id="f_dhkw" value="${esc((sn.http||{}).keyword || '')}" placeholder="页面关键字（可选）" style="max-width:150px"></div>
-            <div class="dev-line"><label for="f_ddns">DNS 查询</label><input class="input mono" id="f_ddns" value="${esc(sn.dns || '')}" placeholder="设备是 DNS 服务器时填要解析的域名"></div>
+            <div class="dev-line"><label for="f_dtcp">TCP 端口</label><input class="input mono" id="f_dtcp" value="${esc((sn.tcp||[]).join(', '))}"></div>
+            <div class="dev-line"><label for="f_dhttp">HTTP 检查</label><input class="input mono" id="f_dhttp" value="${esc((sn.http||{}).url || '')}">
+              <input class="input" id="f_dhst" type="number" min="0" max="599" value="${(sn.http||{}).status || ''}" style="max-width:90px" title="期望的状态码，留空为 200~399">
+              <input class="input" id="f_dhkw" value="${esc((sn.http||{}).keyword || '')}" style="max-width:150px"></div>
+            <div class="dev-line"><label for="f_ddns">DNS 查询</label><input class="input mono" id="f_ddns" value="${esc(sn.dns || '')}"></div>
             <label class="check"><input type="checkbox" id="f_dntp" ${sn.ntp ? 'checked' : ''}> NTP（设备是时间服务器，检查时间偏差）</label>
           </div></div>
         <div class="field"><label>取值（监控模板）</label>
@@ -711,7 +711,7 @@ function serverForm(s, pre){
               <option value="md5" ${sn.auth_proto === 'md5' ? 'selected' : ''}>MD5</option>
               <option value="sha" ${sn.auth_proto === 'sha' ? 'selected' : ''}>SHA</option></select></div>
             <div class="field"><label for="f_dauthk">认证密钥</label><input class="input mono" id="f_dauthk" type="password" autocomplete="new-password"
-              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : ''}"></div>
           </div>
           <div class="row3" id="f_dv3Row2" hidden>
             <div class="field"><label for="f_dprivp">加密协议</label><select class="input" id="f_dprivp">
@@ -719,17 +719,17 @@ function serverForm(s, pre){
               <option value="des" ${sn.priv_proto === 'des' ? 'selected' : ''}>DES-CBC</option>
               <option value="aes" ${sn.priv_proto === 'aes' ? 'selected' : ''}>AES-128-CFB</option></select></div>
             <div class="field"><label for="f_dprivk">加密密钥</label><input class="input mono" id="f_dprivk" type="password" autocomplete="new-password"
-              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : ''}"></div>
             <div class="field"></div>
           </div>
           <details class="dev-more" ${sn.http_base || (sn.modbus && sn.modbus.port) || (sn.auth && sn.auth.user) ? 'open' : ''}><summary>HTTP 接口、Modbus、设备账号（模板用到时填写）</summary>
             <div class="row3">
-              <div class="field"><label for="f_dbase">HTTP 接口地址</label><input class="input mono" id="f_dbase" value="${esc(sn.http_base || '')}" placeholder="https://10.0.0.9"></div>
-              <div class="field"><label for="f_dmbp">Modbus TCP 端口</label><input class="input" id="f_dmbp" type="number" min="1" max="65535" value="${(sn.modbus||{}).port || ''}" placeholder="502"></div>
-              <div class="field"><label for="f_dmbu">Modbus 从站地址</label><input class="input" id="f_dmbu" type="number" min="0" max="255" value="${(sn.modbus||{}).unit ?? ''}" placeholder="1"></div>
+              <div class="field"><label for="f_dbase">HTTP 接口地址</label><input class="input mono" id="f_dbase" value="${esc(sn.http_base || '')}"></div>
+              <div class="field"><label for="f_dmbp">Modbus TCP 端口</label><input class="input" id="f_dmbp" type="number" min="1" max="65535" value="${(sn.modbus||{}).port || ''}"></div>
+              <div class="field"><label for="f_dmbu">Modbus 从站地址</label><input class="input" id="f_dmbu" type="number" min="0" max="255" value="${(sn.modbus||{}).unit ?? ''}"></div>
             </div>
             <div class="row2">
-              <div class="field"><label for="f_duser">设备账号（只读）</label><input class="input" id="f_duser" value="${esc((sn.auth||{}).user || '')}" autocomplete="off" placeholder="HTTP 基本认证 / 命令中的 $MON_USER"></div>
+              <div class="field"><label for="f_duser">设备账号（只读）</label><input class="input" id="f_duser" value="${esc((sn.auth||{}).user || '')}" autocomplete="off"></div>
               <div class="field"><label for="f_dpw">设备密码</label><input class="input" id="f_dpw" type="password" autocomplete="new-password" placeholder="${(sn.auth||{}).has_password ? esc('已设置（留空保持不变）') : ''}">
                 <span class="hint">只保存在服务器上；命令中用环境变量 $MON_PASSWORD / $IPMI_PASSWORD 读取</span></div>
             </div>
@@ -746,7 +746,7 @@ function serverForm(s, pre){
             <span class="hint" id="f_bprobeHint">数据库在内网时选同网段的 Linux 探针</span></div>
         </div>
         <div class="row3">
-          <div class="field"><label for="f_bhost" id="f_bhostL">数据库地址</label><input class="input mono" id="f_bhost" value="${esc(isDb ? s.host : '')}" placeholder="IP 或域名"></div>
+          <div class="field"><label for="f_bhost" id="f_bhostL">数据库地址</label><input class="input mono" id="f_bhost" value="${esc(isDb ? s.host : '')}"></div>
           <div class="field"><label for="f_bport">端口</label><input class="input" id="f_bport" type="number" min="0" max="65535" value="${isDb ? (sdb.port || '') : ''}"></div>
           <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" id="f_btls" ${sdb.tls ? 'checked' : ''}> 使用 TLS / HTTPS</label></div>
         </div>
@@ -765,12 +765,12 @@ function serverForm(s, pre){
       </div>
       <div id="sshFields">
         <div class="row3">
-          <div class="field"><label for="f_host">地址</label><input class="input" id="f_host" value="${esc(s.host)}" placeholder="域名或 IP"></div>
+          <div class="field"><label for="f_host">地址</label><input class="input" id="f_host" value="${esc(s.host)}"></div>
           <div class="field"><label for="f_port">SSH 端口</label><input class="input" id="f_port" type="number" min="1" max="65535" value="${s.port}"></div>
           <div class="field"><label for="f_user">登录账号</label><input class="input" id="f_user" value="${esc(s.user)}"></div>
         </div>
         <div class="field"><label for="f_jump">跳板机（可选）</label>
-          <input class="input mono" id="f_jump" list="jumpList" value="${esc(s.jump)}" placeholder="账号@地址:端口，没有就留空">
+          <input class="input mono" id="f_jump" list="jumpList" value="${esc(s.jump)}">
           <datalist id="jumpList">${jumps.map(j=>`<option value="${esc(j)}">`).join('')}</datalist>
           <span class="hint">目标服务器没有公网时，经跳板机连接；跳板机必须已在监控列表中</span></div>
       </div>
@@ -778,8 +778,8 @@ function serverForm(s, pre){
         <div class="metric-pick"><table class="tbl compact"><thead><tr><th style="width:28px"></th><th>指标</th><th>警告</th><th>严重</th></tr></thead><tbody>
         ${SRV_METRICS.map(m=>{ const t = s.thr || {}, dv = (S.thrDef || {})[m.k] || ['', ''];
           return `<tr data-m="${m.k}"><td><input type="checkbox" data-mon="${m.k}" ${(t.off || []).includes(m.k) ? '' : 'checked'} aria-label="${esc(m.label)}"></td><td>${esc(m.label)}</td>
-          <td><input class="input sm" type="number" step="${m.step}" min="0" max="${m.max}" data-mw value="${t[m.k] ? t[m.k][0] : ''}" placeholder="${dv[0]}"></td>
-          <td><input class="input sm" type="number" step="${m.step}" min="0" max="${m.max}" data-mc value="${t[m.k] ? t[m.k][1] : ''}" placeholder="${dv[1]}"></td></tr>`; }).join('')}
+          <td><input class="input sm" type="number" step="${m.step}" min="0" max="${m.max}" data-mw value="${t[m.k] ? t[m.k][0] : ''}"></td>
+          <td><input class="input sm" type="number" step="${m.step}" min="0" max="${m.max}" data-mc value="${t[m.k] ? t[m.k][1] : ''}"></td></tr>`; }).join('')}
         </tbody></table></div></div>
       <div class="field"><label for="f_note">备注</label><input class="input" id="f_note" maxlength="200" value="${esc(s.note)}"></div>
       <label class="check" style="margin-bottom:14px"><input type="checkbox" id="f_notify" ${s.notify === 0 ? '' : 'checked'}> 此服务器的告警发送通知（关闭后页面仍显示告警，只是不推送）</label>
@@ -788,7 +788,7 @@ function serverForm(s, pre){
         <div class="radio-row" style="margin-bottom:8px">
           <label><input type="radio" name="f_dep" value="pw" checked> 输入目标服务器密码，自动部署</label>
           <label><input type="radio" name="f_dep" value="manual"> 已手动放好公钥</label></div>
-        <input class="input" id="f_pw" type="password" autocomplete="new-password" placeholder="上面“登录账号”的密码">
+        <input class="input" id="f_pw" type="password" autocomplete="new-password">
         <span class="hint">密码只用于这一次登录写入公钥，不保存、不记录；之后采集只用监控密钥</span></div>` : ''}
       <div class="form-err" id="f_err"></div>
       <div id="f_steps"></div>
@@ -803,7 +803,7 @@ function serverForm(s, pre){
     q('#metricFields').hidden = !['ssh', 'windows', 'local', 'snmp', 'agent'].includes(ct);
     if(q('#agentHint')) q('#agentHint').hidden = ct !== 'agent';
     const hostEl = q('#f_host');
-    if(hostEl) hostEl.placeholder = ct === 'agent' ? '可留空，由 Agent 注册时上报' : 'IP 或域名';
+
     body.querySelectorAll('#metricFields tr[data-m]').forEach(tr=>{ const m = SRV_METRICS.find(x=>x.k === tr.dataset.m); tr.hidden = !m.ct.includes(ct); });
     if(ct === 'db') loadDb();
     q('#winHint').hidden = ct !== 'windows';
@@ -949,7 +949,7 @@ function serverForm(s, pre){
     q('#f_buserF').hidden = e.no_user; q('#f_bpwF').hidden = e.no_password; q('#f_bdbF').hidden = !e.db_label && e.proto !== 'mysql' && e.proto !== 'pg';
     q('#f_buserL').textContent = e.user_label || '监控账号（只读）';
     q('#f_bpwL').textContent = e.scheme && e.scheme !== 'basic' ? 'API 令牌' : '密码';
-    q('#f_bdbL').textContent = e.db_label || '数据库名'; q('#f_bdb').placeholder = e.db_hint || (e.proto === 'pg' ? 'postgres' : '');
+    q('#f_bdbL').textContent = e.db_label || '数据库名';
     q('#f_bhostL').textContent = e.proto === 'command' ? '数据库地址（在探针上可达）' : '数据库地址';
     q('#f_bprobeHint').textContent = e.proto === 'command' ? '此类型用数据库自带客户端采集：请选择装有客户端的探针（通常就是数据库所在主机），地址可填 127.0.0.1'
       : '数据库在内网时选同网段的 Linux 探针';
@@ -1178,7 +1178,7 @@ function deployDialog(s){
 
 function deleteDialog(s){
   const d = M.dialog({title:'删除服务器：' + s.name, html:`
-    <div class="callout danger">删除后不再采集，且从列表中移除。只想暂时不监控，请用“停用”。</div>
+    <div class="callout danger">删除后不再采集，且从列表中移除；关联的 Agent 接入记录和绑定令牌会一并清理。只想暂时不监控，请用“停用”。</div>
     ${SSH_CT.includes(s.conn_type) ? '<label class="check" style="margin-bottom:10px"><input type="checkbox" id="x_key" checked> 同时从目标服务器移除监控公钥（需要目标服务器当前可连接，原文件会备份）</label>' : ''}
     <label class="check" style="margin-bottom:14px"><input type="checkbox" id="x_hist"> 同时删除该服务器的全部历史数据（不勾选则保留至 30 天后自然清除）</label>
     <div class="field"><label for="x_confirm">输入服务器 ID <b class="mono">${esc(s.id)}</b> 确认删除</label><input class="input mono" id="x_confirm" autocomplete="off"></div>
@@ -1268,7 +1268,7 @@ function renderSystem(){
             ${[['1','1 小时'],['4','4 小时'],['8','8 小时'],['24','24 小时'],['168','7 天'],['0','长期开启（不推荐）']].map(x=>`<option value="${x[0]}" ${!r.terminal.enabled && x[0]==='4' ? 'selected' : ''}>${x[1]}</option>`).join('')}</select>
             <span class="hint">行业通行做法是只在需要时开启</span></div>
           <div class="field"><label for="t_ips">允许的来源 IP（留空 = 不限制）</label>
-            <textarea class="input mono" id="t_ips" rows="2" placeholder="每行一个，如 203.0.113.8 或 203.0.113.0/24">${esc(r.terminal.allow_ips || '')}</textarea>
+            <textarea class="input mono" id="t_ips" rows="2">${esc(r.terminal.allow_ips || '')}</textarea>
             <span class="hint">你当前的 IP：<b class="mono">${esc(r.client_ip)}</b>${r.client_ip_known ? '' : '（Nginx 未传真实 IP，设置白名单后终端将无法使用，见部署说明）'}</span></div>
         </div>
         <div class="callout warn" style="margin:6px 0 0">管理员终端以各服务器的<b>监控连接账号</b>登录（多数为 root），权限等同于直接 SSH 登录。打开前需再次输入控制台密码（已开启二次验证的账号还需验证码）；每条命令写入操作日志；删除、关机、停止服务等高危命令需确认；会话输出保存在服务器 term_logs 目录（保留天数见本页“数据保留与存储空间”）。
@@ -1344,8 +1344,8 @@ function render(){
     <span>严重 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_c" value="${v ? v[1] : ''}"><span>${it.unit}</span></div>`;
   const ovRows = r.servers.map(s=>{
     const o = r.alerts.overrides[s.id] || {};
-    const cell = it => `<td data-l="${it.label}"><span class="nowrap"><input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="0" value="${o[it.k] ? o[it.k][0] : ''}" placeholder="${d[it.k][0]}">
-      / <input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="1" value="${o[it.k] ? o[it.k][1] : ''}" placeholder="${d[it.k][1]}"></span></td>`;
+    const cell = it => `<td data-l="${it.label}"><span class="nowrap"><input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="0" value="${o[it.k] ? o[it.k][0] : ''}">
+      / <input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="1" value="${o[it.k] ? o[it.k][1] : ''}"></span></td>`;
     const offTxt = (o.off || []).map(k=>(THR_ITEMS.find(x=>x.k === k) || {label:k}).label.replace(/（.*）/, '')).join('、');
     return `<tr><td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span>${offTxt ? `<span class="sub">不监控：${esc(offTxt)}（在“监控对象”里修改）</span>` : ''}</td>
       ${THR_ITEMS.slice(0,4).map(cell).join('')}
@@ -1380,7 +1380,7 @@ function render(){
           <div class="row2" style="grid-template-columns:180px 1fr">
             <div class="field"><label for="w_type">类型</label><select class="input" id="w_type">
               ${[['wecom','企业微信群机器人'],['dingtalk','钉钉群机器人'],['feishu','飞书群机器人'],['generic','通用 JSON']].map(t=>`<option value="${t[0]}" ${wh.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></div>
-            <div class="field"><label for="w_url">Webhook 地址</label><input class="input mono" id="w_url" autocomplete="off" placeholder="${wh.url_set ? '已设置：' + esc(wh.url_masked) + '（留空保持不变）' : 'https://…'}">
+            <div class="field"><label for="w_url">Webhook 地址</label><input class="input mono" id="w_url" autocomplete="off" placeholder="${wh.url_set ? '已设置：' + esc(wh.url_masked) + '（留空保持不变）' : ''}">
               ${wh.url_set ? '<label class="check" style="margin-top:4px"><input type="checkbox" id="w_clear"> 清除已保存的地址</label>' : ''}
               <span class="hint">地址相当于密钥，只保存在服务器上，页面只显示打码后的内容。钉钉机器人若开启“自定义关键词”，请包含“OpsPulse”。</span></div>
           </div></div>
@@ -1389,7 +1389,7 @@ function render(){
             <label class="check"><input type="checkbox" id="e_on" ${em.enabled ? 'checked' : ''}> 启用</label>
             <div class="tools"><button class="btn sm" type="button" data-test="email">发送测试</button></div></div>
           <div class="row3" style="grid-template-columns:2fr 1fr 1fr">
-            <div class="field"><label for="e_host">SMTP 服务器</label><input class="input" id="e_host" value="${esc(em.host)}" placeholder="如 smtp.qq.com"></div>
+            <div class="field"><label for="e_host">SMTP 服务器</label><input class="input" id="e_host" value="${esc(em.host)}"></div>
             <div class="field"><label for="e_port">端口</label><input class="input" id="e_port" type="number" value="${em.port}"></div>
             <div class="field"><label for="e_sec">加密</label><select class="input" id="e_sec">
               ${[['ssl','SSL/TLS（465）'],['starttls','STARTTLS（587）'],['none','不加密']].map(t=>`<option value="${t[0]}" ${em.security===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></div>
@@ -1400,8 +1400,8 @@ function render(){
               ${em.password_set ? '<label class="check" style="margin-top:4px"><input type="checkbox" id="e_clear"> 清除已保存的密码</label>' : ''}</div>
           </div>
           <div class="row2">
-            <div class="field"><label for="e_from">发件人地址</label><input class="input" id="e_from" value="${esc(em.sender)}" placeholder="留空则用登录账号"></div>
-            <div class="field"><label for="e_to">收件人</label><input class="input" id="e_to" value="${esc((em.to||[]).join(', '))}" placeholder="多个用逗号分隔"></div>
+            <div class="field"><label for="e_from">发件人地址</label><input class="input" id="e_from" value="${esc(em.sender)}"></div>
+            <div class="field"><label for="e_to">收件人</label><input class="input" id="e_to" value="${esc((em.to||[]).join(', '))}"></div>
           </div></div>
         <div class="chan"><div class="chan-head"><h3>未确认告警升级</h3>
           <label class="check"><input type="checkbox" id="n_esc" ${es.enabled ? 'checked' : ''}> 启用</label></div>
@@ -1410,7 +1410,7 @@ function render(){
             <div class="field"><label>升级级别</label><div class="radio-row">
               <label><input type="radio" name="n_esc_lv" value="crit" ${es.levels.indexOf('warn') < 0 ? 'checked' : ''}> 仅严重</label>
               <label><input type="radio" name="n_esc_lv" value="both" ${es.levels.indexOf('warn') >= 0 ? 'checked' : ''}> 严重 + 警告</label></div></div>
-            <div class="field"><label for="n_esc_to">追加收件人</label><input class="input" id="n_esc_to" value="${esc((es.to||[]).join(', '))}" placeholder="多个邮箱用逗号分隔"></div>
+            <div class="field"><label for="n_esc_to">追加收件人</label><input class="input" id="n_esc_to" value="${esc((es.to||[]).join(', '))}"></div>
           </div>
           <label class="check"><input type="checkbox" id="n_esc_oncall" ${es.include_oncall ? 'checked' : ''}> 同时通知当前值班人员联系方式中的邮箱</label>
           <p class="hint">每条告警只升级一次；在“告警历史”确认后停止重复与升级提醒，级别变化会重新要求确认。需先启用邮件或 Webhook。</p>
@@ -1572,11 +1572,11 @@ function siteForm(x, pre){
   x = x || Object.assign({name:'', url:'https://', cert_warn:21, cert_crit:7, keyword:'', enabled:1, notify:1}, pre || {});
   let ov = null;                     // 1.6.3: overlap with cloud resources, settled once per form
   const d = M.dialog({title: isNew ? '添加网站' : '编辑网站', html:`
-    <div class="row2"><div class="field"><label for="w_name">名称</label><input class="input" id="w_name" value="${esc(x.name)}" placeholder="如 官网 / 监控平台"></div>
-      <div class="field"><label for="w_kw">页面关键字（可选）</label><input class="input" id="w_kw" value="${esc(x.keyword)}" placeholder="页面中必须出现的文字"></div></div>
+    <div class="row2"><div class="field"><label for="w_name">名称</label><input class="input" id="w_name" value="${esc(x.name)}"></div>
+      <div class="field"><label for="w_kw">页面关键字（可选）</label><input class="input" id="w_kw" value="${esc(x.keyword)}"></div></div>
     ${groupField('w_group', x.group_id)}
     ${tenantField('w_tenant', x.tenant_id, W.tenants)}
-    <div class="field"><label for="w_url">网址</label><input class="input mono" id="w_url" value="${esc(x.url)}" placeholder="https://www.example.com/"></div>
+    <div class="field"><label for="w_url">网址</label><input class="input mono" id="w_url" value="${esc(x.url)}"></div>
     <div class="field"><label>监控指标</label><div class="btn-group">
       <label class="check"><input type="checkbox" checked disabled> 可用性（HTTP 状态、响应时间）</label>
       <label class="check"><input type="checkbox" id="w_kwon" ${x.keyword ? 'checked' : ''}> 页面关键字</label>
@@ -1647,8 +1647,8 @@ async function brandingSection(){
   const b = r.branding, d = r.defaults, L = r.limits;
   let logo = null;                                   // null = 不变，'' = 恢复默认，data: = 新图片
   const field = (k, ph, multi) => multi
-    ? `<textarea class="input" id="br_${k}" rows="3" maxlength="${L[k]}" placeholder="${esc(ph)}" data-i18n-skip>${esc(b[k])}</textarea>`
-    : `<input class="input" id="br_${k}" maxlength="${L[k]}" value="${esc(b[k])}" placeholder="${esc(ph)}" data-i18n-skip>`;
+    ? `<textarea class="input" id="br_${k}" rows="3" maxlength="${L[k]}" data-i18n-skip>${esc(b[k])}</textarea>`
+    : `<input class="input" id="br_${k}" maxlength="${L[k]}" value="${esc(b[k])}" data-i18n-skip>`;
   host.innerHTML = `<div class="section-head"><h2>品牌与外观</h2>
       <div class="tools"><button class="btn" type="button" id="brReset">恢复默认</button></div></div>
     <div class="panel panel-pad brand-form">
@@ -1662,7 +1662,7 @@ async function brandingSection(){
         <select class="input" id="br_theme" style="max-width:240px">${Object.keys(M.THEMES).map(k=>`<option value="${k}" ${b.theme_default === k ? 'selected' : ''}>${M.THEMES[k]}</option>`).join('')}</select>
         <span class="dim">没有自己选择风格的账号和登录页使用这个风格；每个人可以在“个人设置”里改成自己喜欢的</span></div>
       <div class="field"><label for="br_notify_tag">通知标签</label>
-        <input class="input" id="br_notify_tag" maxlength="${L.notify_tag}" value="${esc(b.notify_tag)}" placeholder="${esc(d.notify_tag)}" data-i18n-skip style="max-width:240px">
+        <input class="input" id="br_notify_tag" maxlength="${L.notify_tag}" value="${esc(b.notify_tag)}" data-i18n-skip style="max-width:240px">
         <span class="dim">告警、周报、测试通知等标题开头【】里的文字</span></div>
       <div class="field"><label>Logo</label>
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
@@ -2105,7 +2105,7 @@ async function loadHistory(){
 function ackForm(sid, key){
   const d = M.dialog({title:'确认告警', html:`
     <p>确认表示你已接手处理。该告警的后续重复提醒和超时升级将停止，恢复通知不受影响；级别变化后需要重新确认。</p>
-    <div class="field"><label for="ack_note">处理备注（可选）</label><textarea class="input" id="ack_note" rows="3" maxlength="200" placeholder="如：已联系值班人员，正在重启服务"></textarea></div>
+    <div class="field"><label for="ack_note">处理备注（可选）</label><textarea class="input" id="ack_note" rows="3" maxlength="200"></textarea></div>
     <div class="form-err" id="ack_err"></div>`, buttons:[{label:'取消'}, {label:'确认接手', cls:'primary', onClick:async(dd, btn)=>{
       btn.disabled = true;
       try{
@@ -2138,7 +2138,7 @@ async function maintForm(target){
     <div class="field"><label for="mt_target">对象</label><select class="input" id="mt_target">${HX.targets.map(t=>`<option value="${esc(t.id)}" ${t.id===target?'selected':''}>${esc(t.name)}</option>`).join('')}</select></div>
     <div class="row2"><div class="field"><label for="mt_start">开始</label><input class="input" id="mt_start" type="datetime-local" value="${local(new Date())}"></div>
       <div class="field"><label for="mt_len">时长</label><select class="input" id="mt_len"><option value="30">30 分钟</option><option value="60" selected>1 小时</option><option value="120">2 小时</option><option value="240">4 小时</option><option value="480">8 小时</option><option value="1440">1 天</option></select></div></div>
-    <div class="field"><label for="mt_reason">原因</label><input class="input" id="mt_reason" maxlength="200" placeholder="如：系统升级、重启、迁移"></div>
+    <div class="field"><label for="mt_reason">原因</label><input class="input" id="mt_reason" maxlength="200"></div>
     <p class="muted" style="font-size:12px;margin:0">维护期间告警照常显示和记录，但不发通知；结束时仍未恢复的告警会立即通知。可随时提前结束。</p>
     <div class="form-err" id="mt_err"></div>`,
     buttons:[{label:'取消'}, {label:'确定', cls:'primary', onClick: async (dd, btn)=>{
@@ -2221,7 +2221,7 @@ function showScimToken(r, rotated){
 }
 function onAddScim(){
   const d = M.dialog({title:'新建 SCIM 令牌', html:`
-    <div class="field"><label for="scimName">令牌名称</label><input class="input" id="scimName" maxlength="32" placeholder="例如 okta-prod"></div>
+    <div class="field"><label for="scimName">令牌名称</label><input class="input" id="scimName" maxlength="32"></div>
     ${scimExpiresField('scimDays')}<div class="form-err" id="scimErr"></div>`,
     buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick:async (dd, btn)=>{
       const name = dd.body.querySelector('#scimName').value.trim(), expires_days = Number(dd.body.querySelector('#scimDays').value);
@@ -2367,10 +2367,10 @@ function userForm(u){
     <div class="field"><label for="u_src">登录方式</label><select class="input" id="u_src">
       ${Object.keys(AUTH_SRC).map(k=>`<option value="${k}" ${(u.auth_source || 'local') === k ? 'selected' : ''}>${AUTH_SRC[k]}</option>`).join('')}</select>
       <span class="hint">域账号 / RADIUS 由对应系统校验密码，平台不保存其密码；无论哪种方式都可以另外绑定第三方账号</span></div>
-    <div class="field" id="u_extF"><label for="u_ext">目录 / RADIUS 登录名</label><input class="input mono" id="u_ext" maxlength="200" value="${esc(u.ext_name || '')}" placeholder="留空 = 与用户名相同，例如 kai.fu 或 kai.fu@corp.com" spellcheck="false" data-i18n-skip></div>
-    <div class="field"><label for="u_email">邮箱</label><input class="input" id="u_email" type="email" maxlength="200" value="${esc(u.email || '')}" placeholder="用于第三方账号按邮箱自动绑定（可选）" data-i18n-skip></div>
+    <div class="field" id="u_extF"><label for="u_ext">目录 / RADIUS 登录名</label><input class="input mono" id="u_ext" maxlength="200" value="${esc(u.ext_name || '')}" spellcheck="false" data-i18n-skip></div>
+    <div class="field"><label for="u_email">邮箱</label><input class="input" id="u_email" type="email" maxlength="200" value="${esc(u.email || '')}" data-i18n-skip></div>
     ${isNew ? `<div id="u_pwF">${pwField('u_pw', '初始密码')}</div>` : `<label class="check" style="margin-bottom:14px"><input type="checkbox" id="u_enabled" ${u.enabled?'checked':''}> 启用此账号</label>`}
-    <div class="field"><label for="u_note">备注</label><input class="input" id="u_note" maxlength="200" value="${esc(u.note||'')}" placeholder="如 使用人、用途"></div>
+    <div class="field"><label for="u_note">备注</label><input class="input" id="u_note" maxlength="200" value="${esc(u.note||'')}"></div>
     <div class="form-err" id="u_err"></div>`});
   const q = sel => d.body.querySelector(sel);
   const syncRole = ()=>{ q('#u_scopeF').hidden = q('#u_role').value === 'admin'; };
@@ -2446,7 +2446,7 @@ M.views.audit = {
         <div class="tools"><select class="input" id="auditDays" aria-label="时间范围">
           <option value="0" selected>全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option>
           <option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
-        <input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <input class="input search" id="auditSearch" type="search">
         <button class="btn" type="button" id="auditExport">导出 CSV</button>
         <button class="btn" type="button" id="auditRefresh">刷新</button></div></div>
         <div class="panel table-wrap" id="auditTable"></div>
@@ -2588,7 +2588,7 @@ function mfaAction(act, box, cred){
     ${act === 'rebind' && !graceOk ? '<p class="muted" style="margin:0 0 10px">先用当前的验证码、恢复码或通行密钥确认身份，再扫描新的二维码。</p>' : ''}
     ${act === 'reset-request' ? '<p class="muted" style="margin:0 0 10px">输入密码后会通知管理员（操作日志、账号列表和告警通知渠道）。管理员核实是你本人后重置，你再重新登录绑定即可。</p>' : ''}
     ${act === 'disable' || act === 'pk-delete' ? '<div class="callout danger">移除后不能再用它登录。</div>' : ''}
-    ${act === 'pk-add' ? `<div class="field"><label for="pk_name">名称（便于区分）</label><input class="input" id="pk_name" maxlength="60" placeholder="如：办公室电脑 Windows Hello / iPhone / YubiKey"></div>` : ''}
+    ${act === 'pk-add' ? `<div class="field"><label for="pk_name">名称（便于区分）</label><input class="input" id="pk_name" maxlength="60"></div>` : ''}
     <div class="field"><label for="m_pw">控制台密码</label><input class="input" id="m_pw" type="password" autocomplete="current-password"></div>
     ${M.ME.mfa && !graceOk ? M.stepUpHtml() : ''}
     <div class="form-err" id="m_err"></div>`,
@@ -2686,7 +2686,7 @@ M.views.account = {
       <div class="panel" id="ssoPanel" style="margin-bottom:18px"><div class="empty">加载中…</div></div>
       <div class="section-head"><h2>AI 助手昵称</h2></div>
       <div class="panel panel-pad" style="margin-bottom:18px">
-        <div class="ai-nick-row"><input class="input" id="a_ainame" maxlength="20" placeholder="${esc(M.ME.ai_name_default || 'AI 助手')}" value="${esc(M.ME.ai_name_own)}" data-i18n-skip>
+        <div class="ai-nick-row"><input class="input" id="a_ainame" maxlength="20" value="${esc(M.ME.ai_name_own)}" data-i18n-skip>
           <button class="btn" type="button" id="a_ainame_save">保存</button></div>
         <p class="muted" style="font-size:12px;margin-top:8px">给你的 AI 助手起个名字，对话里它会用这个名字自称；留空使用平台默认名称。只影响你自己。</p></div>
       ${M.ME.auth_source !== 'local' ? `<div class="section-head"><h2>密码</h2></div>
@@ -2726,31 +2726,34 @@ M.views.account = {
 };
 
 /* ============================== 监控 Agent（1.7） ============================== */
-const HA = {el:null, data:null, install:{}};
+const HAU = {el:null, data:null, install:{}};
 M.views.hostagent = {
-  async enter(el){ HA.el = el; await haLoad(); }
+  async enter(el){ HAU.el = el; await haLoad(); }
 };
 async function haLoad(){
   const r = await guard(()=>M.api('/api/admin/hostagent'));
   if(!r) return;
-  HA.data = r; HA.install = r.install || {}; haRender();
+  HAU.data = r; HAU.install = r.install || {}; haRender();
 }
 function haState(a){
   if(a.revoked) return '<span class="badge err">已吊销</span>';
   return a.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">未上报</span>';
 }
 function haCmd(label, key, placeholder){
-  const text = (HA.install[key] || '').replace(/__TOKEN__/g, placeholder);
+  const text = (HAU.install[key] || '').replace(/__TOKEN__/g, placeholder);
   return `<div class="field"><label>${label}</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(text)}</code>
     <button class="btn" type="button" data-copy="${key}">复制</button></div></div>`;
 }
 function haRender(){
-  const r = HA.data;
+  const r = HAU.data;
   const tokRows = (r.tokens || []).map(t=>{
     const st = t.active ? '<span class="badge ok">可用</span>' : t.revoked ? '<span class="badge muted">已吊销</span>'
       : t.expired ? '<span class="badge muted">已过期</span>' : '<span class="badge muted">已用完</span>';
+    const bound = t.server_id
+      ? `<span class="sub">${t.server_exists === false ? '绑定对象已删除' : '绑定：' + esc(t.server_name || t.server_id)}</span>`
+      : '<span class="sub">通用令牌</span>';
     return `<tr>
-      <td data-l="名称">${esc(t.name || '')}</td>
+      <td data-l="名称">${esc(t.name || '')}${bound}</td>
       <td data-l="状态">${st}</td>
       <td data-l="创建">${M.fmtFull(t.created_at)}<span class="sub">${esc(t.created_by || '')}</span></td>
       <td data-l="有效期至">${t.expires ? M.fmtFull(t.expires) : '长期'}</td>
@@ -2769,13 +2772,14 @@ function haRender(){
       ${a.server_enabled === 0 ? '<span class="badge muted">已停用</span>' : ''}
       ${a.revoked ? `<button class="btn sm ghost danger" type="button" data-agent-del="${esc(a.id)}">删除</button>` : `<button class="btn sm danger" type="button" data-agent="${esc(a.id)}">吊销密钥</button>`}
     </div></td></tr>`).join('');
-  HA.el.innerHTML = `
+  HAU.el.innerHTML = `
     <div class="section"><div class="section-head"><h2>接入令牌</h2>
       <div class="tools"><button class="btn primary" type="button" id="haNew">＋ 生成接入令牌</button></div></div>
       <div class="panel table-wrap"><table class="tbl stack">
         <thead><tr><th>名称</th><th>状态</th><th>创建</th><th>有效期至</th><th>已用</th><th class="actions">操作</th></tr></thead>
         <tbody>${tokRows || '<tr><td colspan="6" class="empty">还没有接入令牌。生成后把安装命令贴到被监控服务器上执行即可。</td></tr>'}</tbody></table></div>
-      <p class="muted" style="font-size:12px;margin-top:8px">令牌只在生成时显示一次，平台只保存哈希。默认 24 小时有效、可安装 1 台；一台服务器一个令牌，用完或过期后重新生成。</p>
+      <p class="muted" style="font-size:12px;margin-top:8px">令牌只在生成时显示一次，平台只保存哈希。默认 24 小时有效、可安装 1 台；一台服务器一个令牌，用完或过期后重新生成。
+        仍可用的令牌需先“吊销”再“删除”；删除对应监控对象时，其 Agent 记录和绑定令牌会自动清理。</p>
     </div>
     <div class="section"><div class="section-head"><h2>安装 Agent</h2></div>
       <div class="panel panel-pad">
@@ -2785,7 +2789,7 @@ function haRender(){
         ${haCmd('Linux / FreeBSD / macOS · 平台拉取（Agent 监听 9100）', 'linux_pull', '<令牌>')}
         ${haCmd('Windows Server 2016 及以上 · 管理员 PowerShell', 'windows', '<令牌>')}
         <details class="dev-more"><summary>离线安装（服务器不能访问外网）</summary>
-          <pre class="mono db-example">${esc((HA.install.offline || '').replace(/__TOKEN__/g, '<令牌>'))}</pre></details>
+          <pre class="mono db-example">${esc((HAU.install.offline || '').replace(/__TOKEN__/g, '<令牌>'))}</pre></details>
         <div class="callout" style="margin-top:10px">Agent 只读采集，不需要给平台开 SSH 账号或数据库只读账号；采集结果用 HTTPS 上报（失败时本地暂存、恢复后补发）。
           拉取模式由平台每 5 分钟来取一次，请只在可信网络 / VPN 内使用，并在防火墙上限制来源地址。</div>
       </div></div>
@@ -2794,36 +2798,37 @@ function haRender(){
         <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
         <tbody>${agentRows || '<tr><td colspan="7" class="empty">还没有 Agent 接入。生成接入令牌并安装后，这里会自动出现。</td></tr>'}</tbody></table></div>
       <p class="muted" style="font-size:12px;margin-top:8px">Agent 注册时会自动在“监控对象”里建一条记录，总览、历史、告警、周报、分组权限都与其他服务器一样使用。
-        “未上报”超过 2 个采集周期会显示为离线并触发告警。</p>
+        “未上报”超过 2 个采集周期会显示为离线并触发告警。在用 Agent 需先“吊销密钥”才能“删除”记录；
+        删除对应监控对象时，Agent 记录和绑定令牌会自动清理。</p>
     </div>`;
-  HAZ.el.querySelector('#haNew').addEventListener('click', haNewToken);
-  HAZ.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
-    const text = (HA.install[b.dataset.copy] || '').replace(/__TOKEN__/g, '<令牌>');
+  HAU.el.querySelector('#haNew').addEventListener('click', haNewToken);
+  HAU.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
+    const text = (HAU.install[b.dataset.copy] || '').replace(/__TOKEN__/g, '<令牌>');
     if(text) copyText(text);
   }));
-  HAZ.el.querySelectorAll('[data-tok]').forEach(b=>b.addEventListener('click', async ()=>{
-    if(!await M.confirmDlg('吊销接入令牌', '吊销后不能再用于安装新 Agent；已经安装的 Agent 不受影响。', '吊销', true)) return;
+  HAU.el.querySelectorAll('[data-tok]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('吊销接入令牌', '吊销后不能再用于安装新 Agent；已经安装的 Agent 不受影响。吊销后可删除该令牌记录。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tok + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
-  HAZ.el.querySelectorAll('[data-tok-del]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAU.el.querySelectorAll('[data-tok-del]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('删除接入令牌', '删除后该已失效令牌记录将从列表中移除，不影响已安装的 Agent。确定删除？', '删除', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tokDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
-  HAZ.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
-    if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；需要重新生成接入令牌、重新安装 Agent 才能恢复。', '吊销', true)) return;
+  HAU.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；吊销后可删除该 Agent 记录，需要恢复时请重新生成令牌并安装。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
-  HAZ.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAU.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('删除 Agent 记录', '删除后该 Agent 接入记录将被移除，不影响监控对象和历史数据；需要重新接入时请生成新令牌并重新安装。', '删除', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agentDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
-  HAZ.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
+  HAU.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
     location.hash = '#/servers?edit=' + encodeURIComponent(b.dataset.open);
   }));
 }
 function haNewToken(){
   const d = M.dialog({title:'生成接入令牌', html:`
-    <div class="field"><label for="ha_name">用途备注</label><input class="input" id="ha_name" maxlength="40" placeholder="如 生产 Web 服务器"></div>
+    <div class="field"><label for="ha_name">用途备注</label><input class="input" id="ha_name" maxlength="40"></div>
     <div class="row2">
       <div class="field"><label for="ha_hours">有效期（小时）</label><input class="input" id="ha_hours" type="number" min="1" max="2160" value="24"></div>
       <div class="field"><label for="ha_uses">可安装台数</label><input class="input" id="ha_uses" type="number" min="1" max="50" value="1">
@@ -2885,7 +2890,7 @@ M.views.custom = {
         收到的定制包在下方导入，先预览确认，再应用到系统。也可以直接让 AI 助手一次性生成。</div>
       <div class="custom-grid" style="margin-top:12px">
         <div class="custom-card"><h3>1. 选择系统</h3>
-          <div class="field"><input class="input" id="cusQ" type="search" placeholder="按名称 / ID / 分组筛选" autocomplete="off"></div>
+          <div class="field"><input class="input" id="cusQ" type="search" autocomplete="off"></div>
           <div class="btn-group" style="margin:6px 0">
             <button class="btn sm" type="button" id="cusAll">全选</button>
             <button class="btn sm" type="button" id="cusNone">全不选</button>
@@ -2895,7 +2900,7 @@ M.views.custom = {
         <div class="custom-card"><h3>2. 生成选项</h3>
           <p class="hint" style="margin:0 0 8px">每个系统后面可以分别勾选“大屏”和“孪生”；只生成其中一种也可以。</p>
           <div class="field"><label for="cusTitle">大屏主标题</label>
-            <input class="input" id="cusTitle" placeholder="留空使用默认标题" data-tip="显示在大屏顶部，例如“XX 单位运行监控中心”。"></div>
+            <input class="input" id="cusTitle" data-tip="显示在大屏顶部，例如“XX 单位运行监控中心”。"></div>
           <div class="row2">
             <div class="field"><label for="cusTheme">主题</label><select class="input" id="cusTheme">
               <option value="auto">跟随品牌与外观</option><option value="cyan">深空青蓝</option><option value="violet">赛博紫青</option>
@@ -2903,9 +2908,9 @@ M.views.custom = {
             <div class="field"><label for="cusRefresh">刷新秒数</label><input class="input" id="cusRefresh" type="number" min="10" max="600" value="30"></div>
           </div>
           <div class="field"><label for="cusContact">联系人 / 联系方式</label>
-            <input class="input" id="cusContact" placeholder="方便我们确认现场情况" data-tip="选填，会写进定制包，只有收到文件的人能看到。"></div>
+            <input class="input" id="cusContact" data-tip="选填，会写进定制包，只有收到文件的人能看到。"></div>
           <div class="field"><label for="cusNotes">补充说明</label>
-            <textarea class="input" id="cusNotes" rows="2" placeholder="例如电视分辨率、要突出的系统、机房机柜数量" data-tip="选填，例如现场屏幕分辨率、机柜数量、希望重点展示的系统。"></textarea></div>
+            <textarea class="input" id="cusNotes" rows="2" data-tip="选填，例如现场屏幕分辨率、机柜数量、希望重点展示的系统。"></textarea></div>
           <div class="btn-group" style="margin-top:10px">
             <button class="btn primary" type="button" id="cusExport">导出定制包</button>
             <button class="btn" type="button" id="cusAi">让 AI 生成</button>
@@ -3017,7 +3022,7 @@ M.views.logs = {
               <button class="btn" type="button" id="lgGo">查询</button></div></div>
           <div class="stat-row" id="lgStats"></div>
           <div class="hist-filters">
-            <input class="input" id="lgQ" placeholder="关键词，如 upstream timed out" aria-label="关键词" style="min-width:220px">
+            <input class="input" id="lgQ" aria-label="关键词" style="min-width:220px">
             <select class="input" id="lgSource" aria-label="来源"><option value="">全部来源</option></select>
             <select class="input" id="lgLevel" aria-label="级别"><option value="">全部级别</option></select>
             <select class="input" id="lgHours" aria-label="时间范围"><option value="1">最近 1 小时</option>
@@ -3025,8 +3030,8 @@ M.views.logs = {
               <option value="72">最近 3 天</option><option value="168">最近 7 天</option></select>
           </div>
           <div class="hist-filters" style="margin-top:8px">
-            <input class="input mono" id="lgTraceId" placeholder="Trace ID（16–32 位十六进制）" aria-label="Trace ID" style="min-width:260px">
-            <input class="input mono" id="lgSpanId" placeholder="Span ID（8–16 位十六进制）" aria-label="Span ID" style="min-width:240px">
+            <input class="input mono" id="lgTraceId" aria-label="Trace ID" style="min-width:260px">
+            <input class="input mono" id="lgSpanId" aria-label="Span ID" style="min-width:240px">
             <span class="hint">可按上报属性或日志正文中的 trace_id / span_id 关联检索</span>
           </div>
           <div class="panel table-wrap" id="lgTable"></div>
@@ -3055,10 +3060,10 @@ M.views.logs = {
             <div class="tools"><button class="btn primary" type="button" id="lgRuleNew">＋ 新建规则</button></div></div>
           <div class="panel" id="lgRuleForm" hidden style="padding:12px;margin-bottom:10px">
             <div class="hist-filters">
-              <input class="input" id="lgRuleName" placeholder="规则名称，如 Nginx 5xx 突增" aria-label="规则名称" style="min-width:200px">
-              <input class="input" id="lgRuleSource" placeholder="来源（可留空）" aria-label="来源" style="max-width:150px">
+              <input class="input" id="lgRuleName" aria-label="规则名称" style="min-width:200px">
+              <input class="input" id="lgRuleSource" aria-label="来源" style="max-width:150px">
               <select class="input" id="lgRuleLevel" aria-label="级别"><option value="">全部级别</option></select>
-              <input class="input" id="lgRuleKeyword" placeholder="关键词（可留空）" aria-label="关键词" style="max-width:160px">
+              <input class="input" id="lgRuleKeyword" aria-label="关键词" style="max-width:160px">
               <select class="input" id="lgRuleWindow" aria-label="统计窗口"><option value="60">1 分钟</option>
                 <option value="300" selected>5 分钟</option><option value="900">15 分钟</option><option value="3600">1 小时</option></select>
               <input class="input" id="lgRuleThreshold" type="number" min="1" max="100000" value="10" aria-label="命中条数" style="max-width:90px">
@@ -3190,14 +3195,14 @@ function logTargetForm(target){
   const d = M.dialog({title:isNew ? '新建日志采集目标' : '编辑日志采集目标', wide:true, html:`
     <div class="row2"><div class="field"><label for="lgTargetServer">服务器</label><select class="input" id="lgTargetServer">
       ${LOGS.servers.map(s=>`<option value="${esc(s.id)}" ${s.id === cur.server_id ? 'selected' : ''}>${esc(s.name)}（${esc(s.id)}）</option>`).join('')}</select></div>
-      <div class="field"><label for="lgTargetName">目标名称</label><input class="input" id="lgTargetName" maxlength="60" value="${esc(cur.name)}" placeholder="例如 nginx-error">
+      <div class="field"><label for="lgTargetName">目标名称</label><input class="input" id="lgTargetName" maxlength="60" value="${esc(cur.name)}">
         <span class="hint">最终日志来源为 服务器ID/目标名称</span></div></div>
     <div class="row2"><div class="field"><label for="lgTargetKind">采集类型</label><select class="input" id="lgTargetKind">
       <option value="file" ${cur.kind === 'file' ? 'selected' : ''}>文件</option><option value="container" ${cur.kind === 'container' ? 'selected' : ''}>容器</option></select></div>
       <div class="field"><label for="lgTargetLines">单轮最多读取行数</label><input class="input" id="lgTargetLines" type="number" min="1" max="2000" value="${cur.max_lines || 200}"></div></div>
-    <div class="field" id="lgTargetPathField"><label for="lgTargetPath">日志文件绝对路径</label><input class="input mono" id="lgTargetPath" maxlength="512" value="${esc(cur.path)}" placeholder="/var/log/nginx/error.log" data-i18n-skip>
+    <div class="field" id="lgTargetPathField"><label for="lgTargetPath">日志文件绝对路径</label><input class="input mono" id="lgTargetPath" maxlength="512" value="${esc(cur.path)}" data-i18n-skip>
       <span class="hint">不能使用相对路径、.. 或 shell 特殊字符</span></div>
-    <div class="field" id="lgTargetContainerField"><label for="lgTargetContainer">容器名称或 ID</label><input class="input mono" id="lgTargetContainer" maxlength="128" value="${esc(cur.container)}" placeholder="nginx" data-i18n-skip></div>
+    <div class="field" id="lgTargetContainerField"><label for="lgTargetContainer">容器名称或 ID</label><input class="input mono" id="lgTargetContainer" maxlength="128" value="${esc(cur.container)}" data-i18n-skip></div>
     <div class="row2"><div class="field"><label for="lgTargetInclude">包含正则（可选）</label><input class="input mono" id="lgTargetInclude" maxlength="200" value="${esc(cur.include)}" data-i18n-skip></div>
       <div class="field"><label for="lgTargetExclude">排除正则（可选）</label><input class="input mono" id="lgTargetExclude" maxlength="200" value="${esc(cur.exclude)}" data-i18n-skip></div></div>
     <label class="chk"><input type="checkbox" id="lgTargetEnabled" ${cur.enabled ? 'checked' : ''}> 启用采集</label>
@@ -3489,10 +3494,10 @@ function tenantForm(t){
   const isNew = !t;
   t = t || {name:'', note:'', quota:0, notify_email:'', enabled:true};
   const d = M.dialog({title:isNew ? '新建租户' : '编辑租户：' + t.name, html:`
-    <div class="field"><label for="tnName">租户名称</label><input class="input" id="tnName" maxlength="60" value="${esc(t.name)}" placeholder="如 客户 A / 华东事业部"></div>
+    <div class="field"><label for="tnName">租户名称</label><input class="input" id="tnName" maxlength="60" value="${esc(t.name)}"></div>
     <div class="row2"><div class="field"><label for="tnQuota">对象配额（0 = 不限）</label><input class="input" id="tnQuota" type="number" min="0" max="1000000" value="${t.quota}">
       <span class="hint">服务器 / 设备与网站合计，超出时明确拒绝新增或移入</span></div>
-      <div class="field"><label for="tnEmail">告警通知邮箱</label><input class="input" id="tnEmail" type="email" maxlength="200" value="${esc(t.notify_email)}" placeholder="留空沿用全局收件人"></div></div>
+      <div class="field"><label for="tnEmail">告警通知邮箱</label><input class="input" id="tnEmail" type="email" maxlength="200" value="${esc(t.notify_email)}"></div></div>
     <div class="field"><label for="tnNote">备注</label><input class="input" id="tnNote" maxlength="200" value="${esc(t.note)}"></div>
     <label class="check"><input type="checkbox" id="tnEnabled" ${t.enabled ? 'checked' : ''}> 允许该租户账号登录和接收新对象</label>
     <div class="form-err" id="tnErr"></div>`,
@@ -3537,7 +3542,7 @@ M.views.restore = {
               <b>不修改生产数据库与 vault.key</b>。预检有必需项失败时不会继续，并写明缺什么。</p>
             <div class="row3">
               <div class="field"><label for="rsBackup">选择备份</label><select class="input" id="rsBackup"></select></div>
-              <div class="field"><label for="rsKey">vault.key（可选）</label><input class="input mono" id="rsKey" type="password" autocomplete="off" placeholder="64 位十六进制，留空用服务器上的">
+              <div class="field"><label for="rsKey">vault.key（可选）</label><input class="input mono" id="rsKey" type="password" autocomplete="off">
                 <span class="hint" id="rsKeyHint"></span></div>
               <div class="field"><label class="hint" style="display:block">操作</label>
                 <div class="btn-group"><button class="btn" type="button" id="rsPrecheck">恢复预检</button>
@@ -3869,7 +3874,7 @@ async function onTraceTokens(){
 async function traceTokenForm(){
   if(await ensureTraceTenants() === null) return;
   const d = M.dialog({title:'新建 Trace 接入令牌', html:`
-    <div class="field"><label for="trTokenName">令牌名称</label><input class="input" id="trTokenName" maxlength="32" placeholder="例如 otel-prod">
+    <div class="field"><label for="trTokenName">令牌名称</label><input class="input" id="trTokenName" maxlength="32">
       <span class="hint">1–32 个字母、数字、中文或 _ -</span></div>
     ${tenantField('trTokenTenant', 0, TRC.tenants || [])}
     <p class="muted" style="font-size:12px">令牌同时用于 /v1/traces 与 /v1/metrics；租户归属由令牌决定，上报内容不能覆盖。</p>
@@ -4165,7 +4170,7 @@ function editReport(def){
   const dlg = M.dialog({title: def ? '编辑报表：' + def.name : '新建报表', wide:true, html:`
     <div class="row2">
       <div class="field"><label for="rp_name">报表名称</label>
-        <input class="input" id="rp_name" maxlength="60" value="${esc(cur.name)}" placeholder="如 每周运维报表"></div>
+        <input class="input" id="rp_name" maxlength="60" value="${esc(cur.name)}"></div>
       <div class="field"><label for="rp_days">时间范围（天）</label>
         <input class="input" id="rp_days" type="number" min="1" max="365" value="${cur.days}">
         <span class="hint">统计最近 N 天，1–365</span></div>
@@ -4178,7 +4183,7 @@ function editReport(def){
       <span class="hint">至少选一项；每一块都复用控制台同一份数据接口</span></div>
     <div class="row2">
       <div class="field"><label for="rp_to">收件人（可选）</label>
-        <input class="input" id="rp_to" value="${esc((cur.recipients || []).join(', '))}" placeholder="留空则用「告警与通知」里的通道">
+        <input class="input" id="rp_to" value="${esc((cur.recipients || []).join(', '))}">
         <span class="hint">多个邮箱用逗号分隔，最多 10 个</span></div>
       <div class="field"><label>附件格式</label>
         <div class="radio-row">${Object.keys(c.formats || {}).map(f=>

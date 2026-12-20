@@ -200,9 +200,13 @@ def issue_token(conn, name, hours=24, uses=1, created_by="", server_id=""):
 def list_tokens(conn):
     now = int(time.time())
     out = []
-    for r in conn.execute("SELECT * FROM agent_tokens ORDER BY created_at DESC LIMIT 100"):
+    for r in conn.execute("SELECT t.*, s.id AS linked_server_id, s.name AS server_name "
+                          "FROM agent_tokens t LEFT JOIN servers s ON s.id=t.server_id "
+                          "ORDER BY t.created_at DESC LIMIT 100"):
         d = dict(r)
         d.pop("token_hash", None)
+        d["server_exists"] = bool(not d.get("server_id") or d.get("linked_server_id"))
+        d.pop("linked_server_id", None)
         d["expired"] = bool(d.get("expires") and d["expires"] < now)
         d["exhausted"] = d["used"] >= d["uses"]
         d["active"] = not (d["revoked"] or d["expired"] or d["exhausted"])
@@ -221,7 +225,7 @@ def revoke_token(conn, tid):
 
 
 def delete_token(conn, tid):
-    """删除已吊销、已过期或已用完的接入令牌；仍可用的令牌必须先吊销。"""
+    """删除已吊销、已过期、已用完或绑定对象已删除的令牌；仍可用的令牌必须先吊销或先删除对应监控对象。"""
     if not RE_TID.match(str(tid or "")):
         raise AgentError(404, "令牌不存在")
     row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (tid,)).fetchone()
@@ -230,7 +234,13 @@ def delete_token(conn, tid):
     now = int(time.time())
     inactive = bool(row["revoked"] or (row["expires"] and row["expires"] < now) or row["used"] >= row["uses"])
     if not inactive:
-        raise AgentError(400, "只能删除已吊销、已过期或用完的令牌")
+        bound = _text(row.get("server_id") if hasattr(row, "get") else row["server_id"], 64)
+        orphan = bool(bound and not conn.execute("SELECT 1 FROM servers WHERE id=?", (bound,)).fetchone())
+        if not orphan:
+            if bound:
+                raise AgentError(400, "该令牌仍可使用并绑定了监控对象：请先吊销令牌后再删除；"
+                                      "如不再监控对应对象，也可先删除该监控对象，绑定令牌会自动清理")
+            raise AgentError(400, "该令牌仍可使用，请先吊销令牌后再删除")
     conn.execute("DELETE FROM agent_tokens WHERE id=?", (tid,))
     conn.commit()
     return True
@@ -562,14 +572,18 @@ def revoke_agent(conn, aid):
 
 
 def delete_agent(conn, aid):
-    """删除已吊销的 Agent 记录；监控对象（servers）和历史数据由控制台单独处理。"""
+    """删除已吊销的 Agent 记录；仍可用的 Agent 需先吊销密钥或先删除对应监控对象。"""
     if not RE_AGENT_ID.match(str(aid or "")):
         raise AgentError(404, "Agent 不存在")
-    row = conn.execute("SELECT revoked FROM agents WHERE id=?", (aid,)).fetchone()
+    row = conn.execute("SELECT revoked, server_id FROM agents WHERE id=?", (aid,)).fetchone()
     if not row:
         raise AgentError(404, "Agent 不存在")
     if not row["revoked"]:
-        raise AgentError(400, "只能删除已吊销的 Agent")
+        bound = _text(row["server_id"], 64)
+        orphan = bool(bound and not conn.execute("SELECT 1 FROM servers WHERE id=?", (bound,)).fetchone())
+        if not orphan:
+            raise AgentError(400, "该 Agent 仍在使用：请先吊销密钥后再删除；"
+                                  "如需彻底移除，请先在“监控对象”中删除对应对象，Agent 记录会自动清理")
     conn.execute("DELETE FROM agents WHERE id=?", (aid,))
     conn.commit()
     return True

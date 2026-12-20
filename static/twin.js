@@ -82,7 +82,7 @@ async function generate(btn){
   if(r){ M.toast(r.ids.length ? `已生成 ${r.ids.length} 个站点` : '没有需要新生成的站点'); overview(); }
 }
 function newSite(){
-  const d = M.dialog({title:'新建站点', html:`<div class="field"><label for="tn_name">站点名称</label><input class="input" id="tn_name" maxlength="40" placeholder="例如：布里斯班机房"></div>
+  const d = M.dialog({title:'新建站点', html:`<div class="field"><label for="tn_name">站点名称</label><input class="input" id="tn_name" maxlength="40"></div>
     <div class="field"><label for="tn_layout">展示方式</label><select class="input" id="tn_layout">${Object.keys(LAYOUT_LABEL).map(k => `<option value="${k}">${esc(LAYOUT_LABEL[k])}</option>`).join('')}</select>
       <span class="dim">四种设计好的全屏布局按模板创建，再在“布局数据”里改成自己的设备并关联监控对象；“自定义”用编辑器自由摆放</span></div>
     <div class="row2" id="tn_size"><div class="field"><label for="tn_w">宽（格）</label><input class="input" id="tn_w" type="number" min="8" max="120" value="24"></div>

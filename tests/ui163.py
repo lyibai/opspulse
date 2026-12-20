@@ -62,8 +62,8 @@ async def run():
         await pg.click("#clAdd")
         await pg.wait_for_selector("#cak_access_key_id")
         st = await pg.evaluate("""[!!document.querySelector('#cak_access_key_secret[type=password]'), document.getElementById('ca_refbox').hidden,
-          document.getElementById('ca_reg').placeholder, !document.getElementById('dlgAi').hidden]""")
-        check("aliyun key fields (secret is a password input), reference box hidden, regions auto, AI button", st[0] and st[1] and "自动" in st[2] and st[3], st)
+          !document.getElementById('ca_reg').placeholder, !document.getElementById('dlgAi').hidden]""")
+        check("aliyun key fields (secret is a password input), reference box hidden, regions no placeholder, AI button", st[0] and st[1] and st[2] and st[3], st)
         await pg.select_option("#ca_prov", "oci")
         check("OCI: multiline private key", await pg.evaluate("!!document.querySelector('textarea#cak_private_key')"))
         await pg.select_option("#ca_prov", "aliyun")

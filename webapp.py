@@ -5257,8 +5257,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 conn.execute("DELETE FROM servers WHERE id=?", (sid,))
                 conn.execute("DELETE FROM alert_state WHERE server_id=?", (sid,))
-                if s["conn_type"] == "agent":                    # 1.7: 监控对象删了，Agent 记录一并清掉
-                    conn.execute("DELETE FROM agents WHERE server_id=?", (sid,))
+                # 1.7/2.47.2: 监控对象删了，关联的 Agent 记录和绑定接入令牌一并清掉
+                conn.execute("DELETE FROM agents WHERE server_id=?", (sid,))
+                conn.execute("DELETE FROM agent_tokens WHERE server_id=?", (sid,))
                 n = 0
                 if data.get("purge_history"):
                     n = conn.execute("DELETE FROM snapshots WHERE server_id=?", (sid,)).rowcount

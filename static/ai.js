@@ -900,7 +900,7 @@ async function decide(id, approve, btn, remember, ctx){
 
 function renameAssistant(){
   const d = M.dialog({title: '给 AI 助手起昵称', html: `<div class="field"><label for="ai_nick">昵称</label>
-      <input class="input" id="ai_nick" maxlength="20" value="${esc(M.ME.ai_name_own || '')}" placeholder="${esc(M.ME.ai_name_default || 'AI 助手')}" data-i18n-skip>
+      <input class="input" id="ai_nick" maxlength="20" value="${esc(M.ME.ai_name_own || '')}" data-i18n-skip>
       <span class="hint">只影响你自己；留空使用平台默认名称</span></div><div class="form-err" id="ai_nick_err"></div>`,
     buttons: [{label: '取消'}, {label: '保存', cls: 'primary', onClick: async (dd, b)=>{
       const v = dd.body.querySelector('#ai_nick').value.trim(); b.disabled = true;
@@ -992,7 +992,7 @@ function renderSettings(){
   main.innerHTML = `<div class="ai-settings">
     <div class="section-head"><h2>AI 助手设置</h2><div class="tools"><button type="button" class="btn sm" data-back>返回对话</button></div></div>
     <label class="check" style="font-size:14px"><input type="checkbox" id="ai_on" ${c.enabled ? 'checked' : ''}> <b>启用 AI 助手</b></label>
-    <div class="field" style="max-width:320px"><label for="ai_name">助手默认昵称</label><input class="input" id="ai_name" maxlength="20" value="${esc(c.name || '')}" placeholder="AI 助手" data-i18n-skip>
+    <div class="field" style="max-width:320px"><label for="ai_name">助手默认昵称</label><input class="input" id="ai_name" maxlength="20" value="${esc(c.name || '')}" data-i18n-skip>
       <span class="hint">留空用“AI 助手”；每个人还可以在对话页或“个人设置”里给自己的助手另起昵称</span></div>
     <label class="check"><input type="checkbox" id="ai_viewer" ${c.viewer ? 'checked' : ''}> 只读账号也可使用（只能执行只读命令）</label>
     <label class="check"><input type="checkbox" id="ai_write" ${c.write ? 'checked' : ''}> 允许 AI 提出修改服务器的命令（是否需要确认见下方“确认与执行策略”）</label>
@@ -1115,18 +1115,18 @@ function editProfile(i){
       <div class="field"><label for="pf_kind">类型</label><select class="input" id="pf_kind">${opts}</select></div>
       <div class="field"><label for="pf_name">名称（便于区分）</label><input class="input" id="pf_name" maxlength="40" value="${esc(p.name || '')}"></div>
     </div>
-    <div class="field"><label for="pf_url">接口地址（Base URL，不含 /chat/completions）</label><input class="input mono" id="pf_url" value="${esc(p.base_url || '')}" placeholder="https://api.deepseek.com"></div>
+    <div class="field"><label for="pf_url">接口地址（Base URL，不含 /chat/completions）</label><input class="input mono" id="pf_url" value="${esc(p.base_url || '')}"></div>
     <div class="row2">
       <div class="field"><label for="pf_model">模型名称</label>
         <div class="input-btn"><select class="input mono" id="pf_msel" hidden aria-label="选择模型"></select>
-          <input class="input mono" id="pf_model" maxlength="100" value="${esc(p.model || '')}" placeholder="${esc(tt('先点“查询模型”，或手动输入', 'Press "List models" or type a name'))}">
+          <input class="input mono" id="pf_model" maxlength="100" value="${esc(p.model || '')}">
           <button type="button" class="btn sm" id="pf_list">查询模型</button></div>
-        <input class="input" id="pf_mfilter" hidden placeholder="${esc(tt('筛选模型…', 'Filter models…'))}" style="margin-top:6px">
+        <input class="input" id="pf_mfilter" hidden style="margin-top:6px">
         <span class="hint" id="pf_mhint">填好接口地址和 API Key 后点“查询模型”，从服务商返回的列表中选择；列表里没有的可以选“手动输入”。</span></div>
       <div class="field"><label for="pf_to">超时（秒）</label><input class="input" id="pf_to" type="number" min="10" max="600" value="${p.timeout || 120}"></div>
     </div>
     <div class="field"><label for="pf_key">API Key</label><input class="input mono" id="pf_key" type="password" autocomplete="new-password"
-      placeholder="${p.api_key_set ? esc(tt('已设置（留空保持不变）', 'Set (leave blank to keep)')) : esc(tt('本地模型可留空', 'May be blank for local models'))}">
+      placeholder="${p.api_key_set ? esc(tt('已设置（留空保持不变）', 'Set (leave blank to keep)')) : ''}">
       ${p.api_key_set ? '<label class="check"><input type="checkbox" id="pf_clear"> 清除已保存的 Key</label>' : ''}</div>
     <label class="check"><input type="checkbox" id="pf_tools" ${p.tools !== false ? 'checked' : ''}> 使用工具调用（读取监控数据、执行命令；模型不支持时取消勾选，只做问答和页面总结）</label>
     <label class="check"><input type="checkbox" id="pf_vision" ${p.vision ? 'checked' : ''}> 模型支持图片（多模态，例如 GPT-4o、GLM-4V、Qwen-VL、MiMo-VL）：对话里附带的图片会发给模型查看；不支持的模型请不要勾选，否则会报错</label>

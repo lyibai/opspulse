@@ -136,14 +136,14 @@ function fixScope(c){
 function tokenForm(){
   const accts = G.data.accounts, me = M.ME.username;
   const html = `
-    <div class="field"><label for="tk_name">名称</label><input class="input" id="tk_name" maxlength="40" placeholder="如 运维助手、值班机器人"></div>
+    <div class="field"><label for="tk_name">名称</label><input class="input" id="tk_name" maxlength="40"></div>
     <div class="field"><label for="tk_acct">代表的账号</label><select class="input" id="tk_acct">${accts.map(a=>`<option value="${esc(a.username)}" ${a.username === me ? 'selected' : ''}>${esc(a.username)}（${a.role === 'admin' ? '管理员' : '只读'}）</option>`).join('')}</select>
       <span class="hint">AI 的操作记在这个账号名下，能看到的范围与该账号相同；建议为 AI 单独建一个账号</span></div>
     <div class="field"><label>权限</label>${SCOPES.map(s=>`<label class="chk"><input type="checkbox" data-scope="${s[0]}" ${s[0] === 'read' ? 'checked disabled' : ''}> <b>${s[1]}</b> <span class="dim">${s[2]}</span></label>`).join('')}</div>
     <div class="field" id="tk_ccWrap" hidden><label class="chk"><input type="checkbox" id="tk_cc"> 允许在 AI 对话中确认变更申请</label>
       <span class="hint">开启后，管理员可以在对话中把自己的账号和验证器 App 当前的 6 位验证码告诉 AI 来确认；关闭时只能在本页确认</span></div>
     <div class="field"><label for="tk_days">有效期（天，0 为不过期）</label><input class="input" id="tk_days" type="number" min="0" max="730" value="90"></div>
-    <div class="field"><label for="tk_ips">只允许这些来源 IP（可选，每行一个，可用网段）</label><textarea class="input mono" id="tk_ips" rows="2" placeholder="203.0.113.10&#10;10.0.0.0/24"></textarea></div>
+    <div class="field"><label for="tk_ips">只允许这些来源 IP（可选，每行一个，可用网段）</label><textarea class="input mono" id="tk_ips" rows="2"></textarea></div>
     <p class="dim">创建令牌需要再次验证身份。</p>
     ${M.ME.mfa ? M.stepUpHtml() : `<div class="field"><label for="tk_pw">控制台登录密码</label><input class="input" id="tk_pw" type="password" autocomplete="current-password"></div>`}
     <div class="err" id="tk_err"></div>`;

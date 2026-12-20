@@ -83,7 +83,7 @@ function render(){
 function renderAssets(body, run){
   if(!body.querySelector('#secAssetTools')){
     body.innerHTML = `<div class="sec-filter" id="secAssetTools">
-        <input class="input search" type="search" id="secQ" placeholder="搜索名称" aria-label="搜索名称">
+        <input class="input search" type="search" id="secQ" aria-label="搜索名称">
         <select class="input" id="secKind" aria-label="类型"><option value="">全部类型</option>
           ${Object.entries(KIND).filter(([k])=>k !== 'local').map(([k, v])=>`<option value="${k}">${v}</option>`).join('')}</select>
         <select class="input" id="secGrp" aria-label="分组"><option value="">全部分组</option>
@@ -188,7 +188,7 @@ function drawDetail(){
         ${vu.error ? `<div class="callout danger">最近一次扫描未完成（${esc(M.fmtDate(vu.failed_ts))}）：${esc(vu.error)}。下面是上次成功扫描的结果。</div>` : ''}
         ${vu.eosl ? '<div class="callout warn">该系统已停止支持：大量漏洞不会再有官方修复，漏洞数量仅供参考。优先处理“已被利用”和“有修复版本”的项，并规划升级系统。</div>' : ''}
         <div class="sec-filter"><select class="input" id="vulnSev" aria-label="严重程度"><option value="">全部严重程度</option>${Object.entries(SEV).map(([k, v])=>`<option value="${k}" ${S.vsev === k ? 'selected' : ''}>${v[1]}</option>`).join('')}<option value="kev" ${S.vsev === 'kev' ? 'selected' : ''}>仅已被利用</option><option value="fix" ${S.vsev === 'fix' ? 'selected' : ''}>仅有修复版本</option></select>
-          <input class="input search" type="search" id="vulnQ" placeholder="搜索 CVE / 软件包" aria-label="搜索 CVE / 软件包" value="${esc(S.vq)}"></div><div class="table-wrap" id="vulnTable"></div>`
+          <input class="input search" type="search" id="vulnQ" aria-label="搜索 CVE / 软件包" value="${esc(S.vq)}"></div><div class="table-wrap" id="vulnTable"></div>`
         : `<div class="callout danger">未完成：${esc(vu.error)}</div>` : '<div class="dim sec-none">尚未执行</div>'}</div>` : ''}
     ${(d.exposure || []).filter(h=>h.host).map(h=>`<div class="sec-group"><h3>暴露面 <span class="mono">${esc(h.host)}${h.ip && h.ip !== h.host ? ' (' + esc(h.ip) + ')' : ''}</span></h3>
       ${h.engines ? `<div class="sec-line dim">${h.engines.includes('nmap') ? 'Nmap 前 1000 个常用端口' + (h.engines.includes('builtin') ? ' + 内置探测' : '') : '内置探测（常见端口）'}${h.fallback ? '（未安装 Nmap，已改用内置探测）' : ''}</div>` : ''}
@@ -263,7 +263,7 @@ async function onDetailClick(e){
 function acceptDlg(it){
   const {id} = S.detail, a = S.detail.a;
   M.dialog({title:'接受风险', html:`<div class="callout">${esc(a.name)}：<b>${esc(it.title)}</b></div>
-    <div class="form-row"><label for="accNote">理由（必填，会记入操作日志）</label><textarea class="input" id="accNote" rows="3" placeholder="例如：已由安全组限制来源；业务依赖暂不能修改"></textarea></div>
+    <div class="form-row"><label for="accNote">理由（必填，会记入操作日志）</label><textarea class="input" id="accNote" rows="3"></textarea></div>
     <div class="form-row"><label for="accDays">有效期（到期后重新提醒）</label><select class="input" id="accDays"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="180">180 天</option><option value="365">1 年</option><option value="0">长期</option></select></div>`,
     buttons:[{label:'取消', onClick:dd=>{ dd.close(true); openDetail(id); }}, {label:'接受风险', cls:'primary', onClick:async (dd, b)=>{
       const note = dd.body.querySelector('#accNote').value.trim(), days = +dd.body.querySelector('#accDays').value;
@@ -367,7 +367,7 @@ function renderTools(body, run){
       <div class="sec-row"><label for="setDir">节点上的工具目录</label><input class="input mono" id="setDir" value="${esc(c.node_dir)}"><span class="dim">选择其他服务器时使用</span></div>
       <div class="sec-row"><label for="setMem">扫描节点最低可用内存</label><input class="input" type="number" id="setMem" min="512" max="16000" value="${c.min_mem_mb}"><span>MB</span>
         <span class="dim">不足时不启动 Trivy；漏洞库较大时自动提高（漏洞库一半 + 512 MB）</span></div>
-      <div class="sec-row"><label for="setLp">本机公网地址</label><input class="input mono" id="setLp" value="${esc(c.local_public)}" placeholder="monitor.example.com"><span class="dim">用于扫描监控服务器自身的暴露面</span></div>
+      <div class="sec-row"><label for="setLp">本机公网地址</label><input class="input mono" id="setLp" value="${esc(c.local_public)}"><span class="dim">用于扫描监控服务器自身的暴露面</span></div>
       <div><button class="btn primary" type="button" data-act="save">保存设置</button></div></div></div>`;
 }
 
@@ -434,7 +434,7 @@ function readSched(){
 function blackRow(r){
   return `<div class="sec-brow"><input class="input" type="date" data-b="from" value="${esc(r.from)}" aria-label="开始日期"><span>至</span>
     <input class="input" type="date" data-b="to" value="${esc(r.to)}" aria-label="结束日期">
-    <input class="input" data-b="note" value="${esc(r.note || '')}" placeholder="说明（可选）" aria-label="说明" maxlength="60">
+    <input class="input" data-b="note" value="${esc(r.note || '')}" aria-label="说明" maxlength="60">
     <button class="btn sm" type="button" data-act="black-del">删除</button></div>`;
 }
 function readBlack(){
