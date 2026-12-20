@@ -41,13 +41,17 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 - The upgrade prints a rollback command at the end; keep it.
 - To rewrite the Nginx site from the current template as well (the old file is backed up), add `--reconfigure-web --domain <domain>`.
 
-Check afterwards:
+Check afterwards (the read-only self-check is recommended; add `--instance <name>` for a second copy):
 
 ```bash
+sudo bash deploy/verify.sh --domain <domain>
+# or manually:
 systemctl is-active opspulse-webapp opspulse-collector
 curl -s https://<domain>/api/version
 journalctl -u opspulse-webapp -u opspulse-collector --since "-10 min" --no-pager | grep -ci traceback
 ```
+
+`deploy/verify.sh` ships with the repository and release packages. It checks services, `/healthz`, `/api/version` (matching the installed code), the HTTPS site, database integrity / external database connectivity and the last 15 minutes of logs; it changes nothing and supports `--skip-services`, `--skip-http`, `--skip-db` and `--skip-logs`.
 
 ## 4. Upgrading from a release package
 
@@ -67,6 +71,7 @@ systemctl restart opspulse-webapp opspulse-collector
 
 - Older versions ignore tables and columns added by newer ones, so rolling back the code is normally enough and the data stays.
 - To return to the data as it was before the upgrade, stop both services, replace `monitor.db` with the backup from step 2 (keep `vault.key`), then start them.
+- After a rollback, run `sudo bash deploy/verify.sh --domain <domain>` (add `--instance <name>` for a second copy) to confirm services, endpoints and the database.
 - Rolling back from 1.6.3 (1.7.3 / 2.0.2) or later to an earlier release needs the pre-upgrade database as well: these releases encrypt the stored secrets with `vault.key` on first start, and earlier releases cannot read them.
 
 ## 6. Backup and migration
@@ -109,6 +114,9 @@ version (database backups in `backups/db-*.sqlite`). Online update checking is r
 `deploy/install.sh --db sqlite|postgres|mysql` (with `--db-host`, `--db-name`, `--db-user`, `--db-pass` or `--db-url`)
 validates connectivity, creates the schema, copies existing SQLite data with `python3 dbstore.py migrate --url …`
 (row counts verified), and writes the runtime configuration to `/etc/opspulse/db.json` (mode 600) and
-`MONITOR_DB_URL` in `monitor.env`; restart Web / Collector to activate it. `--upgrade --db sqlite` removes `db.json`
-and `MONITOR_DB_URL` to switch back to `monitor.db` (data in the external database is kept). Drivers: `pg8000` /
-`psycopg2` for PostgreSQL, `PyMySQL` / `mysqlclient` for MySQL. Check `python3 dbstore.py status` for the active backend.
+`MONITOR_DB_URL` in `monitor.env`; restart Web / Collector to activate it. When `--db-pass` is given separately, the
+password is URL-encoded into the connection URL stored in those two mode-600 files (do not share them); rerunning the
+same `install.sh --upgrade --db ... --db-pass ...` command rewrites an older config whose URL had no password.
+`--upgrade --db sqlite` removes `db.json` and `MONITOR_DB_URL` to switch back to `monitor.db` (data in the external
+database is kept). Drivers: `pg8000` / `psycopg2` for PostgreSQL, `PyMySQL` / `mysqlclient` for MySQL. Check
+`python3 dbstore.py status` for the active backend.

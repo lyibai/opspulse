@@ -48,6 +48,8 @@ The script:
 
 Add `--dry-run` to any command to list the steps without changing anything.
 
+Inside a git clone of this repository, `sudo bash deploy/get.sh ...` uses the current checkout and calls `deploy/install.sh` directly when `--line`, `--ref`, `--package` and `--url` are all absent; otherwise it fetches from the requested source. Run `bash deploy/get.sh --help` for the entry-script options and see [deploy/README.md](../../deploy/README.md) for examples.
+
 ### 2.2 Options of the one-command script
 
 | Option | Meaning |
@@ -134,6 +136,7 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
      - **OpenSCAP**: install `openscap-scanner` and `scap-security-guide` on the Linux servers to assess (Debian / Ubuntu: `openscap-scanner` or `libopenscap8` + `ssg-debderived`) and choose OpenSCAP or "Lynis + OpenSCAP" as the deep-audit engine. It only runs `oscap xccdf eval`; nothing is remediated.
      - **Nmap**: `dnf install nmap` / `apt install nmap` on the monitoring server and choose Nmap or "Built-in + Nmap" as the exposure engine to scan the top 1000 ports of public addresses.
 6. **Backup**: see [Upgrade, backup and recovery](upgrade.md).
+7. **Post-deployment self-check**: from the repository or release-package folder run `sudo bash deploy/verify.sh --domain <domain>` (add `--instance <name>` for a second copy). It is read-only and checks the systemd services, `/healthz`, `/api/version` (matching the installed code), the HTTPS site, database integrity and recent logs; it exits 0 when everything passes and prints `[FAIL]` with exit code 1 otherwise.
 
 ## 5. Several installations
 
@@ -342,7 +345,10 @@ What the script does, for environments where it cannot run:
 
 | Symptom | Action |
 |---|---|
-| One-command download fails | The server cannot reach GitHub: use a release package (2.3) or a mirror with `--url` |
+| One-command download fails | The server cannot reach GitHub: use a release package (2.3), a mirror with `--url`, or run `deploy/get.sh` inside a git clone |
+| Post-deployment check | `sudo bash deploy/verify.sh --domain <domain>` (add `--instance <name>`): services, `/healthz`, `/api/version`, database and recent logs in one read-only pass |
+| Service down / API version differs from code | Check `journalctl -u <service> -n 100 --no-pager`; new code requires restarting the services of that instance |
+| External database connection fails | Check drivers and network; if an older config has no password in the URL, rerun `install.sh --upgrade --db postgres|mysql --db-host ... --db-user ... --db-pass ...` to rewrite `db.json` and `MONITOR_DB_URL` (mode 600) |
 | Certificate not issued | Check the A record and that port 80 is open; `tail -50 /var/log/opspulse-install.log`; then `--renew-cert` |
 | 502 when opening the site | `systemctl status opspulse-webapp`, `journalctl -u opspulse-webapp -n 50` |
 | Web terminal does not connect | The Nginx site needs Upgrade forwarding for `/api/terminal/ws` and `Host $host` (already in the generated configuration; copy it if you configure Nginx yourself) |

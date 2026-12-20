@@ -48,6 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 任何命令都可以先加 `--dry-run` 预览，只列出步骤，不做改动。
 
+在仓库克隆目录内执行 `sudo bash deploy/get.sh …`，且未指定 `--line`、`--ref`、`--package`、`--url` 时，直接使用当前克隆的代码并调用 `deploy/install.sh`，不再下载；指定了这些参数时按对应来源获取。入口脚本的参数（含 `--help`）与本地克隆模式见 [deploy/README.md](../../deploy/README.md)。
+
 ### 2.2 一键部署的参数
 
 | 参数 | 说明 |
@@ -113,6 +115,7 @@ sudo bash get.sh --package opspulse-standard-2.47.1.tar.gz --domain monitor.exam
 | `--web` | auto | auto / bt / nginx / none |
 | `--ssl` | auto | auto / acme / existing / none（见 3.2） |
 | `--instance` | 无 | 同一台服务器再装一套独立平台（第 5 节） |
+| `--db` | sqlite | sqlite / postgres / mysql。外部库会校验连接、建表、迁移并写入 `/etc/opspulse/db.json`（600）与 `monitor.env` 的 `MONITOR_DB_URL`；`--db-pass` 的密码会 URL 编码后一并保存 |
 | `--readers` | 0 | 读取进程数或 auto（仅五千台版，第 6 节） |
 | `-y` / `--dry-run` | | 不询问 / 只预览 |
 
@@ -132,6 +135,7 @@ sudo bash get.sh --package opspulse-standard-2.47.1.tar.gz --domain monitor.exam
      - **OpenSCAP**：在需要合规评估的 Linux 服务器上安装 `openscap-scanner` 和 `scap-security-guide`（Debian / Ubuntu：`openscap-scanner` 或 `libopenscap8` + `ssg-debderived`），深度审计引擎选 OpenSCAP 或“Lynis + OpenSCAP”。只做 `oscap xccdf eval` 评估，不做任何修复。
      - **Nmap**：在监控服务器上 `dnf install nmap` / `apt install nmap`，暴露面引擎选 Nmap 或“内置 + Nmap”，扫描公网地址的前 1000 个常用端口。
 6. **备份**：见 [升级、备份与恢复](upgrade.md)。
+7. **部署后自检**：在仓库或离线发布包目录执行 `sudo bash deploy/verify.sh --domain <域名>`（第二套加 `--instance <名称>`）。脚本只读检查 systemd 服务、`/healthz`、`/api/version` 是否与代码版本一致、HTTPS 站点、数据库完整性与最近日志；全部通过退出码 0，有失败项标出 `[FAIL]` 并返回 1。
 
 ## 5. 多套平台
 
@@ -343,7 +347,10 @@ Cisco:   ip access-list standard SNMP-RO / permit <平台IP> / deny any
 
 | 现象 | 处理 |
 |---|---|
-| 一键部署下载失败 | 服务器不能访问 GitHub：用离线发布包（2.3 节）或 `--url` 镜像地址 |
+| 一键部署下载失败 | 服务器不能访问 GitHub：用离线发布包（2.3 节）、`--url` 镜像地址，或在仓库克隆目录内直接运行 `deploy/get.sh` |
+| 部署后检查 | `sudo bash deploy/verify.sh --domain <域名>`（第二套加 `--instance <名称>`）：服务、`/healthz`、`/api/version`、数据库与最近日志一次检查；失败项按提示处理 |
+| 服务未运行 / 接口版本与代码不一致 | 查看 `journalctl -u <服务名> -n 100 --no-pager`；新代码复制后需重启对应实例的服务 |
+| 外部数据库连接失败 | 确认驱动与网络；旧配置地址缺密码时重跑 `install.sh --upgrade --db postgres|mysql --db-host … --db-user … --db-pass …` 重写 600 权限的 `db.json` 与 `MONITOR_DB_URL` |
 | 证书签发失败 | 确认域名 A 记录指向本机、云安全组放行 80；`tail -50 /var/log/opspulse-install.log`；修好后 `--renew-cert` |
 | 打开网站 502 | `systemctl status opspulse-webapp`、`journalctl -u opspulse-webapp -n 50` |
 | 网页终端连接失败 | Nginx 站点需要 `/api/terminal/ws` 的 Upgrade 转发和 `Host $host`（脚本生成的配置已包含；自行配置时照抄） |

@@ -41,13 +41,17 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 - 结束时打印一行回退命令，请原样记下。
 - 同时按新模板重写 Nginx 站点（原文件自动备份）：加 `--reconfigure-web --domain <域名>`。
 
-升级后检查：
+升级后检查（推荐直接用只读自检脚本，第二套加 `--instance <名称>`）：
 
 ```bash
+sudo bash deploy/verify.sh --domain <域名>
+# 也可手工检查：
 systemctl is-active opspulse-webapp opspulse-collector
 curl -s https://<域名>/api/version
 journalctl -u opspulse-webapp -u opspulse-collector --since "-10 min" --no-pager | grep -ci traceback
 ```
+
+`deploy/verify.sh` 随仓库和离线发布包提供，检查服务、`/healthz`、`/api/version`（与代码版本一致）、HTTPS 站点、数据库完整性 / 外部库连接和最近 15 分钟日志；不改动数据，可用 `--skip-services`、`--skip-http`、`--skip-db`、`--skip-logs` 跳过某项。
 
 ## 4. 用离线发布包升级
 
@@ -67,6 +71,7 @@ systemctl restart opspulse-webapp opspulse-collector
 
 - 新版本增加的表和字段旧版本会忽略，一般只回退代码即可，数据保留。
 - 需要回到升级前的数据状态时，停止两个服务，用第 2 步的备份覆盖 `monitor.db`（`vault.key` 保持不变），再启动。
+- 回退后运行 `sudo bash deploy/verify.sh --domain <域名>`（第二套加 `--instance <名称>`）确认服务、接口与数据库正常。
 - 从 1.6.3（1.7.3 / 2.0.2）及以后回退到更早的版本，必须同时恢复升级前的数据库：这些版本首次启动时会用 `vault.key` 加密库中的密钥，更早的版本读不出来。
 
 ## 6. 备份与迁移
@@ -131,5 +136,7 @@ python3 dbstore.py migrate --url …            # 把现有 SQLite 数据复制�
 
 安装脚本在 `--db postgres|mysql` 时会校验连接、建表、迁移现有 SQLite 数据，并把运行时配置写入
 `/etc/opspulse/db.json`（600）和 `monitor.env` 的 `MONITOR_DB_URL`；重启 Web / Collector 后生效。
+用 `--db-pass` 分开填写时，密码会 URL 编码后并入连接地址，随上述两个 600 权限文件保存（请勿外传）；
+旧配置若因地址中没有密码导致运行时连接失败，用同一条 `install.sh --upgrade --db … --db-pass …` 重跑即可重写。
 `--upgrade --db sqlite` 会删除 `db.json` 并去掉 `MONITOR_DB_URL`（外部库中的数据不会被删除）。
 PostgreSQL 需要 `pg8000`（纯 Python）或 `psycopg2`，MySQL 需要 `PyMySQL` 或 `mysqlclient`。

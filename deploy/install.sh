@@ -83,6 +83,7 @@ Options
   --dry-run           show what would be done, change nothing
   -y, --yes           do not ask questions
   -h, --help          this help
+  After install / upgrade: bash deploy/verify.sh [--instance NAME]  部署后自检（只读）
 EOF
 }
 
@@ -406,6 +407,23 @@ PY
     url="$DB_BACKEND://$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
   fi
   if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并写入运行时配置 $MON_ETC/db.json（600）"; return 0; fi
+  if [ -n "$DB_PASS" ]; then
+    # 把密码（URL 编码）写入连接地址，否则仅保存的密码在运行时无法使用
+    url="$("$PYTHON" - "$url" "$DB_PASS" <<'PY'
+import sys
+from urllib.parse import urlsplit, urlunsplit, quote
+url, pw = sys.argv[1], sys.argv[2]
+u = urlsplit(url)
+if u.password:
+    print(url)
+else:
+    netloc = "%s:%s@%s" % (quote(u.username or "", safe=""), quote(pw, safe=""), u.hostname or "")
+    if u.port:
+        netloc += ":%d" % u.port
+    print(urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment)))
+PY
+)" || die "无法把数据库密码写入连接地址"
+  fi
   mkdir_p "$MON_ETC"
   printf '%s\n' "$url" | write_file "$MON_ETC/db-target" 600
   if MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" "$DIR/dbstore.py" test --url "$url"; then
@@ -823,6 +841,7 @@ do_upgrade() {
     final_check
   fi
   ok "升级完成：$old → $new。回退：tar -xzf ${BACKUP_FILE:-<备份>} -C $DIR && systemctl restart $WEB_SVC $COL_SVC"
+  [ -f "$SELF/verify.sh" ] && info "部署后自检：bash $SELF/verify.sh${INSTANCE:+ --instance $INSTANCE}"
   print_warnings
 }
 
@@ -874,8 +893,9 @@ summary() {
   printf '  网址：        %s\n' "$(site_url)"
   printf '  管理员：      %s（密码见 %s，仅 root 可读）\n' "$ADMIN" "$MON_ETC/initial-admin.txt"
   printf '  程序目录：    %s\n' "$DIR"
-  printf '  数据存储：    %s\n' "$( [ "$DB_BACKEND" = "sqlite" ] && echo "SQLite（$DIR/monitor.db）" || echo "$DB_BACKEND（配置见 $MON_ETC/db-target）" )"
+  printf '  数据存储：    %s\n' "$( [ "$DB_BACKEND" = "sqlite" ] && echo "SQLite（$DIR/monitor.db）" || echo "$DB_BACKEND（配置见 $MON_ETC/db.json）" )"
   printf '  服务：        systemctl status %s %s\n' "$WEB_SVC" "$COL_SVC"
+  [ -f "$SELF/verify.sh" ] && printf '  自检：        bash %s%s\n' "$SELF/verify.sh" "${INSTANCE:+ --instance $INSTANCE}"
   printf '  监控公钥：    %s/%s.pub（加到被监控服务器的 authorized_keys，或在控制台“服务器管理”里一键部署）\n' "$SSH_DIR" "$KEY_NAME"
   printf '  升级：        bash %s --upgrade%s\n' "$0" "${INSTANCE:+ --instance $INSTANCE}"
   printf '  可选：        安全检查用的 Lynis / Trivy 见 docs/zh/installation.md 第 4 节\n'

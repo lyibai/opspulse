@@ -13,6 +13,8 @@ Versions are released together for the three actively maintained product lines: 
   本次只同步标准版分支，未覆盖千台版和五千台版分支。
 - Fixed the monitoring Agent MySQL handshake version parsing and port selection (prefer classic 3306 over X Protocol 33060), one-click `deploy/get.sh` default Standard branch (`main` rather than legacy `release/1.6`), and `install.sh --db` runtime configuration (`db.json` + `MONITOR_DB_URL`). Added `deploy/README.md` and completed Chinese/English installation, upgrade and deployment documentation.
   修复监控 Agent 的 MySQL 握手包版本解析与端口选择（优先经典 3306，忽略 X Protocol 33060）、一键脚本 `deploy/get.sh` 标准版默认分支（下载 `main` 而不是历史 `release/1.6`）、`install.sh --db` 运行时配置（`db.json` + `MONITOR_DB_URL`）；补充 `deploy/README.md` 并完善中英文安装、升级与部署文档。
+- Deployment scripts and documentation: added read-only post-deployment self-check `deploy/verify.sh` (services, `/healthz`, `/api/version`, HTTPS site, SQLite integrity or external database connectivity, recent logs); `deploy/get.sh --help` now works when piped and inside a repository clone (current checkout used directly unless `--line` / `--ref` / `--package` / `--url` is given); `install.sh --db ... --db-pass ...` now embeds the URL-encoded password into the mode-600 runtime configuration so external databases work at runtime; added `tests/deploy_test.py` and refreshed deployment/installation/upgrade documentation.
+  部署脚本与说明：新增只读部署后自检 `deploy/verify.sh`（服务、`/healthz`、`/api/version`、HTTPS 站点、SQLite 完整性或外部库连接、最近日志）；`deploy/get.sh --help` 在管道执行和仓库克隆内可用（未指定 `--line` / `--ref` / `--package` / `--url` 时直接使用当前克隆）；`install.sh --db ... --db-pass ...` 会把 URL 编码后的密码写入 600 权限的运行时配置，修复外部库运行时认证；补充 `tests/deploy_test.py` 并更新部署、安装、升级文档。
 
 ## 2.31.1 — 19/12/2026
 
