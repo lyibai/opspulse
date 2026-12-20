@@ -503,7 +503,7 @@ function route(){
   if(name === 'custom'){ location.hash = '#/system?tab=sysCustom'; return; }  // 旧入口并入系统设置
   let r = ROUTES[name] ? name : 'overview';
   if((ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) || (PLATFORM_ROUTES.has(r) && !isPlatformAdmin())) r = 'overview';
-  Object.keys(ROUTES).forEach(k=>{ $('view-'+k).hidden = k !== r; });
+  Object.keys(ROUTES).forEach(k=>{ const v = $('view-'+k); if(v) v.hidden = k !== r; });
   document.querySelectorAll('#nav a[data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route === r || (a.dataset.also || '').split(',').includes(r)));
   const ag = document.querySelector('#nav a.active') && document.querySelector('#nav a.active').closest('.nav-group.folded');
   if(ag) setNavFold(ag, false, true);                                  // 打开的页面所在分组自动展开
