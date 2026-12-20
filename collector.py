@@ -21,6 +21,7 @@ from datetime import datetime
 
 import alerts
 import baseline
+import ha
 import hostagent
 import secscan
 import storage
@@ -471,36 +472,81 @@ def start_baseline():
                 print("storage: freed %d bytes%s" % (res["freed"], ", LOW DISK" if res["low_disk"] else ""), flush=True)
         except Exception as e:
             print("storage maintenance error:", e, flush=True)
+        try:
+            import traces
+            removed = traces.prune()                  # 2.41: spans retention (default 7 days)
+            if removed:
+                print("traces: pruned %d span(s)" % removed, flush=True)
+        except Exception as e:
+            print("trace prune error:", e, flush=True)
     _baseline_thread = threading.Thread(target=work, daemon=True)
     _baseline_thread.start()
 
 
+def maintain_traces(now=None, evaluate_rules=False):
+    """每个短周期完成采样决策；告警评估由调用方限制为每分钟一次。"""
+    import traces
+    now = int(now or time.time())
+    sampled = traces.flush_sampling(now)
+    events = traces.run_rules(now) if evaluate_rules else []
+    return sampled, events
+
+
 def loop():
     last = 0
-    while True:
-        now = time.time()
-        if now - last >= INTERVAL or collect_requested(int(last)):
-            last = time.time()
+    last_trace_rules = 0
+    node = ha.CollectorHA()                               # 2.40: 主备。同一批对象只由持租约的节点采集
+    try:
+        while True:
+            now = time.time()
             try:
-                collect_all()
+                active = node.tick()
             except Exception as e:
-                print("collect error:", e, flush=True)
+                print("ha lease error:", e, flush=True)
+                active = node.active if node.last_beat else True   # 租约异常时保持角色；首轮维持单实例行为
+            if not active:
+                time.sleep(POLL)
+                continue
             try:
-                sites.check_all()
-            except Exception as e:
-                print("site check error:", e, flush=True)
-            start_baseline()
-            try:
-                reports.send_if_due()
-            except Exception as e:
-                print("report error:", e, flush=True)
-            try:
-                events = alerts.run_notifications()
+                evaluate = now - last_trace_rules >= 60
+                sampled, events = maintain_traces(now, evaluate)  # 2.47: 采样独立于五分钟的指标采集
+                if evaluate:
+                    last_trace_rules = now
+                if sampled["kept"] or sampled["dropped"]:
+                    print("traces: kept %d, dropped %d" % (sampled["kept"], sampled["dropped"]), flush=True)
                 if events:
-                    print("alerts: %d event(s)" % len(events), flush=True)
+                    print("trace alerts: %d event(s)" % len(events), flush=True)
             except Exception as e:
-                print("notify error:", e, flush=True)
-        time.sleep(POLL)
+                print("trace maintenance error:", e, flush=True)
+            if now - last >= INTERVAL or collect_requested(int(last)):
+                last = time.time()
+                try:
+                    collect_all()
+                except Exception as e:
+                    print("collect error:", e, flush=True)
+                try:
+                    sites.check_all()
+                except Exception as e:
+                    print("site check error:", e, flush=True)
+                start_baseline()
+                try:
+                    reports.send_if_due()
+                except Exception as e:
+                    print("report error:", e, flush=True)
+                try:
+                    import reportdefs
+                    reportdefs.run_due(now)
+                except Exception as e:
+                    print("custom report error:", e, flush=True)
+                try:
+                    events = alerts.run_notifications()
+                    if events:
+                        print("alerts: %d event(s)" % len(events), flush=True)
+                except Exception as e:
+                    print("notify error:", e, flush=True)
+            time.sleep(POLL)
+    finally:
+        node.stop()                                       # 正常退出时释放租约，备机立即接管
 
 
 if __name__ == "__main__":

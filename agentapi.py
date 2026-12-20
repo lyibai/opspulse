@@ -31,8 +31,8 @@ import monitor_db as mdb
 import vault
 
 VERSION_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
-SCOPES = ("read", "manage", "fix", "ops")
-SCOPE_LABEL = {"read": "读取", "manage": "管理", "fix": "漏洞修复", "ops": "服务器运维"}
+SCOPES = ("read", "manage", "fix", "ops", "ingest")
+SCOPE_LABEL = {"read": "读取", "manage": "管理", "fix": "漏洞修复", "ops": "服务器运维", "ingest": "日志上报"}
 KIND_LABEL = {"fix": "漏洞修复", "ops": "服务器运维"}
 TOKEN_RE = re.compile(r"^opk_([0-9a-f]{12})_([A-Za-z0-9_-]{30,80})$")
 PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+:~-]{0,99}$")
@@ -133,8 +133,8 @@ def create_token(conn, data, created_by):
     scopes = [s for s in SCOPES if s in (data.get("scopes") or [])]
     if "read" not in scopes:
         scopes.insert(0, "read")
-    if row["role"] != "admin" and set(scopes) - {"read"}:
-        raise mdb.ValidationError("只读账号的令牌只能有“读取”权限")
+    if row["role"] != "admin" and set(scopes) - {"read", "ingest"}:
+        raise mdb.ValidationError("只读账号的令牌只能有“读取”和“日志上报”权限")
     chat_confirm = 1 if data.get("chat_confirm") and ({"fix", "ops"} & set(scopes)) else 0
     try:
         days = int(data.get("expires_days") if data.get("expires_days") not in (None, "") else 90)
@@ -211,7 +211,7 @@ def authenticate(header, ip):
             raise AuthError(403, "令牌绑定的账号已停用或删除")
         scopes = [s for s in r["scopes"].split(",") if s in SCOPES]
         if u["role"] != "admin":
-            scopes = [s for s in scopes if s == "read"]
+            scopes = [s for s in scopes if s in ("read", "ingest")]   # 2.34: 上报日志不需要管理员账号
         now = int(time.time())
         conn.execute("UPDATE api_tokens SET last_used=?, last_ip=?, calls=calls+1 WHERE id=?", (now, ip[:64], tid))
         conn.commit()
@@ -1653,6 +1653,27 @@ def t_update_ticket(ctx, a):
     return _apply(ctx, "update_ticket", {k: a[k] for k in ("no", "status", "priority", "assignee", "resolution", "comment") if k in a})
 
 
+def t_aiops(ctx, a):
+    import ai
+    return ai.tool_data("aiops_findings", {k: a[k] for k in ("status", "kind", "limit") if k in a}, ctx["scope"])
+
+
+def t_aiops_digest(ctx, a):
+    import ai
+    return ai.tool_data("aiops_digest", {}, ctx["scope"])
+
+
+def t_slo(ctx, a):
+    import ai
+    return ai.tool_data("slo_status", {}, ctx["scope"])
+
+
+def t_logs(ctx, a):
+    import ai
+    return ai.tool_data("log_search", {k: a[k] for k in ("q", "source", "level", "hours", "limit") if k in a},
+                        ctx["scope"])
+
+
 # ------------------------------------------------------------------ tool registry
 _S = {"type": "string"}
 _SI = {"type": "string", "description": "服务器 ID（见 get_overview）"}
@@ -1663,6 +1684,19 @@ TOOLS = [
     ("get_alert_history", "read", t_alerts, "告警历史（最多 30 天），可按服务器筛选。",
      {"days": {"type": "integer", "minimum": 1, "maximum": 30}, "server_id": _SI}, []),
     ("list_sites", "read", t_sites, "网站可用性与 HTTPS 证书剩余天数。", {}, []),
+    ("get_aiops_findings", "read", t_aiops,
+     "AI 原生运维（AIOps）主动巡检发现：告警风暴、反复告警、长期未确认、容量偏离 7 天基线、可用性下降、证书到期、"
+     "采集链路异常、安全评分下降；每条含证据、根因候选、建议动作与置信度。诊断类问题先调用它。",
+     {"status": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed", "all"]},
+      "kind": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, []),
+    ("get_aiops_digest", "read", t_aiops_digest, "AI 值班摘要：待处理发现、严重与注意数量、未确认告警、最该先看的几条。", {}, []),
+    ("get_slo_status", "read", t_slo, "SLO 与错误预算：可用率、预算剩余、1h/6h/24h 燃烧率与预计耗尽时间。", {}, []),
+    ("search_logs", "read", t_logs,
+     "结构化日志检索（2.34 接入的日志）：按关键词、来源、级别与时间范围查询，返回命中总数、按级别统计、来源排行"
+     "和最近的若干条（内容已脱敏）。回答“这个报错什么时候开始的”“有没有关键字 X”时使用；只覆盖已接入日志的对象。",
+     {"q": _S, "source": _S, "level": {"type": "string", "enum": ["debug", "info", "warn", "error", "crit"]},
+      "hours": {"type": "integer", "minimum": 1, "maximum": 2160},
+      "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, []),
     ("get_security_overview", "read", t_security_overview,
      "安全总览：每台服务器 / 网站的安全评分、严重与警告问题数、漏洞统计（含在野利用）、待确认的修复申请数。", {}, []),
     ("get_security_detail", "read", t_security_detail,

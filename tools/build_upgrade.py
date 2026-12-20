@@ -29,11 +29,12 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INCLUDE_DIRS = ("static", "i18n", "tools", "integrations", "clouds", "agent", "skills", "docs")
+INCLUDE_FILES = ("deploy/requirements-otlp.txt", "deploy/monitor-otlp-grpc.service")
 EXCLUDE = ("__pycache__", ".pyc", ".git", "monitor.db", ".db", ".sqlite", ".log")
 
 
 def collect():
-    files = []
+    files = [os.path.join(ROOT, name) for name in INCLUDE_FILES if os.path.isfile(os.path.join(ROOT, name))]
     for name in sorted(os.listdir(ROOT)):
         p = os.path.join(ROOT, name)
         if os.path.isfile(p) and name.endswith(".py"):

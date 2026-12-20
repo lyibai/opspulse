@@ -52,6 +52,7 @@ a{color:var(--accent);text-decoration:none}
 .badge.ok{background:rgba(63,185,80,.14);color:var(--ok)}
 .badge.warn{background:rgba(227,160,8,.15);color:var(--warn)}
 .badge.err{background:rgba(248,81,73,.15);color:var(--err)}
+.badge.crit{background:rgba(248,81,73,.15);color:var(--err)}
 .badge.info{background:rgba(88,166,255,.14);color:var(--info)}
 .badge.muted{background:rgba(139,150,163,.13);color:var(--muted)}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;background:var(--muted)}

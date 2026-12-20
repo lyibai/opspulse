@@ -467,6 +467,38 @@ TOOLS = [
         "description": "Security overview: score and open critical / warning findings of one server, or of all servers "
                        "if server_id is empty.",
         "parameters": {"type": "object", "properties": {"server_id": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "aiops_findings",
+        "description": "2.33 AI 原生运维：平台主动巡检出的问题（告警风暴、反复告警、长期未确认、容量偏离基线、"
+                       "可用性下降、证书到期、采集链路异常、安全评分下降），每条含证据、根因候选、建议动作与置信度。"
+                       "回答“为什么慢 / 为什么告警 / 现在该先处理什么”之前先调用它。status: open (默认) / acked / "
+                       "resolved / dismissed / all。",
+        "parameters": {"type": "object", "properties": {
+            "status": {"type": "string"},
+            "kind": {"type": "string", "description": "storm / flapping / unacked / capacity / degraded / availability / "
+                                                     "cert / collector / security"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}}},
+    {"type": "function", "function": {
+        "name": "aiops_digest",
+        "description": "值班摘要：当前待处理发现的严重/注意数量、分布、活动与未确认告警、最该先看的几条。"
+                       "适合生成值班交接、日报或回答“现在系统怎么样”。",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "slo_status",
+        "description": "SLO 与错误预算：每个服务等级目标的可用率、预算已用与剩余百分比、1h/6h/24h 燃烧率、"
+                       "预计耗尽时间。回答“还允不允许再坏”“要不要停发布”时使用。",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "log_search",
+        "description": "2.34 结构化日志检索：按时间范围、来源、级别、关键词查已接入的日志，返回命中总数、"
+                       "按级别统计、来源排行与最近的若干条（含脱敏后的内容）。回答“这个报错什么时候开始的”"
+                       "“有没有关键字 X”“某台机器最近的错误”时使用；只覆盖已接入日志的对象。",
+        "parameters": {"type": "object", "properties": {
+            "q": {"type": "string", "description": "关键词，匹配内容与 attrs"},
+            "source": {"type": "string", "description": "来源，如 web1、web1/nginx、site:3"},
+            "level": {"type": "string", "description": "debug / info / warn / error / crit"},
+            "hours": {"type": "integer", "minimum": 1, "maximum": 2160},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}}},
 ]
 
 # v2.15 security tools (administrators): full findings and read-only rescans
@@ -1468,6 +1500,74 @@ def tool_data(name, args, scope=None):
                                             for v in (vu.get("vulns") or [])[:40]]} if vu else None,
                 "exposure": [{k: h.get(k) for k in ("host", "ip", "ports", "skipped")} for h in d.get("exposure") or []
                              if "host" in h]}
+    if name == "aiops_findings":                                  # 2.33 AI 原生运维
+        import aiops
+        import groups as grp
+        status = str(args.get("status") or "open")
+        if status not in ("open", "acked", "resolved", "dismissed"):
+            status = ""
+        try:
+            limit = max(1, min(int(args.get("limit") or 30), 100))
+        except (TypeError, ValueError):
+            limit = 30
+        conn = mdb.connect()
+        try:
+            items = aiops.list_findings(conn, status=status, kind=str(args.get("kind") or ""), limit=limit)
+            if scope is not None and not scope.everything:
+                sids, tids = grp.visible_server_ids(conn, scope), grp.visible_site_ids(conn, scope)
+                items = [f for f in items if not f["target"].startswith(("node:", "_")) and
+                         grp.target_visible(f["target"].split("|", 1)[0], sids, tids)]
+        finally:
+            conn.close()
+        keys = ("id", "kind", "kind_label", "level", "level_label", "title", "target", "target_name", "evidence",
+                "causes", "actions", "confidence", "first_seen", "last_seen", "seen_count", "status", "ticket_no")
+        return {"findings": [{k: f.get(k) for k in keys} for f in items]}
+    if name == "aiops_digest":
+        import aiops
+        import groups as grp
+        conn = mdb.connect()
+        try:
+            keep = None
+            if scope is not None and not scope.everything:
+                sids, tids = grp.visible_server_ids(conn, scope), grp.visible_site_ids(conn, scope)
+                keep = lambda t: (not str(t).startswith(("node:", "_"))) and \
+                                 grp.target_visible(str(t).split("|", 1)[0], sids, tids)
+            return aiops.digest(conn, keep=keep)
+        finally:
+            conn.close()
+    if name == "slo_status":
+        import groups as grp
+        import slo
+        conn = mdb.connect()
+        try:
+            targets = slo.list_targets(conn)
+            if scope is not None and not scope.everything:
+                sids, tids = grp.visible_server_ids(conn, scope), grp.visible_site_ids(conn, scope)
+                targets = [t for t in targets
+                           if grp.target_visible(str(t["obj"]) if t["kind"] == "s" else "site:%s" % t["obj"], sids, tids)]
+            items = slo.evaluate(conn, targets=targets)
+        finally:
+            conn.close()
+        return {"summary": slo.summary(items), "targets": items}
+    if name == "log_search":                                      # 2.34 结构化日志
+        import groups as grp
+        import logstore
+        conn = mdb.connect()
+        try:
+            logstore.ensure_schema(conn)
+            allowed = None
+            if scope is not None and not scope.everything:
+                sids, tids = grp.visible_server_ids(conn, scope), grp.visible_site_ids(conn, scope)
+                allowed = set(sids) | {"site:%d" % i for i in tids}
+            out = logstore.search(conn, args, allowed=allowed)
+            st = logstore.stats(conn, allowed=allowed, hours=int(args.get("hours") or 24))
+        finally:
+            conn.close()
+        events = [{k: e[k] for k in ("ts", "source", "level", "message", "attrs")} for e in out["events"]]
+        for e in events:
+            e["message"] = e["message"][:500]
+        return {"total": out["total"], "events": events, "levels": st["levels"],
+                "top_sources": st["top_sources"], "window": {"from": out["from"], "to": out["to"]}}
     return {"error": "unknown tool"}
 
 
@@ -1772,13 +1872,23 @@ see the real value; put the placeholder itself into the matching field (it is re
 the user, once, that the keys were hidden automatically and that they can delete this chat afterwards."""
 RULES = """
 Current time on the monitoring server: {now}. The user is "{user}" with role "{role}".
-Tools: list_servers, server_status, alert_history, list_sites, security_baseline give monitoring data; run_command runs
+Tools: list_servers, server_status, alert_history, list_sites, security_baseline give monitoring data; log_search
+searches the structured logs that objects have shipped in; run_command runs
 a command on a server.{config_rule}
+This console is AI-native: the platform continuously runs its own inspection (AIOps) and stores structured findings
+(evidence, root-cause candidates, suggested actions, confidence). aiops_findings and aiops_digest read them; slo_status
+shows service-level objectives and error budgets.
 Rules:
+- For "why is it slow / why did it alert / what should I deal with first / is the system healthy", call aiops_findings or
+  aiops_digest FIRST, then drill down with server_status, alert_history, security_detail or read-only commands. Do not
+  re-diagnose from scratch when a finding already carries evidence.
+- For an error message, a keyword or "when did this start", call log_search first (source / level / keyword / hours);
+  only read log files with run_command when the object has not shipped its logs in.
 - Base every statement on tool results; never claim a command ran or a fix worked unless a tool result shows it.
 - For any question about the monitored environment (servers, alerts, websites, disks, databases, configuration),
   call the matching tool before answering. If a tool returns no rows, say which tool you called and what it returned;
   never say there is no data without a tool result.
+- A finding is a hint with a confidence, not a verdict: say how confident it is and what would confirm or rule it out.
 - Prefer read-only inspection. Diagnose first, then propose.
 - {write_rule}
 - Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, iptables -F, userdel, crontab -r ...) unless the

@@ -14,7 +14,8 @@ const esc = M.esc;
 const G = {el:null, data:null, timer:null};
 const SCOPES = [['read','读取','监控数据、告警、安全问题、报告'], ['manage','管理','维护窗口、启停监控、安全扫描、处置决定'],
                 ['fix','漏洞修复','提交批量修复申请（须管理员确认后才执行）'],
-                ['ops','服务器运维','提交安装软件包、启停服务、运行命令的申请（须管理员确认后才执行）']];
+                ['ops','服务器运维','提交安装软件包、启停服务、运行命令的申请（须管理员确认后才执行）'],
+                ['ingest','日志上报','只把结构化日志推送到 /api/agent/v1/logs，不能读取监控数据']];
 const KIND = {fix:'漏洞修复', ops:'服务器运维'};
 const ST = {pending:['warn','待确认'], approved:['info','已确认，排队中'], running:['info','执行中'], done:['ok','已完成'],
             partial:['warn','部分完成'], failed:['err','失败'], rejected:['muted','已拒绝'], cancelled:['muted','已撤回'], expired:['muted','已过期']};

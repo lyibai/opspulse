@@ -32,6 +32,10 @@ const CTX_PROMPT = {
   secall: {zh:'请分析「%s」的全部待处理安全问题，按风险排序，逐项说明风险、是否可能被利用和修复方案（含备份、验证和回滚）。先不要执行任何修改，等我逐项审核。',
            en:'Analyse all open security findings of "%s", ordered by risk: explain each risk, whether it is likely exploitable, and the fix (with backup, verification and rollback). Do not change anything yet; wait for my review of each item.'},
   server: {zh:'诊断这台服务器（%s）的运行状况，必要时用只读命令进一步检查，给出结论和建议', en:'Diagnose the health of this server (%s); use read-only commands to dig deeper if needed, then give conclusions and recommendations'},
+  aiops: {zh:'解读当前智能运维巡检结果：按严重程度说明最该先处理的几件事，给出证据、根因候选与建议动作，并说明每条结论的置信度。',
+          en:'Interpret the current AIOps findings: ordered by severity, explain what to handle first with evidence, likely causes and suggested actions, and state the confidence of each conclusion.'},
+  logs: {zh:'分析最近的接入日志：错误与严重级别的分布、最集中的来源、反复出现的报错，以及下一步排查建议（必要时用 log_search 缩小时间范围）。',
+         en:'Analyse the recently ingested logs: the error and critical distribution, the busiest sources, repeating errors, and what to check next (use log_search to narrow the time range if needed).'},
 };
 
 const A = {el:null, chats:[], cur:null, data:null, timer:null, enabled:false, model:'', write:false, mode:'chat', cfg:null};

@@ -98,12 +98,24 @@ def _opk_items():
          "summary": "列出令牌可用的工具（按令牌权限过滤）",
          "params": "无", "curl": "curl -s https://<平台地址>/api/agent/v1/tools -H 'Authorization: Bearer opk_…'",
          "response": "{\"tools\":[{\"name\":\"get_overview\",…}],\"account\":\"\",\"scopes\":[…]}"},
+        {"kind": "REST", "method": "GET", "path": "/api/agent/v1/metrics", "scope": "read",
+         "summary": "读取平台自身 Prometheus 指标（仅聚合值，不含监控对象标签）",
+         "params": "无；令牌只通过 Authorization 请求头传递",
+         "curl": "curl -s https://<平台地址>/api/agent/v1/metrics -H 'Authorization: Bearer smk_…'",
+         "response": "Prometheus 0.0.4 纯文本指标"},
         {"kind": "REST", "method": "POST", "path": "/api/agent/v1/call", "scope": "read/manage/fix/ops",
          "summary": "调用一个工具，与 MCP 的工具参数一致",
          "params": "{\"tool\":\"get_overview\",\"arguments\":{}}",
          "curl": "curl -s https://<平台地址>/api/agent/v1/call -H 'Authorization: Bearer opk_…' "
                  "-H 'Content-Type: application/json' -d '{\"tool\":\"get_overview\",\"arguments\":{}}'",
          "response": "{\"ok\":true,\"result\":…}"},
+        {"kind": "REST", "method": "POST", "path": "/api/agent/v1/logs", "scope": "ingest",
+         "summary": "结构化日志上报（2.34），每批条数与单条长度受系统设置限制，请求体可用 gzip",
+         "params": "{\"events\":[{\"ts\":1700000000,\"source\":\"web1/nginx\",\"level\":\"error\","
+                   "\"message\":\"upstream timed out\",\"attrs\":{\"status\":503}}]}",
+         "curl": "curl -s https://<平台地址>/api/agent/v1/logs -H 'Authorization: Bearer smk_…' "
+                 "-H 'Content-Type: application/json' --data-binary @logs.json",
+         "response": "{\"ok\":true,\"accepted\":1,\"skipped\":0,\"retention_days\":7}"},
         {"kind": "文档", "method": "GET", "path": "/api/openapi.json", "scope": "read",
          "summary": "本平台对外接口的 OpenAPI 3.1 文档（令牌或管理员会话都可访问）",
          "params": "无", "curl": "curl -s https://<平台地址>/api/openapi.json -H 'Authorization: Bearer opk_…'",
@@ -224,6 +236,11 @@ def openapi(base_url=""):
                               "tags": ["AI 接入"], "responses": {"200": {"description": "JSON-RPC 结果"}}}},
             "/api/agent/v1/tools": {"get": {"summary": "列出当前令牌可用的工具", "tags": ["AI 接入"],
                                             "responses": {"200": {"description": "工具列表"}}}},
+            "/api/agent/v1/metrics": {"get": {
+                "summary": "读取平台自身 Prometheus 指标（需要 read 范围）", "tags": ["AI 接入"],
+                "responses": {"200": {"description": "Prometheus 0.0.4 聚合指标，不含对象标签",
+                                      "content": {"text/plain; version=0.0.4": {"schema": {"type": "string"}}}},
+                              "401": {"description": "缺少或无效令牌"}, "403": {"description": "令牌没有读取权限"}}}},
             "/api/agent/v1/call": {"post": {
                 "summary": "调用工具", "tags": ["AI 接入"],
                 "requestBody": {"required": True, "content": {"application/json": {"schema": {

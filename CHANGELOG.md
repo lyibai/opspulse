@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.47.1 — 20/12/2026
+
+- Synchronised the current server-monitor feature set into Standard `main` through file-level three-way merges rather than overwriting commercial files. Preserved licence limits, OpsPulse branding, demo masking / write restrictions, product-line configuration and commercial-only modules.
+  通过逐文件三方合并把开源最新功能同步到标准版 `main`，不整仓覆盖商业文件；保留许可上限、OpsPulse 品牌、demo 脱敏与写限制、产品线配置和商业专属模块。
+- Added AIOps / SLO, structured logs and Agent log collection, configuration as code, custom reports / PDF, SNMPv3, restore drills, SCIM, HA, OTLP Trace / Metrics and APM, multi-tenancy, Trace alerts and tail sampling. Includes the mobile overflow fix and deletion of revoked Agent tokens / records.
+  新增 AI 巡检 / SLO、结构化日志与 Agent 日志采集、配置即代码、自定义报表 / PDF、SNMPv3、恢复演练、SCIM、高可用、OTLP Trace / Metrics 与 APM、多租户、Trace 告警与 Tail sampling；包含手机端溢出修复和已吊销 Agent 令牌 / 记录删除。
+- Scale branches were not overwritten by this Standard-branch synchronisation.
+  本次只同步标准版分支，未覆盖千台版和五千台版分支。
+
 ## 2.31.1 — 19/12/2026
 
 - Fixed external AI `get_overview`: compact server lists now always include the maintenance field instead of raising `KeyError`. Updated the monitoring-Agent test to the current manual-enrolment behaviour and refreshed the scale-5000 test-only licence fixture without adding a production issuing API.

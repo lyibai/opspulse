@@ -5,6 +5,7 @@
 开发者：[Lyibai.com](https://lyibai.com) · [English](README.md)
 
 - 以 SSH、SNMP、Redfish、Modbus、HTTP 等方式采集，被监控端默认不安装程序；不方便开 SSH 或只读账号的服务器可选装监控 Agent；
+- 2.47.1：在保留商业许可、品牌、demo 限制和产品线行为的前提下同步开源最新功能：AI 巡检与 SLO、结构化日志与 Agent 日志采集、配置即代码、自定义报表 / PDF、SNMPv3、恢复演练、SCIM、高可用、OTLP Trace / Metrics 与 APM、多租户、Trace 告警与 Tail sampling；同时包含手机端溢出修复和已吊销 Agent 接入记录删除；
 - 2.31.2：修复手机端「运行分析」页时间范围选择器撑宽页面导致的横向溢出；已吊销、已过期或用完的 Agent 接入令牌以及已吊销的 Agent 记录可从控制台删除（仍可用的令牌必须先吊销）；
 - 2.31.1：精简服务器列表保留外部 AI `get_overview` 必需的维护状态；签名升级包兼容安全的 Unicode 文档路径并继续阻止路径穿越；清理外部 AI、Agent 与分布式旧测试，并在隔离 demo 中完成真实模型大屏生成与审批验收；
 - 2.31.0：系统设置重组为五类，定制服务并入“定制与 AI”，修复系统升级 / 对外 API / 平台存储面板并补齐令牌创建二次验证；监控大屏新增 AI 设计，根据真实监控清单生成提示词，复用四块内置参考布局和现有人工审批链；
@@ -41,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 | `scale-1000` | 千台版 | 1000 个以内 |
 | `scale-5000` | 五千台版 | 1000–5000 个，多站点采集节点、热备 |
 
-三个在维护的分支当前统一为 2.31.1；`release/1.6` 是历史分支，不会自动合入这三条分支。
+标准版 `main` 当前为 2.47.1；`scale-1000` 与 `scale-5000` 保留各自规模分支，本次同步不覆盖；`release/1.6` 是历史分支，不会自动合入这些分支。
 
 ## 文档
 

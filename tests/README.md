@@ -4,6 +4,8 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 
 ## Suites
 
+The `v232_*` through `v247_*` suites additionally cover alert acknowledgement, AIOps and SLO, structured logs, configuration as code, custom reports, SNMPv3, restore drills, SCIM, HA, Trace / APM, multi-tenancy, telemetry, Agent log collection and enterprise integration.
+
 | Suite | Covers | Needs |
 |---|---|---|
 | `theme_test.py` | Interface styles: per-user preference API and validation, administrator default, sign-in page default, user choice wins, sidebar switch saved to the account, kept after reload, account page and branding select | Playwright + Chrome |

@@ -38,7 +38,10 @@ const ROUTES = {
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
   ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
   hostagent:{title:'监控 Agent',admin:true}, system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'}, guide:{title:'使用说明'}, custom:{title:'定制服务'},
+  aiops:{title:'智能运维'}, logs:{title:'日志检索'}, config:{title:'配置即代码',admin:true}, reports:{title:'自定义报表',admin:true},
+  restore:{title:'恢复演练',admin:true}, ha:{title:'高可用',admin:true}, traces:{title:'调用链与 APM'}, tenants:{title:'租户管理',admin:true},
 };
+const PLATFORM_ROUTES = new Set(['settings','hostagent','templates','uploads','agent','security','config','restore','ha','system','tenants']);
 const IS_TOUCH = window.matchMedia && window.matchMedia('(hover: none)').matches;
 
 /* ============================== 2 工具 ============================== */
@@ -106,8 +109,9 @@ async function api(path, body, method){
   return data;
 }
 
-const ME = {username:'', role:'', term:'', mfa:false, mfa_policy:'', totp:false, passkeys:0, ai:false, lang:'', scope:null};
+const ME = {username:'', role:'', term:'', mfa:false, mfa_policy:'', totp:false, passkeys:0, ai:false, lang:'', scope:null, tenant_id:0, platform_admin:false};
 function isAdmin(){ return ME.role === 'admin'; }
+function isPlatformAdmin(){ return !!ME.platform_admin; }
 function isManager(){ return isAdmin() || !!(ME.scope && ME.scope.manage && ME.scope.manage.length); }
 function canManage(gid){ return isAdmin() || !!(gid && ME.scope && ME.scope.manage.indexOf(gid) >= 0); }
 /* 分组（v2.13）：/api/groups 返回当前账号能看到的分组，带路径 */
@@ -426,7 +430,8 @@ function enterApp(user, version, term, aiOn, lic, brand){
   if(L && user.lang && user.lang !== L.lang){ L.set(user.lang, false); return; }   // 账号上保存的语言优先（换了浏览器）
   if(version){ BRAND.version = version; BRAND.lic = lic ? [lic.label, lic.licensee ? licLine(lic.licensee) : ''].filter(Boolean).join(' · ') : ''; brandTagline(); }
   if(lic && lic.warn) setTimeout(()=>toast(lic.warn, 'err'), 800);
-  ME.username = user.username; applyTheme(themeEffective()); ME.role = user.role; ME.term = term || ''; ME.lang = user.lang || '';
+  ME.username = user.username; ME.role = user.role; ME.tenant_id = user.tenant_id || 0; ME.platform_admin = !!user.platform_admin; applyTheme(themeEffective());
+  ME.term = term || ''; ME.lang = user.lang || '';
   setAi(aiOn);
   ME.mfa = !!user.mfa; ME.mfa_policy = user.mfa_policy || ''; ME.totp = !!user.totp; ME.passkeys = user.passkeys || 0;
   ME.auth_source = user.auth_source || 'local'; ME.ai_name = user.ai_name || ''; ME.ai_name_own = user.ai_name_own || ''; ME.ai_name_default = user.ai_name_default || '';
@@ -437,6 +442,7 @@ function enterApp(user, version, term, aiOn, lic, brand){
   $('meAvatar').textContent = user.username.slice(0,1).toUpperCase();
   document.querySelectorAll('.admin-only, .mgr-item').forEach(el=>{ el.hidden = !isManager(); });
   document.querySelectorAll('.admin-item').forEach(el=>{ el.hidden = !isAdmin(); });
+  document.querySelectorAll('#nav a[data-route]').forEach(el=>{ if(PLATFORM_ROUTES.has(el.dataset.route)) el.hidden = !isPlatformAdmin(); });
   syncNavGroups();
   loadGroups().then(()=>renderOverview && latestCache && Object.keys(latestCache).length && renderOverview());
   $('login').hidden = true; $('shell').hidden = false;
@@ -496,7 +502,7 @@ function route(){
   const [name, qs] = (location.hash.replace(/^#\/?/,'') || 'overview').split('?');
   if(name === 'custom'){ location.hash = '#/system?tab=sysCustom'; return; }  // 旧入口并入系统设置
   let r = ROUTES[name] ? name : 'overview';
-  if(ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) r = 'overview';
+  if((ROUTES[r].admin && !isAdmin() && !(ROUTES[r].mgr && isManager())) || (PLATFORM_ROUTES.has(r) && !isPlatformAdmin())) r = 'overview';
   Object.keys(ROUTES).forEach(k=>{ $('view-'+k).hidden = k !== r; });
   document.querySelectorAll('#nav a[data-route]').forEach(a=>a.classList.toggle('active', a.dataset.route === r || (a.dataset.also || '').split(',').includes(r)));
   const ag = document.querySelector('#nav a.active') && document.querySelector('#nav a.active').closest('.nav-group.folded');
@@ -2029,7 +2035,7 @@ views.guide = {
 };
 
 /* ============================== 12 启动 ============================== */
-window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, views,
+window.Mon = {api, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
               applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,

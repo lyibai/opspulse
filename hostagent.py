@@ -35,10 +35,11 @@ import urllib.error
 import urllib.request
 
 import monitor_db as mdb
+import logstore
 import vault
 
 AGENT_DIR = os.path.join(mdb.BASE_DIR, "agent")
-AGENT_VERSION = "2.31.2"
+AGENT_VERSION = "2.47.1"
 DEFAULT_INTERVAL = 300                  # 与采集器一致：5 分钟
 MIN_STORE_GAP = 120                     # 同一台机器两次上报间隔更短时只保留一条快照
 STALE_AFTER = 2 * DEFAULT_INTERVAL + 60
@@ -85,6 +86,7 @@ def ensure_schema(conn):
         first_seen INTEGER, last_seen INTEGER, last_report_ts INTEGER,
         reports INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_agents_server ON agents(server_id)")
+    logstore.ensure_schema(conn)
     conn.commit()
 
 
@@ -292,7 +294,7 @@ def enroll(conn, token, payload, ip):
     conn.commit()
     return {"agent_id": agent_id, "secret": secret, "server_id": sid, "name": name, "mode": mode,
             "interval": DEFAULT_INTERVAL, "pull_port": pull_port, "version": AGENT_VERSION,
-            "watch": {"services": [], "containers": []}}
+            "watch": {"services": [], "containers": []}, "log_targets": logstore.targets_for_server(conn, sid)}
 
 
 def authenticate(conn, header):
@@ -318,6 +320,49 @@ def authenticate(conn, header):
 
 
 # ------------------------------------------------------------------ report / pull
+def _enabled_log_targets(conn, server_id):
+    if not logstore.load_settings(conn)["enabled"]:
+        return []
+    return logstore.targets_for_server(conn, server_id)
+
+
+def _ingest_agent_logs(conn, agent, server, logs, now):
+    """忽略伪造的规则与 source；Agent 只能写本服务器、已启用且名称匹配的规则。"""
+    if logs is None:
+        return {"accepted": 0, "skipped": 0}
+    if not isinstance(logs, list):
+        raise AgentError(400, "logs 必须是数组")
+    targets = _enabled_log_targets(conn, server["id"])
+    by_id = {str(t["id"]): t for t in targets}
+    by_name = {t["name"]: t for t in targets}
+    events, skipped = [], 0
+    max_batch = int(logstore.load_settings(conn)["max_batch"])
+    if len(logs) > max_batch:
+        raise AgentError(400, "单次最多上报 %d 条日志" % max_batch)
+    for item in logs:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        target_id = item.get("target_id", item.get("rule_id"))
+        name = _text(item.get("name"), 60)
+        target = by_id.get(str(target_id)) if target_id is not None else by_name.get(name)
+        if not target or target["name"] != name:
+            skipped += 1
+            continue
+        event = {k: item.get(k) for k in ("ts", "level", "severity", "message", "msg", "attrs", "trace_id", "span_id")
+                 if k in item}
+        event["source"] = target["source"]
+        events.append(event)
+    if not events:
+        return {"accepted": 0, "skipped": skipped}
+    try:
+        out = logstore.ingest(conn, events, now=now, actor="agent:" + str(agent.get("id") or ""))
+    except mdb.ValidationError as e:
+        raise AgentError(400, str(e))
+    out["skipped"] += skipped
+    return out
+
+
 def report(conn, agent, server, payload, ip):
     now = int(time.time())
     data = sanitize_data(payload.get("data") or {})
@@ -326,6 +371,7 @@ def report(conn, agent, server, payload, ip):
     except (TypeError, ValueError):
         ts = now
     ts = max(now - 86400, min(now + 300, ts))           # 允许补发，但不接受明显错误的时间
+    log_result = _ingest_agent_logs(conn, agent, server, payload.get("logs"), now)
     hostname = _text(payload.get("hostname"), 64)
     os_name = _text(payload.get("os"), 80)
     arch = _text(payload.get("arch"), 20)
@@ -357,13 +403,21 @@ def report(conn, agent, server, payload, ip):
             conn.execute("UPDATE servers SET host=?, updated_at=? WHERE id=?", (ip, now, server["id"]))
     conn.commit()
     return {"ok": True, "stored": stored, "server_id": server["id"], "name": server["name"],
-            "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server), "version": AGENT_VERSION}
+            "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server), "version": AGENT_VERSION,
+            "log_targets": _enabled_log_targets(conn, server["id"]),
+            "logs_accepted": log_result["accepted"], "logs_skipped": log_result["skipped"]}
 
 
-def pull_config(agent, server):
-    return {"ok": True, "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server),
-            "server_id": server["id"], "name": server["name"], "version": AGENT_VERSION,
-            "mode": agent.get("mode") or "push"}
+def pull_config(agent, server, conn=None):
+    own = conn is None
+    conn = conn or mdb.connect()
+    try:
+        return {"ok": True, "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server),
+                "server_id": server["id"], "name": server["name"], "version": AGENT_VERSION,
+                "mode": agent.get("mode") or "push", "log_targets": _enabled_log_targets(conn, server["id"])}
+    finally:
+        if own:
+            conn.close()
 
 
 def poll_agent(server):
@@ -587,7 +641,7 @@ def push_install(server, base_url, token, mode="push", pull_port=9100):
         if rc != 0:
             return False, "上传 %s 失败：%s" % (fname, mdb.explain_ssh_error(err)), out
     mode_arg = " --mode pull --pull-port %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""
-    cmd = ("sh %s/install.sh --server %s --token %s%s --source %s/monitor_agent.py"
+    cmd = ("sh %s/install.sh --server %s --token %s%s --offline-dir %s"
            % (tmp, shlex.quote(base), token, mode_arg, tmp))
     rc, out, err = mdb.run(mdb.ssh_cmd(server, cmd), timeout=240)
     if rc != 0:

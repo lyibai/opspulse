@@ -30,6 +30,16 @@ function copyText(text){
   try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
   ta.remove(); return Promise.resolve();
 }
+function oneTimeTokenDialog(title, token, noteHtml, onClose){
+  const d = M.dialog({title, sticky:true, wide:true, html:`
+    <div class="callout warn">令牌只显示这一次。请立即复制并保存到安全的凭据管理器，关闭后无法再次查看。</div>
+    <div class="field"><label for="oneTimeToken">令牌</label><textarea class="input mono" id="oneTimeToken" rows="3" readonly data-i18n-skip>${esc(token)}</textarea></div>
+    ${noteHtml || ''}`, onClose:()=>{ d.body.innerHTML = ''; if(onClose) onClose(); },
+    buttons:[{label:'复制令牌', onClick:()=>copyText(token)},
+      {label:'我已保存', cls:'primary', onClick:dd=>{ dd.unlocked = true; dd.close(); }}]});
+  d.body.querySelector('#oneTimeToken').select();
+  return d;
+}
 
 /* ============================ 监控对象（服务器、网络设备、通用设备与应用） ============================ */
 const S = {list:[], key:'', lastCycle:0, el:null};
@@ -66,6 +76,7 @@ M.views.servers = {
       });
       el.querySelector('#srvAdminTable').addEventListener('click', onServerTableClick);
     }
+    el.querySelector('#scanNet').hidden = !M.isPlatformAdmin();
     await loadServers();
     const edit = params && params.get('edit');
     if(edit){ const s = S.list.find(x=>x.id===edit); if(s) serverForm(s); history.replaceState(null, '', '#/servers'); }
@@ -76,7 +87,7 @@ async function loadServers(){
   await M.loadGroups();
   const r = await guard(()=>M.api('/api/admin/servers'));
   if(!r) return;
-  S.list = r.servers; S.key = r.public_key; S.lastCycle = r.last_cycle; S.thrDef = r.thr_defaults || {};
+  S.list = r.servers; S.key = r.public_key; S.lastCycle = r.last_cycle; S.thrDef = r.thr_defaults || {}; S.tenants = r.tenants || [];
   const t = await guard(()=>M.api('/api/admin/templates')); S.tpls = t ? t.templates : (S.tpls || []);
   if(!S.dbEngines && S.list.some(x=>x.snmp && x.snmp.db)){ const de = await guard(()=>M.api('/api/admin/db-engines')); if(de){ S.dbEngines = de.engines; S.dbCats = de.cats; } }
   S.el.querySelector('#pubKey').textContent = r.public_key || '未找到监控公钥';
@@ -111,6 +122,17 @@ function groupOptions(cur){
 function groupField(id, cur){
   return `<div class="field"><label for="${id}">分组</label><select class="input" id="${id}">${groupOptions(cur)}</select>
     <span class="hint">决定哪些账号能看到它（见“分组与权限”）</span></div>`;
+}
+function tenantField(id, cur, list){
+  if(!M.isPlatformAdmin()) return '';
+  const opts = [{id:0,name:'平台（不属于租户）',enabled:true}].concat(list || []);
+  return `<div class="field"><label for="${id}">租户归属</label><select class="input" id="${id}">${opts.map(t=>
+    `<option value="${t.id}" ${+(cur || 0) === +t.id ? 'selected' : ''} ${!t.enabled && +t.id !== +(cur || 0) ? 'disabled' : ''}>${esc(t.name)}${t.enabled ? '' : '（已停用）'}</option>`).join('')}</select>
+    <span class="hint">平台管理员可指定归属；租户管理员创建的对象和账号固定属于本租户</span></div>`;
+}
+function tenantLabel(tid, list){
+  const t = (list || []).find(x=>+x.id === +(tid || 0));
+  return t ? t.name : (+(tid || 0) ? '租户 #' + tid : '平台');
 }
 function devChecks(sn){
   const out = [];
@@ -577,10 +599,11 @@ function serverForm(s, pre){
           <span class="hint">${isNew ? '小写字母、数字、连字符；创建后不可修改' : '创建后不可修改'}</span></div>
       </div>
       ${groupField('f_group', s.group_id)}
+      ${tenantField('f_tenant', s.tenant_id, S.tenants)}
       <div class="field"><label>采集方式</label><div class="radio-row">
         <label><input type="radio" name="f_ct" value="ssh" ${s.conn_type==='ssh'?'checked':''}> Linux（SSH）</label>
         <label><input type="radio" name="f_ct" value="windows" ${s.conn_type==='windows'?'checked':''}> Windows（OpenSSH + PowerShell）</label>
-        <label><input type="radio" name="f_ct" value="snmp" ${s.conn_type==='snmp'?'checked':''}> 网络设备（SNMP v2c）</label>
+        <label><input type="radio" name="f_ct" value="snmp" ${s.conn_type==='snmp'?'checked':''}> 网络设备（SNMP v2c / v3）</label>
         <label><input type="radio" name="f_ct" value="device" ${s.conn_type==='device' && !isDb ?'checked':''}> 通用设备（UPS、打印机、NAS、BMC、电表等）</label>
         <label><input type="radio" name="f_ct" value="db" ${isDb ?'checked':''}> 数据库 / 缓存 / 中间件（MySQL、Oracle、Redis、MongoDB、ClickHouse 等 50 种）</label>
         ${s.conn_type === 'agent' ? `<label><input type="radio" name="f_ct" value="agent" checked> 监控 Agent（被监控服务器主动上报）</label>` : ''}
@@ -596,13 +619,38 @@ function serverForm(s, pre){
           <div class="field"><label for="f_sport">SNMP 端口</label><input class="input" id="f_sport" type="number" min="1" max="65535" value="${s.conn_type === 'snmp' ? s.port : 161}"></div>
           <div class="field"><label for="f_vendor">厂商</label><select class="input" id="f_vendor">${VENDORS.map(v=>`<option value="${v[0]}" ${(sn.vendor||'') === v[0] ? 'selected' : ''}>${v[1]}</option>`).join('')}</select></div>
         </div>
-        <div class="row2">
-          <div class="field"><label for="f_comm">只读团体字（community）</label><input class="input mono" id="f_comm" type="password" autocomplete="new-password"
+        <div class="row3">
+          <div class="field"><label for="f_ver">SNMP 版本</label><select class="input" id="f_ver">
+            <option value="2c" ${(sn.version || '2c') === '2c' ? 'selected' : ''}>v2c（团体字）</option>
+            <option value="3" ${sn.version === '3' ? 'selected' : ''}>v3（USM 用户）</option></select>
+            <span class="hint">v3 用用户名加认证 / 加密，团体字不在网络上明文传输；设备上要事先建好这个用户</span></div>
+          <div class="field" id="f_commF"><label for="f_comm">只读团体字（community）</label><input class="input mono" id="f_comm" type="password" autocomplete="new-password"
             placeholder="${sn.community_hint ? esc('已设置（留空保持不变）') : ''}"><span class="hint">只保存在服务器上，页面不显示；请在设备上配置为只读并限制来源 IP</span></div>
           <div class="field"><label for="f_probe">采集位置</label><select class="input" id="f_probe">
             <option value="">监控服务器直连（设备有公网地址或已通 VPN）</option>
             ${probes.map(x=>`<option value="${esc(x.id)}" ${sn.probe === x.id ? 'selected' : ''}>经探针：${esc(x.name)}（${esc(x.id)}）</option>`).join('')}</select>
             <span class="hint">设备在内网时，选同一内网中已监控的一台 Linux 服务器做探针（需有 python3），由它代为查询</span></div>
+        </div>
+        <div id="f_v3Fields" ${sn.version === '3' ? '' : 'hidden'}>
+          <div class="row3">
+            <div class="field"><label for="f_v3user">SNMPv3 用户名</label><input class="input mono" id="f_v3user" value="${esc(sn.v3_user || '')}" autocomplete="off" placeholder="设备上已存在的用户"></div>
+            <div class="field"><label for="f_authp">认证协议</label><select class="input" id="f_authp">
+              <option value="" ${!sn.auth_proto ? 'selected' : ''}>不认证（noAuthNoPriv）</option>
+              <option value="md5" ${sn.auth_proto === 'md5' ? 'selected' : ''}>MD5（HMAC-MD5-96）</option>
+              <option value="sha" ${sn.auth_proto === 'sha' ? 'selected' : ''}>SHA（HMAC-SHA-96）</option></select></div>
+            <div class="field"><label for="f_authk">认证密钥</label><input class="input mono" id="f_authk" type="password" autocomplete="new-password"
+              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+          </div>
+          <div class="row3">
+            <div class="field"><label for="f_privp">加密协议</label><select class="input" id="f_privp">
+              <option value="" ${!sn.priv_proto ? 'selected' : ''}>不加密（authNoPriv）</option>
+              <option value="des" ${sn.priv_proto === 'des' ? 'selected' : ''}>DES-CBC</option>
+              <option value="aes" ${sn.priv_proto === 'aes' ? 'selected' : ''}>AES-128-CFB</option></select>
+              <span class="hint">加密必须同时启用认证</span></div>
+            <div class="field"><label for="f_privk">加密密钥</label><input class="input mono" id="f_privk" type="password" autocomplete="new-password"
+              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+            <div class="field"></div>
+          </div>
         </div>
         ${M.isAdmin() ? `<details class="dev-more" id="f_ac"><summary>设备还没开 SNMP？输入管理员账号，自动配置只读 SNMP</summary>
           <p class="hint" style="margin:6px 0 10px">用设备的 SSH 管理员账号登录一次，创建只读团体字并用 ACL 限制只允许下面的来源 IP 查询，然后保存配置。
@@ -645,13 +693,33 @@ function serverForm(s, pre){
             <div class="field"><label for="f_dtpl">监控模板</label><select class="input" id="f_dtpl"><option value="">不使用模板</option>
               ${(S.tpls||[]).map(t=>`<option value="${esc(t.id)}" ${sn.template === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
               <span class="hint">在“监控模板”页管理，也可以让 AI 助手按设备实际情况生成</span></div>
-            <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" id="f_dsnmp" ${sn.snmp_on ? 'checked' : ''}> 开启 SNMP v2c（模板的 SNMP 项需要）</label></div>
+            <div class="field"><label class="check" style="margin-top:22px"><input type="checkbox" id="f_dsnmp" ${sn.snmp_on ? 'checked' : ''}> 开启 SNMP（v2c / v3，模板的 SNMP 项需要）</label></div>
           </div>
           <div class="field" id="f_ditemsF" hidden><label>模板指标 <span class="hint" style="display:inline">勾选要采集的指标；阈值留空用模板默认值</span></label>
             <div id="f_ditems" class="metric-pick"></div></div>
           <div class="row3" id="f_dsnmpRow">
-            <div class="field"><label for="f_dcomm">只读团体字</label><input class="input mono" id="f_dcomm" type="password" autocomplete="new-password" placeholder="${sn.community_hint ? esc('已设置（留空保持不变）') : ''}"></div>
+            <div class="field"><label for="f_dver">SNMP 版本</label><select class="input" id="f_dver">
+              <option value="2c" ${(sn.version || '2c') === '2c' ? 'selected' : ''}>v2c（团体字）</option>
+              <option value="3" ${sn.version === '3' ? 'selected' : ''}>v3（USM 用户）</option></select></div>
+            <div class="field" id="f_dcommF"><label for="f_dcomm">只读团体字</label><input class="input mono" id="f_dcomm" type="password" autocomplete="new-password" placeholder="${sn.community_hint ? esc('已设置（留空保持不变）') : ''}"></div>
             <div class="field"><label for="f_dsport">SNMP 端口</label><input class="input" id="f_dsport" type="number" min="1" max="65535" value="${s.conn_type === 'device' ? s.port : 161}"></div>
+          </div>
+          <div class="row3" id="f_dv3Row" hidden>
+            <div class="field"><label for="f_dv3user">SNMPv3 用户名</label><input class="input mono" id="f_dv3user" value="${esc(sn.v3_user || '')}" autocomplete="off"></div>
+            <div class="field"><label for="f_dauthp">认证协议</label><select class="input" id="f_dauthp">
+              <option value="" ${!sn.auth_proto ? 'selected' : ''}>不认证</option>
+              <option value="md5" ${sn.auth_proto === 'md5' ? 'selected' : ''}>MD5</option>
+              <option value="sha" ${sn.auth_proto === 'sha' ? 'selected' : ''}>SHA</option></select></div>
+            <div class="field"><label for="f_dauthk">认证密钥</label><input class="input mono" id="f_dauthk" type="password" autocomplete="new-password"
+              placeholder="${sn.has_auth_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
+          </div>
+          <div class="row3" id="f_dv3Row2" hidden>
+            <div class="field"><label for="f_dprivp">加密协议</label><select class="input" id="f_dprivp">
+              <option value="" ${!sn.priv_proto ? 'selected' : ''}>不加密</option>
+              <option value="des" ${sn.priv_proto === 'des' ? 'selected' : ''}>DES-CBC</option>
+              <option value="aes" ${sn.priv_proto === 'aes' ? 'selected' : ''}>AES-128-CFB</option></select></div>
+            <div class="field"><label for="f_dprivk">加密密钥</label><input class="input mono" id="f_dprivk" type="password" autocomplete="new-password"
+              placeholder="${sn.has_priv_key ? esc('已设置（留空保持不变）') : '至少 8 位'}"></div>
             <div class="field"></div>
           </div>
           <details class="dev-more" ${sn.http_base || (sn.modbus && sn.modbus.port) || (sn.auth && sn.auth.user) ? 'open' : ''}><summary>HTTP 接口、Modbus、设备账号（模板用到时填写）</summary>
@@ -745,8 +813,30 @@ function serverForm(s, pre){
   };
   const syncDep = ()=>{ const pw = q('input[name=f_dep]:checked'); if(pw) q('#f_pw').hidden = pw.value !== 'pw'; };
   body.querySelectorAll('input[name=f_ct]').forEach(r=>r.addEventListener('change', syncCt));
-  const syncSnmp = ()=>{ q('#f_dsnmpRow').hidden = !q('#f_dsnmp').checked; };
-  q('#f_dsnmp').addEventListener('change', syncSnmp); syncSnmp();
+  const syncSnmp = ()=>{                             // 2.37.0: 设备页的版本选择决定显示团体字还是 v3 字段
+    const on = q('#f_dsnmp').checked, v3 = q('#f_dver').value === '3';
+    q('#f_dsnmpRow').hidden = !on;
+    q('#f_dv3Row').hidden = !(on && v3);
+    q('#f_dv3Row2').hidden = !(on && v3);
+    q('#f_dcommF').hidden = on && v3;
+  };
+  q('#f_dsnmp').addEventListener('change', syncSnmp); q('#f_dver').addEventListener('change', syncSnmp); syncSnmp();
+  const syncVer = ()=>{                              // 网络设备页同理
+    const v3 = q('#f_ver').value === '3';
+    q('#f_v3Fields').hidden = !v3;
+    q('#f_commF').hidden = v3;
+  };
+  q('#f_ver').addEventListener('change', syncVer); syncVer();
+  const snmpBad = (sn)=>{                            // 只在新对象上强制填写，编辑时留空表示保持不变
+    if(sn.version === '3'){
+      if(!sn.v3_user) return '请填写 SNMPv3 用户名';
+      if(sn.priv_proto && !sn.auth_proto) return 'SNMPv3 加密必须同时启用认证';
+      if(sn.auth_proto && sn.auth_key && sn.auth_key.length < 8) return 'SNMPv3 认证密钥至少 8 位';
+      if(sn.priv_proto && sn.priv_key && sn.priv_key.length < 8) return 'SNMPv3 加密密钥至少 8 位';
+      return '';
+    }
+    return sn.community ? '' : '请填写只读团体字';
+  };
   if(q('#f_ac')){                                    // 1.6.7 configure SNMP over SSH
     const vmap = {huawei:'huawei', h3c:'h3c', cisco:'cisco', fortinet:'fortinet'};
     if(vmap[q('#f_vendor').value]) q('#f_acv').value = vmap[q('#f_vendor').value];
@@ -789,16 +879,21 @@ function serverForm(s, pre){
       port:parseInt(q('#f_port').value,10)||22, user:q('#f_user').value.trim(), jump:q('#f_jump').value.trim(), note:q('#f_note').value.trim(),
       notify:q('#f_notify').checked};
     if(q('#f_group')) v.group_id = q('#f_group').value ? +q('#f_group').value : null;
+    if(q('#f_tenant')) v.tenant_id = +q('#f_tenant').value;
     if(isNew && SSH_CT.includes(ct)){ const dep = q('input[name=f_dep]:checked').value; if(dep === 'pw') v.password = q('#f_pw').value; }
     if(ct === 'snmp'){
       v.host = q('#f_shost').value.trim(); v.port = parseInt(q('#f_sport').value, 10) || 161; v.user = ''; v.jump = '';
-      v.snmp = {community: q('#f_comm').value.trim(), probe: q('#f_probe').value, vendor: q('#f_vendor').value};
+      v.snmp = {version: q('#f_ver').value, community: q('#f_comm').value.trim(), probe: q('#f_probe').value,
+        vendor: q('#f_vendor').value, v3_user: q('#f_v3user').value.trim(), auth_proto: q('#f_authp').value,
+        auth_key: q('#f_authk').value, priv_proto: q('#f_privp').value, priv_key: q('#f_privk').value};
     }
     if(ct === 'device'){
       const n = id => q(id).value.trim();
       v.host = n('#f_dhost'); v.port = parseInt(n('#f_dsport'), 10) || 161; v.user = ''; v.jump = '';
       v.snmp = {probe: q('#f_dprobe').value, ping: q('#f_dping').checked, tcp: n('#f_dtcp'), ntp: q('#f_dntp').checked,
         dns: n('#f_ddns'), template: q('#f_dtpl').value, snmp_on: q('#f_dsnmp').checked, community: n('#f_dcomm'),
+        version: q('#f_dver').value, v3_user: n('#f_dv3user'), auth_proto: q('#f_dauthp').value, auth_key: q('#f_dauthk').value,
+        priv_proto: q('#f_dprivp').value, priv_key: q('#f_dprivk').value,
         http: n('#f_dhttp') ? {url: n('#f_dhttp'), status: parseInt(n('#f_dhst'), 10) || 0, keyword: n('#f_dhkw')} : {},
         http_base: n('#f_dbase'), auth: n('#f_duser') ? {user: n('#f_duser'), password: q('#f_dpw').value} : {}};
       const dt = dTpl();
@@ -891,8 +986,8 @@ function serverForm(s, pre){
     if(v._warn === 'cmd'){ q('#f_err').textContent = '此数据库类型通过客户端命令采集，请选择装有客户端的探针（通常是数据库所在主机）'; return; }
     delete v._warn;
     if(isNew && SSH_CT.includes(v.conn_type) && v.password === '') { q('#f_err').textContent = '请输入目标服务器密码，或选择“已手动放好公钥”'; return; }
-    if(isNew && v.conn_type === 'snmp' && !v.snmp.community){ q('#f_err').textContent = '请填写只读团体字'; return; }
-    if(isNew && v.conn_type === 'device' && v.snmp.snmp_on && !v.snmp.community){ q('#f_err').textContent = '请填写只读团体字'; return; }
+    if(isNew && v.conn_type === 'snmp'){ const e2 = snmpBad(v.snmp); if(e2){ q('#f_err').textContent = e2; return; } }
+    if(isNew && v.conn_type === 'device' && v.snmp.snmp_on){ const e2 = snmpBad(v.snmp); if(e2){ q('#f_err').textContent = e2; return; } }
     if(saveAnyway) v.save_anyway = true;
     if(!ov && v.host && (isNew || v.host !== s.host)){
       const items = await cloudOverlap({host: v.host, name: v.name});
@@ -1244,6 +1339,7 @@ M.views.settings = {
 };
 function render(){
   const r = T.cfg, d = r.alerts.defaults, n = r.notify, em = n.email, wh = n.webhook;
+  const es = n.escalation || {enabled:false, after_minutes:30, levels:['crit'], to:[], include_oncall:true};
   const pair = (id, v, it) => `<div class="thr-pair"><span>警告 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_w" value="${v ? v[0] : ''}">
     <span>严重 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_c" value="${v ? v[1] : ''}"><span>${it.unit}</span></div>`;
   const ovRows = r.servers.map(s=>{
@@ -1307,6 +1403,18 @@ function render(){
             <div class="field"><label for="e_from">发件人地址</label><input class="input" id="e_from" value="${esc(em.sender)}" placeholder="留空则用登录账号"></div>
             <div class="field"><label for="e_to">收件人</label><input class="input" id="e_to" value="${esc((em.to||[]).join(', '))}" placeholder="多个用逗号分隔"></div>
           </div></div>
+        <div class="chan"><div class="chan-head"><h3>未确认告警升级</h3>
+          <label class="check"><input type="checkbox" id="n_esc" ${es.enabled ? 'checked' : ''}> 启用</label></div>
+          <div class="row3">
+            <div class="field"><label for="n_esc_after">超时未确认（分钟）</label><input class="input" id="n_esc_after" type="number" min="5" max="10080" value="${es.after_minutes}"></div>
+            <div class="field"><label>升级级别</label><div class="radio-row">
+              <label><input type="radio" name="n_esc_lv" value="crit" ${es.levels.indexOf('warn') < 0 ? 'checked' : ''}> 仅严重</label>
+              <label><input type="radio" name="n_esc_lv" value="both" ${es.levels.indexOf('warn') >= 0 ? 'checked' : ''}> 严重 + 警告</label></div></div>
+            <div class="field"><label for="n_esc_to">追加收件人</label><input class="input" id="n_esc_to" value="${esc((es.to||[]).join(', '))}" placeholder="多个邮箱用逗号分隔"></div>
+          </div>
+          <label class="check"><input type="checkbox" id="n_esc_oncall" ${es.include_oncall ? 'checked' : ''}> 同时通知当前值班人员联系方式中的邮箱</label>
+          <p class="hint">每条告警只升级一次；在“告警历史”确认后停止重复与升级提醒，级别变化会重新要求确认。需先启用邮件或 Webhook。</p>
+        </div>
         <p class="muted" style="font-size:12px">保存后才生效；“发送测试”使用已保存的设置。通知由采集器每 5 分钟判断一次；采集器本身停止超过 15 分钟时，由 Web 服务发送“采集服务可能已停止”。每次发送结果记录在操作日志中。</p>
       </div></div>
     <div class="section"><div class="section-head"><h2>可用性周报</h2></div>
@@ -1363,6 +1471,9 @@ function collectSettings(){
     email: {enabled: q('#e_on').checked, host: q('#e_host').value.trim(), port: num(q('#e_port').value), security: q('#e_sec').value,
             username: q('#e_user').value.trim(), password: q('#e_pw').value, clear_password: !!(q('#e_clear') && q('#e_clear').checked),
             sender: q('#e_from').value.trim(), to: q('#e_to').value},
+    escalation: {enabled:q('#n_esc').checked, after_minutes:num(q('#n_esc_after').value),
+                 levels:T.el.querySelector('input[name=n_esc_lv]:checked').value === 'both' ? ['crit','warn'] : ['crit'],
+                 to:q('#n_esc_to').value, include_oncall:q('#n_esc_oncall').checked},
   };
   const report = {enabled: q('#r_on').checked, weekday: +q('#r_wd').value, hour: +q('#r_hr').value};
   return {alerts:{defaults, overrides}, notify, server_notify, report};
@@ -1401,7 +1512,7 @@ async function loadSites(){
   if(!W.el || !document.body.contains(W.el)) return;   // 1.6.7: siteForm can be opened from the servers page
   await M.loadGroups();
   const r = await guard(()=>M.api('/api/sites')); if(!r) return;
-  W.list = r.sites;
+  W.list = r.sites; W.tenants = r.tenants || [];
   W.el.querySelector('#siteCount').textContent = `${W.list.length} 个`;
   const rows = W.list.map(x=>{
     const l = x.last || {};
@@ -1464,6 +1575,7 @@ function siteForm(x, pre){
     <div class="row2"><div class="field"><label for="w_name">名称</label><input class="input" id="w_name" value="${esc(x.name)}" placeholder="如 官网 / 监控平台"></div>
       <div class="field"><label for="w_kw">页面关键字（可选）</label><input class="input" id="w_kw" value="${esc(x.keyword)}" placeholder="页面中必须出现的文字"></div></div>
     ${groupField('w_group', x.group_id)}
+    ${tenantField('w_tenant', x.tenant_id, W.tenants)}
     <div class="field"><label for="w_url">网址</label><input class="input mono" id="w_url" value="${esc(x.url)}" placeholder="https://www.example.com/"></div>
     <div class="field"><label>监控指标</label><div class="btn-group">
       <label class="check"><input type="checkbox" checked disabled> 可用性（HTTP 状态、响应时间）</label>
@@ -1494,7 +1606,8 @@ function siteForm(x, pre){
         await M.api(isNew ? '/api/admin/sites' : `/api/admin/sites/${x.id}/update`, {name:q('#w_name').value.trim(), url:q('#w_url').value.trim(),
           keyword:q('#w_kwon').checked ? q('#w_kw').value.trim() : '', cert_warn:q('#w_certon').checked ? +q('#w_cw').value : 0,
           cert_crit:q('#w_certon').checked ? +q('#w_cc').value : 0, enabled:q('#w_on').checked, notify:q('#w_nt').checked,
-          ...(q('#w_group') ? {group_id: q('#w_group').value ? +q('#w_group').value : null} : {})});
+          ...(q('#w_group') ? {group_id: q('#w_group').value ? +q('#w_group').value : null} : {}),
+          ...(q('#w_tenant') ? {tenant_id:+q('#w_tenant').value} : {})});
         if(ov) await settleOverlap(ov.items, ov.choice);
         dd.close(true); M.toast('已保存'); loadSites(); M.refresh();
       }catch(e){ ov = null; if(!authFail(e)) q('#w_err').textContent = e.message; btn.disabled = false; }
@@ -1782,10 +1895,172 @@ M.views.history = {
         if(!await M.confirmDlg('结束维护', '立即结束这个维护窗口？之后的告警会正常通知（仍未恢复的告警会马上补发）。', '结束维护')) return;
         if(await guard(()=>M.api(`/api/admin/maintenance/${b.dataset.end}/end`, {}), b)){ M.toast('维护已结束'); loadMaint(); M.refresh(); }
       });
+      el.querySelector('#histTable').addEventListener('click', e=>{
+        const b = e.target.closest('[data-ack]'); if(b) ackForm(b.dataset.sid, b.dataset.key);
+      });
     }
     await Promise.all([loadMaint(), loadHistory()]);
   }
 };
+// ---------------- 2.33 智能运维（AI 原生）：主动巡检、根因候选、SLO 与错误预算 ----------------
+const AO = {el:null, filled:false};
+const AO_STATUS = {open:['warn','待处理'], acked:['info','已接手'], resolved:['ok','已恢复'], dismissed:['muted','已忽略']};
+M.views.aiops = {
+  async enter(el){
+    AO.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>智能运维</h2><span class="badge" id="aoHead">—</span>
+            <div class="tools">
+              <a class="btn ai-sum" href="#/ai?ctx=aiops" ${M.ME.ai ? '' : 'hidden'}>✦ AI 解读</a>
+              <button class="btn primary" type="button" id="aoScan" hidden>立即巡检</button></div></div>
+          <div class="stat-row" id="aoStats"></div>
+          <div class="hist-filters">
+            <select class="input" id="aoStatus" aria-label="状态"><option value="open">待处理</option><option value="acked">已接手</option>
+              <option value="resolved">已恢复</option><option value="dismissed">已忽略</option><option value="all">全部</option></select>
+            <select class="input" id="aoKind" aria-label="类型"><option value="">全部类型</option></select>
+            <span class="muted" style="font-size:12px">平台按规则持续巡检并给出证据、根因候选和建议动作；AI 助手在同一份数据上解释与处置</span>
+          </div>
+          <div id="aoList"></div></div>
+        <div class="section">
+          <div class="section-head"><h2>SLO 与错误预算</h2>
+            <span class="muted" style="font-size:12px">按窗口统计可用率；预算用尽表示这个周期已不能再按目标坏下去</span>
+            <div class="tools admin-only" hidden><button class="btn primary" type="button" id="sloNew">＋ 新建 SLO</button></div></div>
+          <div class="panel" id="sloForm" hidden style="padding:12px;margin-bottom:10px">
+            <div class="hist-filters">
+              <select class="input" id="sloObj" aria-label="监控对象"></select>
+              <input class="input" id="sloObjective" type="number" step="0.001" min="90" max="99.999" value="99.9"
+                     style="max-width:130px" aria-label="目标可用率">
+              <select class="input" id="sloWin" aria-label="统计窗口"><option value="7">7 天</option>
+                <option value="30" selected>30 天</option><option value="90">90 天</option><option value="365">365 天</option></select>
+              <button class="btn primary" type="button" id="sloSave">保存</button>
+              <button class="btn" type="button" id="sloCancel">取消</button>
+            </div>
+          </div>
+          <div class="panel table-wrap" id="sloTable"></div></div>`;
+      el.querySelector('#aoScan').hidden = !M.isManager();
+      el.querySelectorAll('.admin-only').forEach(x=>{ x.hidden = !M.isAdmin(); });
+      el.querySelector('#aoScan').addEventListener('click', async e=>{
+        const r = await guard(()=>M.api('/api/aiops/scan', {}), e.currentTarget);
+        if(r){ M.toast(`巡检完成：${(r.digest && r.digest.headline) || ''}`); M.refresh(); loadAiops(); }
+      });
+      el.querySelector('#aoStatus').addEventListener('change', loadAiops);
+      el.querySelector('#aoKind').addEventListener('change', loadAiops);
+      el.querySelector('#aoList').addEventListener('click', e=>{
+        const b = e.target.closest('[data-act]'); if(b) aoAct(b.dataset.act, +b.dataset.id);
+      });
+      el.querySelector('#sloNew').addEventListener('click', ()=>{ el.querySelector('#sloForm').hidden = false; });
+      el.querySelector('#sloCancel').addEventListener('click', ()=>{ el.querySelector('#sloForm').hidden = true; });
+      el.querySelector('#sloSave').addEventListener('click', sloSave);
+      el.querySelector('#sloTable').addEventListener('click', e=>{
+        const b = e.target.closest('[data-slo-del]'); if(b) sloDelete(+b.dataset.sloDel);
+      });
+    }
+    await Promise.all([loadAiops(), loadSlo()]);
+  }
+};
+async function loadAiops(){
+  if(!AO.el) return;
+  const st = AO.el.querySelector('#aoStatus').value, kd = AO.el.querySelector('#aoKind').value;
+  const r = await guard(()=>M.api(`/api/aiops?status=${encodeURIComponent(st)}&kind=${encodeURIComponent(kd)}&limit=200`));
+  if(!r || !AO.el) return;
+  if(!AO.filled){ AO.filled = true; AO.el.querySelector('#aoKind').innerHTML += (r.kinds || [])
+    .map(k=>`<option value="${esc(k.id)}">${esc(k.name)}</option>`).join(''); }
+  const d = r.digest || {}, f = d.findings || {}, al = d.alerts || {};
+  AO.el.querySelector('#aoHead').textContent = d.headline || '暂无发现';
+  AO.el.querySelector('#aoStats').innerHTML = [
+    ['严重', (f.by_level || {}).crit || 0], ['注意', (f.by_level || {}).warn || 0],
+    ['待处理', f.live || 0], ['活动告警', al.active || 0], ['未确认', al.unacked || 0]
+  ].map(x=>`<div class="stat"><b>${x[1]}</b><span>${x[0]}</span></div>`).join('');
+  const items = r.findings || [];
+  AO.el.querySelector('#aoList').innerHTML = items.length ? items.map(x=>{
+    const sv = AO_STATUS[x.status] || ['muted', x.status];
+    const lv = {crit:'crit', warn:'warn', info:'info'}[x.level] || 'muted';
+    return `<div class="panel" style="padding:12px;margin-bottom:10px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="badge ${lv}">${esc(x.level_label)}</span>
+        <span class="badge muted">${esc(x.kind_label)}</span>
+        <b>${esc(x.title)}</b>
+        <span class="badge ${sv[0]}">${esc(sv[1])}</span>
+        <span class="muted" style="font-size:12px">置信度 ${Math.round((x.confidence || 0) * 100)}%</span>
+        ${x.ticket_no ? `<span class="badge info">${esc(x.ticket_no)}</span>` : ''}
+        <span class="muted" style="font-size:12px;margin-left:auto">对象 ${esc(x.target_name || x.target)} · ${esc(M.fmtAgo(x.last_seen))}</span>
+      </div>
+      <div style="margin-top:6px;font-size:13px">
+        <div><span class="muted">证据：</span>${(x.evidence || []).map(e=>esc(e)).join('；') || '-'}</div>
+        ${(x.causes || []).length ? `<div><span class="muted">根因候选：</span>${x.causes.map(c=>esc(c)).join('；')}</div>` : ''}
+        ${(x.actions || []).length ? `<div><span class="muted">建议动作：</span>${x.actions.map(a=>esc(a)).join('；')}</div>` : ''}
+        ${x.ack_by ? `<div class="muted">${esc(x.ack_by)} 已接手${x.note ? '：' + esc(x.note) : ''}</div>` : ''}
+      </div>
+      <div class="tools" style="margin-top:8px">
+        ${x.status === 'open' ? `<button class="btn" type="button" data-act="acked" data-id="${x.id}">接手</button>` : ''}
+        ${x.status !== 'resolved' ? `<button class="btn" type="button" data-act="resolved" data-id="${x.id}">标记解决</button>` : ''}
+        ${x.status !== 'dismissed' ? `<button class="btn" type="button" data-act="dismissed" data-id="${x.id}">忽略</button>` : ''}
+        ${M.isManager() && !x.ticket_no ? `<button class="btn" type="button" data-act="ticket" data-id="${x.id}">建工单</button>` : ''}
+      </div></div>`;
+  }).join('') : '<div class="panel muted" style="padding:16px">当前筛选下没有发现。管理员可以点“立即巡检”重新检查。</div>';
+}
+const AO_ACT = {acked:['接手', '确认接手这条发现？接手后不再计入未确认。'],
+  resolved:['标记解决', '确认这个问题已经处理完？'], dismissed:['忽略', '忽略后不再追踪；问题再次出现会自动重新打开。'],
+  ticket:['建工单', '把这条发现转成工单，描述里会带上证据、根因候选和建议动作。']};
+async function aoAct(act, id){
+  const lab = AO_ACT[act]; if(!lab) return;
+  if(!await M.confirmDlg(lab[0], lab[1], lab[0])) return;
+  const btn = AO.el && AO.el.querySelector(`[data-act="${act}"][data-id="${id}"]`);
+  const r = await guard(()=>M.api(act === 'ticket' ? '/api/aiops/ticket' : '/api/aiops/status',
+    act === 'ticket' ? {id, priority:'P3'} : {id, status: act}), btn);
+  if(!r) return;
+  M.toast(act === 'ticket' ? `已创建工单 ${r.ticket.no}` : '已更新');
+  loadAiops(); M.refresh();
+}
+async function loadSlo(){
+  if(!AO.el) return;
+  const r = await guard(()=>M.api('/api/slo')); if(!r || !AO.el) return;
+  const sel = AO.el.querySelector('#sloObj');
+  if(!sel.dataset.filled){
+    sel.dataset.filled = '1';
+    sel.innerHTML = (r.objects.servers || []).map(s=>`<option value="s:${esc(s.id)}">服务器 · ${esc(s.name)}</option>`)
+      .concat((r.objects.sites || []).map(s=>`<option value="w:${esc(s.id)}">网站 · ${esc(s.name)}</option>`)).join('');
+  }
+  AO.el.querySelector('#sloTable').innerHTML = (r.targets || []).length
+    ? `<table class="tbl stack"><thead><tr><th>名称</th><th>对象</th><th>目标</th><th>可用率</th><th>预算剩余</th>
+        <th>24h 燃烧率</th><th>预计耗尽</th><th>状态</th><th class="actions"></th></tr></thead><tbody>${r.targets.map(t=>{
+        const rem = t.remaining == null ? '-' : `${t.remaining}%`;
+        const eta = t.eta_seconds ? fmtDur(t.eta_seconds) : '-';
+        const b24 = (t.burns || {})['24h'];
+        const sv = {exhausted:['crit','预算已用尽'], crit:['crit','快速消耗'], warn:['warn','需要关注'],
+          ok:['ok','健康'], nodata:['muted','暂无数据']}[t.status] || ['muted', t.status_label];
+        return `<tr><td data-l="名称"><b>${esc(t.name)}</b></td>
+          <td data-l="对象">${esc(t.kind_label)} · ${esc(t.obj)}</td>
+          <td data-l="目标">${t.objective}% / ${t.window_days} 天</td>
+          <td data-l="可用率">${t.availability == null ? '-' : t.availability + '%'}</td>
+          <td data-l="预算剩余">${rem}</td>
+          <td data-l="24h 燃烧率">${b24 == null ? '-' : b24 + '×'}</td>
+          <td data-l="预计耗尽">${eta}</td>
+          <td data-l="状态"><span class="badge ${sv[0]}">${esc(sv[1])}</span></td>
+          <td class="actions">${t.enabled && M.isAdmin() ? `<button class="btn" type="button" data-slo-del="${t.id}">删除</button>` : ''}</td></tr>`;
+        }).join('')}</tbody></table>`
+    : '<div style="padding:16px" class="muted">还没有 SLO。管理员可以按对象设定目标可用率，之后这里会显示预算与燃烧率。</div>';
+}
+async function sloSave(){
+  const v = AO.el.querySelector('#sloObj').value || '';
+  const [kind, obj] = [v.slice(0, 1), v.slice(2)];
+  const name = (AO.el.querySelector('#sloObj').selectedOptions[0] || {}).textContent || obj;
+  const btn = AO.el.querySelector('#sloSave');
+  const r = await guard(()=>M.api('/api/admin/slo', {name, kind, obj,
+    objective: parseFloat(AO.el.querySelector('#sloObjective').value),
+    window_days: parseInt(AO.el.querySelector('#sloWin').value, 10)}), btn);
+  if(!r) return;
+  M.toast('SLO 已保存'); AO.el.querySelector('#sloForm').hidden = true; loadSlo();
+}
+async function sloDelete(id){
+  if(!await M.confirmDlg('删除 SLO', '删除后不再统计该对象的错误预算。', '删除', true)) return;
+  const btn = AO.el.querySelector(`[data-slo-del="${id}"]`);
+  const r = await guard(()=>M.api(`/api/admin/slo/${id}`, {action:'delete'}), btn);
+  if(r){ M.toast('已删除'); loadSlo(); }
+}
 async function loadMaint(){
   const r = await guard(()=>M.api('/api/maintenance')); if(!r || !HX.el) return;
   HX.targets = r.targets;
@@ -1810,25 +2085,44 @@ async function loadHistory(){
   const sm = r.summary;
   HX.el.querySelector('#histNote').textContent = r.since_first_event ? `记录始于 ${M.fmtDate(r.since_first_event)}` : '尚无记录';
   HX.el.querySelector('#histStats').innerHTML = [
-    ['告警次数', sm.total], ['严重', sm.crit], ['进行中', sm.open], ['平均持续', fmtDur(sm.avg_duration)],
+    ['告警次数', sm.total], ['严重', sm.crit], ['进行中', sm.open], ['待确认', sm.open_unacked || 0],
+    ['平均确认', fmtDur(sm.avg_ack_seconds)], ['平均持续', fmtDur(sm.avg_duration)],
     ['维护期间', sm.silenced], ['最多', sm.top.length ? `${sm.top[0][0]}（${sm.top[0][1]}）` : '-']]
     .map(x=>`<div class="stat"><b>${esc(String(x[1]))}</b><span>${x[0]}</span></div>`).join('');
   HX.el.querySelector('#histTable').innerHTML = r.incidents.length
-    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
+    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th><th>确认</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
         <td data-l="级别"><span class="badge ${(LVH[i.level]||LVH.info)[0]}">${(LVH[i.level]||LVH.info)[1]}</span></td>
         <td data-l="对象"><b>${esc(i.server_name)}</b>${i.silenced ? ' <span title="维护期间，未发通知">🔕</span>' : ''}</td>
         <td data-l="内容">${esc(i.message)}</td>
         <td data-l="开始" class="nowrap">${i.start ? esc(M.fmtDate(i.start)) : '-'}</td>
         <td data-l="恢复" class="nowrap">${i.end ? esc(M.fmtDate(i.end)) : '<span class="badge err">进行中</span>'}</td>
-        <td data-l="持续">${fmtDur(i.duration)}</td></tr>`).join('')}</tbody></table>`
+        <td data-l="持续">${fmtDur(i.duration)}</td>
+        <td data-l="确认">${i.ack_at ? `<span class="badge info">${esc(i.ack_by || '已确认')}</span><span class="sub">${esc(M.fmtDate(i.ack_at))}${i.ack_note ? ' · ' + esc(i.ack_note) : ''}</span>` :
+          (i.end ? '<span class="muted">-</span>' : '<span class="badge warn">待确认</span>')}
+          ${i.can_ack ? `<button class="btn sm" type="button" data-ack="1" data-sid="${esc(i.server_id)}" data-key="${esc(i.key)}">确认</button>` : ''}</td></tr>`).join('')}</tbody></table>`
     : '<div class="empty">这段时间没有告警</div>';
+}
+function ackForm(sid, key){
+  const d = M.dialog({title:'确认告警', html:`
+    <p>确认表示你已接手处理。该告警的后续重复提醒和超时升级将停止，恢复通知不受影响；级别变化后需要重新确认。</p>
+    <div class="field"><label for="ack_note">处理备注（可选）</label><textarea class="input" id="ack_note" rows="3" maxlength="200" placeholder="如：已联系值班人员，正在重启服务"></textarea></div>
+    <div class="form-err" id="ack_err"></div>`, buttons:[{label:'取消'}, {label:'确认接手', cls:'primary', onClick:async(dd, btn)=>{
+      btn.disabled = true;
+      try{
+        await M.api('/api/alerts/ack', {server_id:sid, key, note:dd.body.querySelector('#ack_note').value.trim()});
+        dd.close(true); M.toast('告警已确认'); loadHistory(); M.refresh();
+      }catch(e){ dd.body.querySelector('#ack_err').textContent = e.message; btn.disabled = false; }
+    }}]});
+  enterSubmits(d);
+  d.body.querySelector('#ack_note').focus();
 }
 function exportCsv(){
   if(!HX.data) return;
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const t = ts => ts ? new Date(ts*1000).toLocaleString('zh-CN', {hour12:false}) : '';
-  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间']].concat(HX.data.incidents.map(i=>[
-    (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '']));
+  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间','确认人','确认时间','确认耗时（秒）','确认备注']].concat(HX.data.incidents.map(i=>[
+    (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '',
+    i.ack_by || '', t(i.ack_at), i.ack_at && i.start ? i.ack_at - i.start : '', i.ack_note || '']));
   const blob = new Blob(['﻿' + rows.map(r=>r.map(q).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1871,8 +2165,16 @@ M.views.users = {
           <div class="tools"><button class="btn primary" type="button" id="addUser">＋ 新增账号</button></div></div>
         <div class="callout">管理员可以管理服务器和账号；二次验证可在“系统设置 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。</div>
         <div class="panel table-wrap" id="userTable"></div>
-        <div class="section" style="margin-top:22px"><div class="section-head"><h2>当前登录会话</h2><span class="badge muted" id="sesCount"></span></div>
-          <div class="panel table-wrap" id="sesTable"></div></div>`;
+        <div class="section" style="margin-top:22px" id="sesSec"><div class="section-head"><h2>当前登录会话</h2><span class="badge muted" id="sesCount"></span></div>
+          <div class="panel table-wrap" id="sesTable"></div></div>
+        <div class="section" style="margin-top:22px" id="scimSec"><div class="section-head"><h2>SCIM 2.0 同步</h2><span class="badge muted" id="scimCount"></span>
+          <div class="tools"><button class="btn" type="button" id="addScim">＋ 新建令牌</button></div></div>
+          <div class="callout">让 IdP（Okta / Entra ID / Keycloak 等）自动开通、更新、停用账号并同步分组。端点：<span class="mono">/scim/v2/Users</span> 与 <span class="mono">/scim/v2/Groups</span>，
+            认证用 Bearer Token，支持 GET / POST / PUT / PATCH / DELETE、filter（userName eq / displayName eq）、分页与 ETag。
+            IdP 停用账号后其会话立即失效；只有 SCIM 创建的分组会被同步修改或删除，本地手工分组不受影响。令牌只在创建或轮换时显示一次，默认 30 天有效，可设 1–365 天或 0（永不过期）；轮换后旧令牌立即失效。</div>
+          <div class="panel table-wrap" id="scimTable"></div></div>`;
+      el.querySelector('#addScim').addEventListener('click', onAddScim);
+      el.querySelector('#scimTable').addEventListener('click', onScimClick);
       el.querySelector('#addUser').addEventListener('click', ()=>userForm(null));
       el.querySelector('#sesTable').addEventListener('click', async e=>{
         const b = e.target.closest('[data-revoke]'); if(!b) return;
@@ -1881,10 +2183,78 @@ M.views.users = {
       });
       el.querySelector('#userTable').addEventListener('click', onUserTableClick);
     }
+    el.querySelector('#sesSec').hidden = !M.isPlatformAdmin();
+    el.querySelector('#scimSec').hidden = !M.isPlatformAdmin();
     await loadUsers();
-    await loadSessionsAdmin();
+    if(M.isPlatformAdmin()){ await loadSessionsAdmin(); await loadScimTokens(); }
   }
 };
+async function loadScimTokens(){
+  const r = await guard(()=>M.api('/api/admin/scim/tokens'));
+  if(!r || !U.el) return;
+  const rows = r.tokens || []; U.scimTokens = rows;
+  const cnt = U.el.querySelector('#scimCount'); if(cnt) cnt.textContent = rows.length + ' 个令牌';
+  U.el.querySelector('#scimTable').innerHTML = rows.length ? `<table class="tbl stack"><thead><tr><th>名称</th><th>创建时间</th><th>创建人</th><th>最近使用</th><th>有效期至</th><th>状态</th><th class="actions">操作</th></tr></thead><tbody>` +
+    rows.map(t=>{
+      const status = t.expired ? '<span class="badge crit">已过期</span>' : (!t.enabled ? '<span class="badge muted">已停用</span>' : '<span class="badge ok">有效</span>');
+      return `<tr><td data-l="名称"><b>${esc(t.name)}</b></td><td data-l="创建时间" class="nowrap">${esc(M.fmtDate(t.created_at))}</td><td data-l="创建人">${esc(t.created_by || '-')}</td>
+        <td data-l="最近使用">${t.last_used ? esc(M.fmtAgo(M.nowSec() - t.last_used)) : '从未使用'}</td>
+        <td data-l="有效期至">${t.expires_at ? esc(M.fmtFull(t.expires_at)) : '永不过期'}</td><td data-l="状态">${status}</td>
+        <td class="actions"><button class="btn sm" type="button" data-scim-rotate="${esc(t.name)}">轮换</button>
+          <button class="btn sm danger" type="button" data-scim-del="${esc(t.name)}">删除</button></td></tr>`;
+    }).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">还没有 SCIM 令牌，点击"新建令牌"后把它配置到 IdP</div>';
+}
+function scimExpiresField(id){
+  return `<div class="field"><label for="${id}">有效期（天）</label><input class="input" id="${id}" type="number" min="0" max="365" step="1" value="30">
+    <span class="hint">0 表示永不过期；其余可填 1–365，默认 30 天</span></div>`;
+}
+function validScimDays(value){
+  return Number.isInteger(value) && (value === 0 || value >= 1 && value <= 365);
+}
+function showScimToken(r, rotated){
+  loadScimTokens();
+  oneTimeTokenDialog(rotated ? 'SCIM 新令牌（旧令牌已失效）' : 'SCIM 令牌（只显示这一次）', r.token, `
+    ${rotated ? '<div class="callout danger">旧令牌已立即失效，请把下面的新令牌更新到 IdP。</div>' : ''}
+    <p class="muted" style="font-size:12px">IdP 配置：<br>Users 端点：<span class="mono">${esc(location.origin)}/scim/v2/Users</span><br>
+      Groups 端点：<span class="mono">${esc(location.origin)}/scim/v2/Groups</span><br>认证：Bearer Token</p>`);
+}
+function onAddScim(){
+  const d = M.dialog({title:'新建 SCIM 令牌', html:`
+    <div class="field"><label for="scimName">令牌名称</label><input class="input" id="scimName" maxlength="32" placeholder="例如 okta-prod"></div>
+    ${scimExpiresField('scimDays')}<div class="form-err" id="scimErr"></div>`,
+    buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick:async (dd, btn)=>{
+      const name = dd.body.querySelector('#scimName').value.trim(), expires_days = Number(dd.body.querySelector('#scimDays').value);
+      if(!name || !validScimDays(expires_days)){ dd.body.querySelector('#scimErr').textContent = '请填写名称；有效期只能是 0 或 1–365 天'; return; }
+      const r = await guard(()=>M.api('/api/admin/scim/tokens', {name, expires_days}), btn);
+      if(r) showScimToken(r, false);
+    }}]});
+  enterSubmits(d);
+}
+function scimRotateForm(token){
+  const d = M.dialog({title:'轮换 SCIM 令牌：' + token.name, html:`
+    <div class="callout danger">轮换后旧令牌立即失效，使用它的 IdP 会中断同步，直到配置新令牌。此操作不能撤销。</div>
+    <p>令牌名称：<b>${esc(token.name)}</b></p>${scimExpiresField('scimRotateDays')}
+    <div class="form-err" id="scimRotateErr"></div>`,
+    buttons:[{label:'取消'}, {label:'确认轮换', cls:'danger', onClick:async (dd, btn)=>{
+      const expires_days = Number(dd.body.querySelector('#scimRotateDays').value);
+      if(!validScimDays(expires_days)){ dd.body.querySelector('#scimRotateErr').textContent = '有效期只能是 0 或 1–365 天'; return; }
+      const r = await guard(()=>M.api('/api/admin/scim/tokens/rotate', {name:token.name, expires_days}), btn);
+      if(r) showScimToken(r, true);
+    }}]});
+  enterSubmits(d);
+}
+async function onScimClick(e){
+  const rotate = e.target.closest('[data-scim-rotate]'), b = e.target.closest('[data-scim-del]');
+  if(rotate){
+    const token = (U.scimTokens || []).find(t=>t.name === rotate.dataset.scimRotate);
+    if(token) scimRotateForm(token);
+    return;
+  }
+  if(!b) return;
+  if(!await M.confirmDlg('删除 SCIM 令牌', `删除「${esc(b.dataset.scimDel)}」？使用该令牌的 IdP 会立即失去同步权限。`, '删除', true)) return;
+  if(await guard(()=>M.api('/api/admin/scim/tokens/delete', {name: b.dataset.scimDel}), b)){ M.toast('已删除'); loadScimTokens(); }
+}
 function sessionRows(list, admin){
   return list.map(x=>`<tr><td data-l="账号">${admin ? `<b>${esc(x.username)}</b>` : ''}${x.current ? '<span class="ses-current">● 当前设备</span>' : ''}${admin ? '' : `<b>${esc(x.device)}</b>`}</td>
     ${admin ? `<td data-l="设备">${esc(x.device)}</td>` : ''}<td data-l="IP" class="mono">${esc(x.ip || '-')}</td>
@@ -1913,12 +2283,12 @@ async function renderSessions(box){
 }
 async function loadUsers(){
   const r = await guard(()=>M.api('/api/admin/users')); if(!r) return;
-  U.list = r.users; U.me = r.me;
+  U.list = r.users; U.me = r.me; U.tenants = r.tenants || [];
   U.el.querySelector('#userCount').textContent = `${U.list.length} 个账号`;
   const rows = U.list.map(u=>`<tr data-u="${esc(u.username)}">
-    <td data-l="用户名"><b>${esc(u.username)}</b>${u.username===U.me ? ' <span class="badge info">当前</span>' : ''}</td>
+    <td data-l="用户名"><b>${esc(u.username)}</b>${u.username===U.me ? ' <span class="badge info">当前</span>' : ''}<span class="sub">${esc(tenantLabel(u.tenant_id, U.tenants))}</span></td>
     <td data-l="角色">${u.role==='admin' ? '<span class="badge warn">管理员</span>' : (u.groups||[]).some(g=>g.level==='manage') ? '<span class="badge info">分组管理员</span>' : '<span class="badge muted">只读</span>'}</td>
-    <td data-l="可见范围">${u.role==='admin' ? '全部' : `${u.all_groups ? '全部分组' : (u.groups||[]).length ? '' : '<span class="badge err">无</span>'}${(u.groups||[]).map(g=>`<span class="sub">📁 ${esc(g.path)}${g.level==='manage' ? '（管理）' : ''}</span>`).join('')}`}</td>
+    <td data-l="可见范围">${u.role==='admin' ? (+(u.tenant_id || 0) ? '本租户全部' : '平台全部') : `${u.all_groups ? '全部分组' : (u.groups||[]).length ? '' : '<span class="badge err">无</span>'}${(u.groups||[]).map(g=>`<span class="sub">📁 ${esc(g.path)}${g.level==='manage' ? '（管理）' : ''}</span>`).join('')}`}</td>
     <td data-l="状态">${u.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">停用</span>'}</td>
     <td data-l="登录方式">${esc(AUTH_SRC[u.auth_source] || '本地密码')}${u.ext_name ? `<span class="sub mono" data-i18n-skip>${esc(u.ext_name)}</span>` : ''}${u.email ? `<span class="sub" data-i18n-skip>${esc(u.email)}</span>` : ''}${u.identities ? `<span class="sub">已绑定：${u.identities.split(',').map(x=>esc(SSO_NAME[x] || x)).join('、')}</span>` : ''}</td>
     <td data-l="二次验证">${u.mfa ? `<span class="badge ok">已开启</span><span class="sub">${[u.totp ? '验证器' : '', u.passkeys ? '密钥 ×' + u.passkeys : ''].filter(Boolean).join(' · ')}</span>` : '<span class="badge muted">未开启</span>'}${u.mfa_reset_req ? `<span class="badge warn" title="${esc('设备 ' + (u.mfa_reset_req.device || '') + ' · IP ' + (u.mfa_reset_req.ip || ''))}">申请重置 ${esc(M.fmtDate(u.mfa_reset_req.at))}</span>` : ''}</td>
@@ -1986,6 +2356,7 @@ function userForm(u){
   u = u || {username:'', role:'viewer', enabled:1, note:''};
   const d = M.dialog({title: isNew ? '新增账号' : '编辑账号：' + u.username, html:`
     <div class="field"><label for="u_name">用户名</label><input class="input" id="u_name" value="${esc(u.username)}" ${isNew?'':'readonly'} autocomplete="off" spellcheck="false"></div>
+    ${tenantField('u_tenant', u.tenant_id, U.tenants)}
     <div class="field"><label for="u_role">角色</label><select class="input" id="u_role">
       <option value="viewer" ${u.role==='viewer'?'selected':''}>只读（查看监控）</option>
       <option value="admin" ${u.role==='admin'?'selected':''}>管理员（管理服务器和账号）</option></select></div>
@@ -2012,8 +2383,9 @@ function userForm(u){
   d.setButtons([{label:'取消'}, {label: isNew ? '创建' : '保存', cls:'primary', onClick: async (dd, btn)=>{
     q('#u_err').textContent = ''; btn.disabled = true;
     try{
-      if(isNew) await M.api('/api/admin/users', Object.assign({username:q('#u_name').value.trim(), role:q('#u_role').value, password:q('#u_pw').value, note:q('#u_note').value, all_groups:allg()}, authBody()));
-      else await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/update`, Object.assign({role:q('#u_role').value, enabled:q('#u_enabled').checked, note:q('#u_note').value, all_groups:allg()}, authBody()));
+      const tenant = q('#u_tenant') ? {tenant_id:+q('#u_tenant').value} : {};
+      if(isNew) await M.api('/api/admin/users', Object.assign({username:q('#u_name').value.trim(), role:q('#u_role').value, password:q('#u_pw').value, note:q('#u_note').value, all_groups:allg()}, authBody(), tenant));
+      else await M.api(`/api/admin/users/${encodeURIComponent(u.username)}/update`, Object.assign({role:q('#u_role').value, enabled:q('#u_enabled').checked, note:q('#u_note').value, all_groups:allg()}, authBody(), tenant));
       M.toast(isNew ? '已创建账号' : '已保存'); d.close(); loadUsers();
     }catch(e){ if(!authFail(e)) q('#u_err').textContent = e.message; }
     finally{ btn.disabled = false; }
@@ -2061,34 +2433,67 @@ const ACTIONS = {
   upload_start:'上传文件', upload_done:'文件已送达', upload_failed:'文件上传失败', upload_retry:'重试上传', upload_cancel:'取消上传',
   passkey_add:'添加通行密钥', passkey_delete:'删除通行密钥', login_passkey_fail:'通行密钥登录失败',
   watch_add:'监控服务（停止时告警）', watch_remove:'取消监控服务', service_action:'服务操作',
-  site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', twin_create:'新建数字孪生站点', twin_update:'修改数字孪生站点', twin_delete:'删除数字孪生站点', twin_generate:'按分组生成数字孪生', agent_save_twin:'AI 接入：保存数字孪生站点', agent_generate_twins:'AI 接入：生成数字孪生', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
+  site_create:'添加网站', site_update:'修改网站', site_delete:'删除网站', baseline_run:'安全检查', security_scan:'安全扫描', security_state:'安全问题处置', security_settings:'修改安全扫描设置', ai_security_rescan:'AI 复查安全问题', storage_settings:'修改数据保留设置', audit_export:'导出操作日志', twin_create:'新建数字孪生站点', twin_update:'修改数字孪生站点', twin_delete:'删除数字孪生站点', twin_generate:'按分组生成数字孪生', agent_save_twin:'AI 接入：保存数字孪生站点', agent_generate_twins:'AI 接入：生成数字孪生', licence_issue:'签发 OpsPulse 许可证', licence_download:'下载已签发的许可证', licence_note:'修改许可证备注', licence_released:'登记许可证释放', licence_revoke:'吊销许可证', licence_revocations:'导出吊销清单', ai_grant_revoke:'撤销 AI 已记住的同类操作', ai_config_auto:'AI 按此前授权自动执行', ai_actions_skipped:'跳过待确认的 AI 操作', security_policy:'修改自动检查设置', storage_run:'清理存储空间', report_send:'发送周报', notify_test:'发送测试通知', notify_sent:'发送通知', notify_failed:'通知发送失败',
+  alert_ack:'确认告警', audit_export:'导出操作日志',
 };
-const A = {items:[], el:null, q:''};
+const A = {items:[], total:0, el:null, q:'', days:'0', timer:null, seq:0};
 M.views.audit = {
   async enter(el){
     A.el = el;
     if(!el.__init){
       el.__init = true;
       el.innerHTML = `<div class="section-head"><h2>操作日志</h2><span class="badge muted" id="auditCount"></span>
-        <div class="tools"><input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <div class="tools"><select class="input" id="auditDays" aria-label="时间范围">
+          <option value="0" selected>全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
+        <input class="input search" id="auditSearch" type="search" placeholder="筛选账号 / 操作 / 对象 / IP">
+        <button class="btn" type="button" id="auditExport">导出 CSV</button>
         <button class="btn" type="button" id="auditRefresh">刷新</button></div></div>
         <div class="panel table-wrap" id="auditTable"></div>
-        <p class="muted" style="font-size:12px;margin-top:8px">保留最近 180 天，最多显示 500 条。</p>`;
-      el.querySelector('#auditSearch').addEventListener('input', e=>{ A.q = e.target.value.trim().toLowerCase(); renderAudit(); });
+        <p class="muted" id="auditSummary" style="font-size:12px;margin-top:8px"></p>`;
+      el.querySelector('#auditDays').addEventListener('change', e=>{ A.days = e.target.value; loadAudit(); });
+      el.querySelector('#auditSearch').addEventListener('input', e=>{
+        A.q = e.target.value.trim(); clearTimeout(A.timer); A.timer = setTimeout(loadAudit, 300);
+      });
+      el.querySelector('#auditExport').addEventListener('click', exportAudit);
       el.querySelector('#auditRefresh').addEventListener('click', loadAudit);
     }
     await loadAudit();
   }
 };
-async function loadAudit(){ const r = await guard(()=>M.api('/api/admin/audit?limit=500')); if(r){ A.items = r.items; renderAudit(); } }
+async function loadAudit(){
+  const seq = ++A.seq, params = new URLSearchParams({days:A.days, q:A.q, limit:'500'});
+  const r = await guard(()=>M.api('/api/admin/audit?' + params.toString()));
+  if(r && seq === A.seq){ A.items = r.items; A.total = r.total; A.filters = r.filters; renderAudit(); }
+}
+async function exportAudit(e){
+  await guard(async ()=>{
+    const params = new URLSearchParams({days:A.days, q:A.q});
+    const r = await fetch('/api/admin/audit/export.csv?' + params.toString(), {credentials:'same-origin', cache:'no-store'});
+    if(r.status === 401) throw new M.AuthError('unauthorized');
+    if(!r.ok){
+      let msg = 'HTTP ' + r.status;
+      try{ msg = (await r.json()).error || msg; }catch(err){}
+      throw new Error(msg);
+    }
+    const blob = await r.blob(), cd = r.headers.get('Content-Disposition') || '';
+    const m = /filename="([A-Za-z0-9.-]+)"/.exec(cd), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = m ? m[1] : 'audit.csv';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href), 10000);
+    if(r.headers.get('X-Audit-Truncated') === 'true')
+      M.toast(`仅导出前 ${r.headers.get('X-Audit-Exported')} 条，共 ${r.headers.get('X-Audit-Total')} 条匹配记录`, 'err');
+    else M.toast('操作日志已开始下载');
+  }, e.currentTarget);
+}
 function detailText(s){
   if(!s) return '';
   try{ const o = JSON.parse(s); if(o && typeof o === 'object') return Object.keys(o).map(k=>k+'：'+(Array.isArray(o[k]) ? o[k].join(' → ') : o[k])).join('；'); }catch(e){}
   return s;
 }
 function renderAudit(){
-  const list = A.items.filter(i=>!A.q || [i.username, i.ip, i.action, ACTIONS[i.action], i.target, i.detail].some(v=>String(v||'').toLowerCase().includes(A.q)));
-  A.el.querySelector('#auditCount').textContent = `${list.length} 条`;
+  const list = A.items;
+  A.el.querySelector('#auditCount').textContent = `${A.total} 条`;
+  A.el.querySelector('#auditSummary').textContent = `当前筛选命中 ${A.total} 条，本页显示 ${list.length} 条；导出包含全部匹配记录。`;
   A.el.querySelector('#auditTable').innerHTML = `<table class="tbl stack"><thead><tr><th>时间</th><th>账号</th><th>IP</th><th>操作</th><th>对象</th><th>详情</th></tr></thead><tbody>${
     list.map(i=>`<tr><td data-l="时间" class="nowrap">${M.fmtDate(i.ts)}</td><td data-l="账号">${esc(i.username)}</td><td data-l="IP" class="mono">${esc(i.ip)}</td>
       <td data-l="操作">${['login_fail','server_create_failed','notify_failed'].indexOf(i.action) >= 0 ? `<span class="badge err">${esc(ACTIONS[i.action]||i.action)}</span>` : esc(ACTIONS[i.action]||i.action)}</td>
@@ -2391,28 +2796,28 @@ function haRender(){
       <p class="muted" style="font-size:12px;margin-top:8px">Agent 注册时会自动在“监控对象”里建一条记录，总览、历史、告警、周报、分组权限都与其他服务器一样使用。
         “未上报”超过 2 个采集周期会显示为离线并触发告警。</p>
     </div>`;
-  HA.el.querySelector('#haNew').addEventListener('click', haNewToken);
-  HA.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
+  HAZ.el.querySelector('#haNew').addEventListener('click', haNewToken);
+  HAZ.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
     const text = (HA.install[b.dataset.copy] || '').replace(/__TOKEN__/g, '<令牌>');
     if(text) copyText(text);
   }));
-  HA.el.querySelectorAll('[data-tok]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAZ.el.querySelectorAll('[data-tok]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('吊销接入令牌', '吊销后不能再用于安装新 Agent；已经安装的 Agent 不受影响。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tok + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
-  HA.el.querySelectorAll('[data-tok-del]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAZ.el.querySelectorAll('[data-tok-del]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('删除接入令牌', '删除后该已失效令牌记录将从列表中移除，不影响已安装的 Agent。确定删除？', '删除', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tokDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
-  HA.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAZ.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；需要重新生成接入令牌、重新安装 Agent 才能恢复。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
-  HA.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
+  HAZ.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('删除 Agent 记录', '删除后该 Agent 接入记录将被移除，不影响监控对象和历史数据；需要重新接入时请生成新令牌并重新安装。', '删除', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agentDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
-  HA.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
+  HAZ.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
     location.hash = '#/servers?edit=' + encodeURIComponent(b.dataset.open);
   }));
 }
@@ -2596,4 +3001,1229 @@ M.views.custom = {
     });
   }
 };
+
+/* ============================== 2.34 日志检索 ============================== */
+const LOGS = {el:null, page:0, size:100, filled:false, targets:[], servers:[]};
+M.views.logs = {
+  async enter(el){
+    LOGS.el = el;
+    if(!el.__init){
+      el.__init = true;
+      LOGS.page = 0;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>日志检索</h2><span class="badge" id="lgHead">—</span>
+            <div class="tools"><a class="btn ai-sum" href="#/ai?ctx=logs" ${M.ME.ai ? '' : 'hidden'}>✦ AI 分析</a>
+              <button class="btn" type="button" id="lgGo">查询</button></div></div>
+          <div class="stat-row" id="lgStats"></div>
+          <div class="hist-filters">
+            <input class="input" id="lgQ" placeholder="关键词，如 upstream timed out" aria-label="关键词" style="min-width:220px">
+            <select class="input" id="lgSource" aria-label="来源"><option value="">全部来源</option></select>
+            <select class="input" id="lgLevel" aria-label="级别"><option value="">全部级别</option></select>
+            <select class="input" id="lgHours" aria-label="时间范围"><option value="1">最近 1 小时</option>
+              <option value="6">最近 6 小时</option><option value="24" selected>最近 24 小时</option>
+              <option value="72">最近 3 天</option><option value="168">最近 7 天</option></select>
+          </div>
+          <div class="hist-filters" style="margin-top:8px">
+            <input class="input mono" id="lgTraceId" placeholder="Trace ID（16–32 位十六进制）" aria-label="Trace ID" style="min-width:260px">
+            <input class="input mono" id="lgSpanId" placeholder="Span ID（8–16 位十六进制）" aria-label="Span ID" style="min-width:240px">
+            <span class="hint">可按上报属性或日志正文中的 trace_id / span_id 关联检索</span>
+          </div>
+          <div class="panel table-wrap" id="lgTable"></div>
+          <div class="tools" id="lgPager" style="justify-content:flex-end;margin-top:8px"></div></div>
+        <div class="section" id="lgAdmin" hidden>
+          <div class="section-head"><h2>接入与告警规则</h2>
+            <span class="muted" style="font-size:12px">日志不进入指标存储；按来源与保留期独立清理，入库前统一脱敏</span>
+            <div class="tools"><button class="btn" type="button" id="lgTrim">立即清理</button></div></div>
+          <div class="panel" style="padding:12px">
+            <div class="hist-filters">
+              <label class="chk"><input type="checkbox" id="lgEnabled"> 开启日志接入</label>
+              <label class="muted" style="font-size:12px">保留天数 <input class="input" id="lgRetention" type="number" min="1" max="90" style="max-width:80px"></label>
+              <label class="muted" style="font-size:12px">条数上限 <input class="input" id="lgMaxRows" type="number" min="10000" max="2000000" step="10000" style="max-width:120px"></label>
+              <label class="muted" style="font-size:12px">单批上限 <input class="input" id="lgMaxBatch" type="number" min="10" max="5000" style="max-width:100px"></label>
+              <button class="btn primary" type="button" id="lgSaveSet">保存设置</button>
+            </div>
+            <p class="muted" style="font-size:12px;margin:6px 0 0">上报地址 <code>POST /api/agent/v1/logs</code></p>
+            <p class="muted" style="font-size:12px;margin:2px 0 0">请求头 Authorization: Bearer smk_…（令牌需勾选“日志上报”），请求体为 events 数组，单条含 ts、source、level、message、attrs。</p>
+            <p class="muted" style="font-size:12px;margin:2px 0 0">来源写成 服务器ID/应用 或 site:网站ID/应用 才能按分组隔离，其他来源仅管理员可见。</p>
+          </div>
+          <div class="section-head" style="margin-top:14px"><h2>Agent 日志采集目标</h2>
+            <div class="tools"><button class="btn primary" type="button" id="lgTargetNew">＋ 新建采集目标</button></div></div>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">目标随 Agent 配置下发；文件目标使用绝对路径，容器目标使用容器名称或 ID。包含 / 排除条件为正则表达式。</p>
+          <div class="panel table-wrap" id="lgTargets"></div>
+          <div class="section-head" style="margin-top:14px"><h2>关键字告警规则</h2>
+            <div class="tools"><button class="btn primary" type="button" id="lgRuleNew">＋ 新建规则</button></div></div>
+          <div class="panel" id="lgRuleForm" hidden style="padding:12px;margin-bottom:10px">
+            <div class="hist-filters">
+              <input class="input" id="lgRuleName" placeholder="规则名称，如 Nginx 5xx 突增" aria-label="规则名称" style="min-width:200px">
+              <input class="input" id="lgRuleSource" placeholder="来源（可留空）" aria-label="来源" style="max-width:150px">
+              <select class="input" id="lgRuleLevel" aria-label="级别"><option value="">全部级别</option></select>
+              <input class="input" id="lgRuleKeyword" placeholder="关键词（可留空）" aria-label="关键词" style="max-width:160px">
+              <select class="input" id="lgRuleWindow" aria-label="统计窗口"><option value="60">1 分钟</option>
+                <option value="300" selected>5 分钟</option><option value="900">15 分钟</option><option value="3600">1 小时</option></select>
+              <input class="input" id="lgRuleThreshold" type="number" min="1" max="100000" value="10" aria-label="命中条数" style="max-width:90px">
+              <button class="btn primary" type="button" id="lgRuleSave">保存</button>
+              <button class="btn" type="button" id="lgRuleCancel">取消</button>
+            </div>
+          </div>
+          <div class="panel table-wrap" id="lgRules"></div></div>`;
+      el.querySelector('#lgGo').addEventListener('click', ()=>loadLogs(0));
+      ['lgQ','lgTraceId','lgSpanId'].forEach(id=>el.querySelector('#'+id).addEventListener('keydown', e=>{ if(e.key === 'Enter') loadLogs(0); }));
+      ['lgSource','lgLevel','lgHours'].forEach(id=>el.querySelector('#'+id).addEventListener('change', ()=>loadLogs(0)));
+      el.querySelector('#lgTable').addEventListener('click', onLogCorrelate);
+      el.querySelector('#lgPager').addEventListener('click', e=>{
+        const b = e.target.closest('[data-page]'); if(!b) return;
+        loadLogs(+b.dataset.page);
+      });
+      el.querySelector('#lgSaveSet').addEventListener('click', saveLogSettings);
+      el.querySelector('#lgTrim').addEventListener('click', async e=>{
+        const r = await guard(()=>M.api('/api/admin/logs/trim', {}), e.currentTarget);
+        if(r){ M.toast(`已清理 ${r.removed} 条`); loadLogs(0); }
+      });
+      el.querySelector('#lgRuleNew').addEventListener('click', ()=>{ el.querySelector('#lgRuleForm').hidden = false; });
+      el.querySelector('#lgRuleCancel').addEventListener('click', ()=>{ el.querySelector('#lgRuleForm').hidden = true; });
+      el.querySelector('#lgRuleSave').addEventListener('click', saveLogRule);
+      el.querySelector('#lgRules').addEventListener('click', e=>{
+        const b = e.target.closest('[data-rule-del]'); if(b) deleteLogRule(+b.dataset.ruleDel);
+      });
+      el.querySelector('#lgTargetNew').addEventListener('click', ()=>logTargetForm(null));
+      el.querySelector('#lgTargets').addEventListener('click', onLogTargetClick);
+    }
+    el.querySelector('#lgAdmin').hidden = !M.isPlatformAdmin();
+    await loadLogs(0);
+  }
+};
+async function loadLogs(page){
+  if(!LOGS.el) return;
+  const q = s => LOGS.el.querySelector(s);
+  LOGS.page = Math.max(0, page || 0);
+  const r = await guard(()=>M.api(`/api/logs?hours=${q('#lgHours').value}` +
+    `&source=${encodeURIComponent(q('#lgSource').value)}&level=${encodeURIComponent(q('#lgLevel').value)}` +
+    `&q=${encodeURIComponent(q('#lgQ').value.trim())}&trace_id=${encodeURIComponent(q('#lgTraceId').value.trim())}` +
+    `&span_id=${encodeURIComponent(q('#lgSpanId').value.trim())}&limit=${LOGS.size}&offset=${LOGS.page * LOGS.size}`));
+  if(!r || !LOGS.el) return;
+  const lvSel = q('#lgLevel'), srcSel = q('#lgSource');
+  if(!LOGS.filled){
+    LOGS.filled = true;
+    lvSel.innerHTML += (r.levels || []).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+    const rf = q('#lgRuleLevel'); if(rf) rf.innerHTML += (r.levels || []).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+  }
+  const keep = srcSel.value;
+  srcSel.innerHTML = '<option value="">全部来源</option>' +
+    (r.sources || []).map(x=>`<option value="${esc(x.source)}">${esc(x.source)}（${x.count}）</option>`).join('');
+  srcSel.value = keep;
+  const st = r.stats || {}, lv = st.levels || {};
+  q('#lgHead').textContent = r.total ? `命中 ${r.total} 条` : '当前条件没有日志';
+  q('#lgStats').innerHTML = [['命中', r.total || 0], ['总数', st.total || 0], ['错误', lv.error || 0],
+    ['严重', lv.crit || 0], ['警告', lv.warn || 0], ['来源', (st.top_sources || []).length]]
+    .map(x=>`<div class="stat"><b>${esc(String(x[1]))}</b><span>${x[0]}</span></div>`).join('');
+  const rows = r.events || [];
+  q('#lgTable').innerHTML = rows.length ? `<table class="tbl stack"><thead><tr><th>时间</th><th>来源</th><th>级别</th>
+      <th>内容</th><th class="actions">操作</th></tr></thead><tbody>${rows.map(e=>{
+      const attrs = Object.keys(e.attrs || {});
+      return `<tr>
+        <td data-l="时间" class="nowrap">${esc(M.fmtDate(e.ts))}</td>
+        <td data-l="来源"><b>${esc(e.source)}</b>${e.owner ? '' : '<span class="sub">平台</span>'}</td>
+        <td data-l="级别"><span class="badge ${LOG_LV[e.level] || 'muted'}">${esc(e.level_label)}</span></td>
+        <td data-l="内容"><div data-i18n-skip style="white-space:pre-wrap;word-break:break-word">${esc(e.message)}</div>
+          ${attrs.length ? `<span class="sub" data-i18n-skip>${attrs.map(k=>esc(k) + '=' + esc(String(e.attrs[k]))).join(' · ')}</span>` : ''}
+          ${e.trace_id ? `<span class="sub mono" data-i18n-skip>trace_id=${esc(e.trace_id)}${e.span_id ? ' · span_id=' + esc(e.span_id) : ''}</span>` : ''}</td>
+        <td class="actions"><button class="btn sm" type="button" data-log-correlate="${esc(String(e.id))}">关联</button></td>
+      </tr>`; }).join('')}</tbody></table>`
+    : '<div class="empty">这段时间没有日志。接入方式见下方“接入与告警规则”，或把上报地址交给日志采集端。</div>';
+  const pages = Math.max(1, Math.ceil((r.total || 0) / LOGS.size));
+  q('#lgPager').innerHTML = (r.total || 0) > LOGS.size ? `
+    <span class="muted" style="font-size:12px;margin-right:auto">第 ${LOGS.page + 1} / ${pages} 页</span>
+    <button class="btn sm" type="button" data-page="${LOGS.page - 1}" ${LOGS.page <= 0 ? 'disabled' : ''}>上一页</button>
+    <button class="btn sm" type="button" data-page="${LOGS.page + 1}" ${LOGS.page + 1 >= pages ? 'disabled' : ''}>下一页</button>` : '';
+  renderLogAdmin(r);
+}
+const LOG_LV = {crit:'crit', error:'err', warn:'warn', info:'info', debug:'muted'};
+function renderLogAdmin(r){
+  if(!LOGS.el) return;
+  const q = s => LOGS.el.querySelector(s);
+  if(!r.platform_admin){ q('#lgAdmin').hidden = true; return; }
+  q('#lgAdmin').hidden = false;
+  LOGS.targets = r.targets || [];
+  LOGS.servers = r.servers || [];
+  q('#lgTargetNew').disabled = !LOGS.servers.length;
+  renderLogTargets();
+  const set = r.settings;
+  if(set){
+    q('#lgEnabled').checked = !!set.enabled;
+    q('#lgRetention').value = set.retention_days;
+    q('#lgMaxRows').value = set.max_rows;
+    q('#lgMaxBatch').value = set.max_batch;
+  }
+  q('#lgRules').innerHTML = (r.rules || []).length
+    ? `<table class="tbl stack"><thead><tr><th>名称</th><th>来源</th><th>级别</th><th>统计窗口</th><th>命中条数</th>
+        <th>状态</th><th>最近命中</th><th class="actions"></th></tr></thead><tbody>${(r.rules || []).map(x=>`<tr>
+        <td data-l="名称"><b>${esc(x.name)}</b>${x.keyword ? `<span class="sub">关键词：${esc(x.keyword)}</span>` : ''}</td>
+        <td data-l="来源">${esc(x.source || '全部')}</td>
+        <td data-l="级别">${esc(x.level_label || '全部级别')}</td>
+        <td data-l="统计窗口">${esc(fmtDur(x.window_sec))}</td>
+        <td data-l="命中条数">${x.threshold}</td>
+        <td data-l="状态"><span class="badge ${x.enabled ? 'ok' : 'muted'}">${x.enabled ? '启用' : '停用'}</span></td>
+        <td data-l="最近命中">${x.last_fire ? esc(M.fmtDate(x.last_fire)) : '<span class="muted">-</span>'}</td>
+        <td class="actions"><button class="btn sm" type="button" data-rule-del="${x.id}">删除</button></td></tr>`).join('')}</tbody></table>`
+    : '<div style="padding:16px" class="muted">还没有规则。按“来源 + 级别 + 关键词 + 时间窗条数”命中后走现有通知通道。</div>';
+}
+function renderLogTargets(){
+  const names = {};
+  LOGS.servers.forEach(s=>{ names[s.id] = s.name; });
+  LOGS.el.querySelector('#lgTargets').innerHTML = LOGS.targets.length ? `<table class="tbl stack"><thead><tr>
+      <th>服务器</th><th>名称 / 来源</th><th>类型</th><th>采集位置</th><th>过滤条件</th><th>单轮行数</th><th>状态</th><th>更新时间</th><th class="actions">操作</th></tr></thead><tbody>
+      ${LOGS.targets.map(t=>`<tr><td data-l="服务器"><b>${esc(names[t.server_id] || t.server_id)}</b><span class="sub mono" data-i18n-skip>${esc(t.server_id)}</span></td>
+        <td data-l="名称 / 来源"><b>${esc(t.name)}</b><span class="sub mono" data-i18n-skip>${esc(t.source)}</span></td>
+        <td data-l="类型">${t.kind === 'container' ? '容器' : '文件'}</td>
+        <td data-l="采集位置" class="mono" data-i18n-skip style="word-break:break-all">${esc(t.kind === 'container' ? t.container : t.path)}</td>
+        <td data-l="过滤条件" data-i18n-skip>${t.include ? `<span class="sub mono">包含：${esc(t.include)}</span>` : ''}${t.exclude ? `<span class="sub mono">排除：${esc(t.exclude)}</span>` : ''}${!t.include && !t.exclude ? '-' : ''}</td>
+        <td data-l="单轮行数">${t.max_lines}</td><td data-l="状态"><span class="badge ${t.enabled ? 'ok' : 'muted'}">${t.enabled ? '启用' : '停用'}</span></td>
+        <td data-l="更新时间">${t.updated ? esc(M.fmtDate(t.updated)) : '-'}</td>
+        <td class="actions"><button class="btn sm" type="button" data-target-edit="${t.id}">编辑</button>
+          <button class="btn sm danger" type="button" data-target-del="${t.id}">删除</button></td></tr>`).join('')}</tbody></table>`
+    : `<div class="panel-pad muted">${LOGS.servers.length ? '还没有采集目标。新建后会随对应服务器的 Agent 配置下发' : '请先添加并接入一台 Agent 服务器，再配置日志采集目标'}</div>`;
+}
+function logTargetForm(target){
+  if(!LOGS.servers.length){ M.toast('请先添加监控服务器'); return; }
+  const isNew = !target, cur = target || {server_id:LOGS.servers[0].id, name:'', kind:'file', path:'', container:'', include:'', exclude:'', max_lines:200, enabled:true};
+  const d = M.dialog({title:isNew ? '新建日志采集目标' : '编辑日志采集目标', wide:true, html:`
+    <div class="row2"><div class="field"><label for="lgTargetServer">服务器</label><select class="input" id="lgTargetServer">
+      ${LOGS.servers.map(s=>`<option value="${esc(s.id)}" ${s.id === cur.server_id ? 'selected' : ''}>${esc(s.name)}（${esc(s.id)}）</option>`).join('')}</select></div>
+      <div class="field"><label for="lgTargetName">目标名称</label><input class="input" id="lgTargetName" maxlength="60" value="${esc(cur.name)}" placeholder="例如 nginx-error">
+        <span class="hint">最终日志来源为 服务器ID/目标名称</span></div></div>
+    <div class="row2"><div class="field"><label for="lgTargetKind">采集类型</label><select class="input" id="lgTargetKind">
+      <option value="file" ${cur.kind === 'file' ? 'selected' : ''}>文件</option><option value="container" ${cur.kind === 'container' ? 'selected' : ''}>容器</option></select></div>
+      <div class="field"><label for="lgTargetLines">单轮最多读取行数</label><input class="input" id="lgTargetLines" type="number" min="1" max="2000" value="${cur.max_lines || 200}"></div></div>
+    <div class="field" id="lgTargetPathField"><label for="lgTargetPath">日志文件绝对路径</label><input class="input mono" id="lgTargetPath" maxlength="512" value="${esc(cur.path)}" placeholder="/var/log/nginx/error.log" data-i18n-skip>
+      <span class="hint">不能使用相对路径、.. 或 shell 特殊字符</span></div>
+    <div class="field" id="lgTargetContainerField"><label for="lgTargetContainer">容器名称或 ID</label><input class="input mono" id="lgTargetContainer" maxlength="128" value="${esc(cur.container)}" placeholder="nginx" data-i18n-skip></div>
+    <div class="row2"><div class="field"><label for="lgTargetInclude">包含正则（可选）</label><input class="input mono" id="lgTargetInclude" maxlength="200" value="${esc(cur.include)}" data-i18n-skip></div>
+      <div class="field"><label for="lgTargetExclude">排除正则（可选）</label><input class="input mono" id="lgTargetExclude" maxlength="200" value="${esc(cur.exclude)}" data-i18n-skip></div></div>
+    <label class="chk"><input type="checkbox" id="lgTargetEnabled" ${cur.enabled ? 'checked' : ''}> 启用采集</label>
+    <div class="form-err" id="lgTargetErr"></div>`,
+    buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick:async (dd, btn)=>{
+      const q = s=>dd.body.querySelector(s), kind = q('#lgTargetKind').value;
+      const body = {server_id:q('#lgTargetServer').value, name:q('#lgTargetName').value.trim(), kind,
+        path:q('#lgTargetPath').value.trim(), container:q('#lgTargetContainer').value.trim(),
+        include:q('#lgTargetInclude').value, exclude:q('#lgTargetExclude').value,
+        max_lines:parseInt(q('#lgTargetLines').value, 10), enabled:q('#lgTargetEnabled').checked};
+      if(!isNew) body.id = target.id;
+      const err = q('#lgTargetErr'); err.textContent = '';
+      if(!body.name){ err.textContent = '请填写目标名称'; return; }
+      if(kind === 'file' && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(body.path)){ err.textContent = '文件目标必须填写绝对路径'; return; }
+      if(kind === 'container' && !body.container){ err.textContent = '容器目标必须填写容器名称或 ID'; return; }
+      const path = '/api/admin/logs/targets' + (isNew ? '' : '/' + target.id);
+      const r = await guard(()=>M.api(path, body), btn);
+      if(r){ dd.close(true); M.toast('日志采集目标已保存'); loadLogs(LOGS.page); }
+    }}]});
+  const sync = ()=>{
+    const file = d.body.querySelector('#lgTargetKind').value === 'file';
+    d.body.querySelector('#lgTargetPathField').hidden = !file;
+    d.body.querySelector('#lgTargetContainerField').hidden = file;
+  };
+  d.body.querySelector('#lgTargetKind').addEventListener('change', sync); sync(); enterSubmits(d);
+}
+async function onLogTargetClick(e){
+  const b = e.target.closest('[data-target-edit],[data-target-del]'); if(!b) return;
+  const id = +(b.dataset.targetEdit || b.dataset.targetDel), target = LOGS.targets.find(t=>+t.id === id);
+  if(!target) return;
+  if(b.dataset.targetEdit !== undefined){ logTargetForm(target); return; }
+  if(!await M.confirmDlg('删除日志采集目标', `确定删除「${esc(target.name)}」？Agent 下一轮刷新配置后停止采集；已入库日志不受影响。`, '删除', true)) return;
+  if(await guard(()=>M.api('/api/admin/logs/targets/' + target.id, {action:'delete'}), b)){ M.toast('采集目标已删除'); loadLogs(LOGS.page); }
+}
+async function onLogCorrelate(e){
+  const b = e.target.closest('[data-log-correlate]'); if(!b) return;
+  const r = await guard(()=>M.api('/api/logs/correlate?id=' + encodeURIComponent(b.dataset.logCorrelate)), b);
+  if(r) showLogCorrelation(r);
+}
+function showLogCorrelation(r){
+  const ev = r.event || {}, spans = r.spans || [], alerts = r.alerts || [];
+  const spanHtml = spans.length ? `<div class="panel table-wrap"><table class="tbl stack"><thead><tr><th>开始时间</th><th>服务</th><th>Span</th><th>Span ID</th><th>耗时</th><th>状态</th></tr></thead><tbody>
+    ${spans.map(s=>`<tr><td data-l="开始时间">${esc(M.fmtFull(s.start_us / 1000000))}</td><td data-l="服务" data-i18n-skip>${esc(s.service)}</td>
+      <td data-l="Span" data-i18n-skip>${esc(s.name)}</td><td data-l="Span ID" class="mono" data-i18n-skip>${esc(s.span_id)}</td>
+      <td data-l="耗时">${esc(String(s.duration_ms))} ms</td><td data-l="状态">${+s.status === 2 ? '<span class="badge crit">错误</span>' : '<span class="badge ok">正常</span>'}</td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="panel-pad muted">没有可显示的关联 Trace span</div>';
+  const alertHtml = alerts.length ? `<div class="panel table-wrap"><table class="tbl stack"><thead><tr><th>时间</th><th>级别</th><th>对象 / 指标</th><th>内容</th></tr></thead><tbody>
+    ${alerts.map(a=>`<tr><td data-l="时间">${esc(M.fmtFull(a.ts))}</td><td data-l="级别"><span class="badge ${LOG_LV[a.level] || 'muted'}">${esc(a.level || '-')}</span></td>
+      <td data-l="对象 / 指标" data-i18n-skip>${esc(a.owner || '-')}<span class="sub mono">${esc(a.key || a.kind || '-')}</span></td>
+      <td data-l="内容" data-i18n-skip>${esc(a.message || '')}</td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="panel-pad muted">日志前后 15 分钟内没有关联告警</div>';
+  const snapshot = r.snapshot ? `<details open><summary>服务器最新快照</summary><pre class="mono db-example" data-i18n-skip style="max-height:360px;overflow:auto;white-space:pre-wrap;word-break:break-all">${esc(JSON.stringify(r.snapshot, null, 2))}</pre></details>` : '';
+  const site = r.site_check ? `<details open><summary>网站最新检查</summary><pre class="mono db-example" data-i18n-skip style="max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-all">${esc(JSON.stringify(r.site_check, null, 2))}</pre></details>` : '';
+  M.dialog({title:'日志关联详情', wide:true, html:`
+    <div class="callout"><b>${esc(ev.source || '-')}</b> · ${esc(ev.level_label || ev.level || '-')} · ${esc(M.fmtFull(ev.ts))}
+      <div data-i18n-skip style="white-space:pre-wrap;word-break:break-word;margin-top:6px">${esc(ev.message || '')}</div>
+      <div class="sub mono" data-i18n-skip>trace_id=${esc(r.trace_id || '-')} · span_id=${esc(r.span_id || '-')}</div></div>
+    <h3>Trace span 摘要</h3>${spanHtml}${r.spans_truncated ? '<p class="muted">Span 较多，仅显示接口返回的摘要范围</p>' : ''}
+    <h3>前后 15 分钟告警</h3>${alertHtml}
+    ${snapshot || site ? `<h3>快照与网站检查</h3>${snapshot}${site}<p class="muted" style="font-size:12px">这里展示最近的可见快照 / 检查，时间不一定与日志完全相同。</p>` : ''}`});
+}
+async function saveLogSettings(){
+  const q = s => LOGS.el.querySelector(s);
+  const btn = q('#lgSaveSet');
+  const r = await guard(()=>M.api('/api/admin/logs', {
+    enabled: q('#lgEnabled').checked,
+    retention_days: parseInt(q('#lgRetention').value, 10) || 7,
+    max_rows: parseInt(q('#lgMaxRows').value, 10) || 200000,
+    max_batch: parseInt(q('#lgMaxBatch').value, 10) || 1000}), btn);
+  if(r){ M.toast('日志设置已保存'); loadLogs(LOGS.page); }
+}
+async function saveLogRule(){
+  const q = s => LOGS.el.querySelector(s);
+  const btn = q('#lgRuleSave');
+  const r = await guard(()=>M.api('/api/admin/logs/rules', {
+    name: q('#lgRuleName').value.trim(), source: q('#lgRuleSource').value.trim(),
+    level: q('#lgRuleLevel').value, keyword: q('#lgRuleKeyword').value.trim(),
+    window_sec: parseInt(q('#lgRuleWindow').value, 10), threshold: parseInt(q('#lgRuleThreshold').value, 10) || 10}), btn);
+  if(!r) return;
+  M.toast('规则已保存');
+  q('#lgRuleForm').hidden = true;
+  ['#lgRuleName','#lgRuleSource','#lgRuleKeyword'].forEach(s=>{ q(s).value = ''; });
+  loadLogs(LOGS.page);
+}
+async function deleteLogRule(id){
+  if(!await M.confirmDlg('删除日志规则', '删除后不再按这条规则发通知，已入库的日志不受影响。', '删除', true)) return;
+  const btn = LOGS.el.querySelector(`[data-rule-del="${id}"]`);
+  const r = await guard(()=>M.api(`/api/admin/logs/rules/${id}`, {action:'delete'}), btn);
+  if(r){ M.toast('已删除'); loadLogs(LOGS.page); }
+}
+/* ============================== 配置即代码（2.35） ============================== */
+const CFG = {el:null, bundle:null, name:''};
+M.views.config = {
+  async enter(el, params){
+    CFG.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>配置即代码</h2><span class="badge" id="cfHead">未选择文件</span>
+            <div class="tools"><button class="btn" type="button" id="cfExport">导出配置</button></div></div>
+          <div class="panel panel-pad">
+            <p class="muted" style="font-size:13px;margin:0 0 8px">把监控对象、分组、监控模板、告警阈值、通知策略、工单 SLA、值班与大屏导出成一份 JSON，
+              放进 Git 留痕，或带到新环境原样复现。文件里<b>不含</b>密码、令牌、SNMP 团体字与 Webhook 地址。</p>
+            <p class="muted" style="font-size:12px;margin:0 0 10px">导入时凭据保持目标环境原值；不会删除文件中没有的对象；阈值 / 通知 / SLA 以文件为准整体替换；任何一步失败都会整体回滚。</p>
+            <div class="hist-filters">
+              <input class="input" type="file" id="cfFile" accept=".json,application/json" aria-label="选择配置文件">
+              <button class="btn" type="button" id="cfPreview" disabled>差异预览</button>
+              <button class="btn primary" type="button" id="cfApply" disabled>确认应用</button>
+            </div>
+            <div class="muted" id="cfMsg" style="font-size:12px;margin-top:8px"></div>
+          </div></div>
+        <div class="section" id="cfResult" hidden>
+          <div class="section-head"><h2>差异与结果</h2><span class="muted" id="cfResultHead" style="font-size:12px"></span></div>
+          <div class="panel table-wrap" id="cfTable"></div>
+          <div class="panel panel-pad" id="cfNotes" style="margin-top:10px"></div>
+        </div>`;
+      el.querySelector('#cfExport').addEventListener('click', e=>exportConfig(e.currentTarget));
+      el.querySelector('#cfFile').addEventListener('change', pickConfig);
+      el.querySelector('#cfPreview').addEventListener('click', e=>previewConfig(e.currentTarget));
+      el.querySelector('#cfApply').addEventListener('click', e=>applyConfig(e.currentTarget));
+    }
+    if(params && params.get('file')){
+      el.querySelector('#cfMsg').textContent = '已选择：' + params.get('file') + '（预览后才会写入）';
+    }
+  }
+};
+const CF_ACTION = {add:'新增', update:'变更', same:'未变', skip:'跳过'};
+const CF_LABEL = {groups:'分组', servers:'监控对象', sites:'网站与证书', templates:'监控模板', thresholds:'告警阈值',
+                  notify:'通知策略', tickets:'工单 SLA', oncall:'值班', screens:'监控大屏'};
+
+async function exportConfig(btn){
+  const r = await guard(()=>M.api('/api/admin/config/export', {}), btn);
+  if(!r) return;
+  const blob = new Blob([JSON.stringify(r.bundle, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = r.filename || 'opspulse-config.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 10000);
+  const lost = (r.bundle.secrets_stripped || []).length;
+  M.toast(`已导出配置${lost ? `，${lost} 项凭据未写入文件` : ''}`);
+  setCfgMsg(`已导出 ${r.filename}（校验和 ${String(r.bundle.checksum).slice(0, 20)}…）`);
+}
+
+function setCfgMsg(text, bad){
+  const el = CFG.el && CFG.el.querySelector('#cfMsg');
+  if(!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('form-err', !!bad);
+}
+
+function pickConfig(e){
+  const f = e.target.files && e.target.files[0];
+  CFG.bundle = null; CFG.name = '';
+  CFG.el.querySelector('#cfApply').disabled = true;
+  if(!f) { CFG.el.querySelector('#cfPreview').disabled = true; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try{
+      const pkg = JSON.parse(reader.result);
+      if(!pkg || pkg.format !== 'opspulse-config/1') throw new Error('不是本系统的配置文件');
+      CFG.bundle = pkg; CFG.name = f.name;
+      CFG.el.querySelector('#cfPreview').disabled = false;
+      CFG.el.querySelector('#cfHead').textContent = f.name;
+      CFG.el.querySelector('#cfResult').hidden = true;
+      setCfgMsg(`已读取 ${f.name}，点“差异预览”查看会改动什么`);
+    }catch(err){
+      CFG.el.querySelector('#cfPreview').disabled = true;
+      setCfgMsg('文件无法读取：' + err.message, true);
+    }
+  };
+  reader.readAsText(f, 'utf-8');
+}
+
+async function previewConfig(btn){
+  if(!CFG.bundle) return;
+  const r = await guard(()=>M.api('/api/admin/config/preview', {bundle:CFG.bundle}), btn);
+  if(!r) return;
+  renderConfigResult(r, false);
+  setCfgMsg(`预览完成：新增 ${r.totals.add}，变更 ${r.totals.update}，未变 ${r.totals.same}`);
+  CFG.el.querySelector('#cfApply').disabled = (r.totals.add + r.totals.update) === 0;
+}
+
+async function applyConfig(btn){
+  const t = CFG.lastTotals || {add:0, update:0};
+  if(!await M.confirmDlg('应用配置', `将写入 ${t.add} 项新增、${t.update} 项变更。阈值、通知策略与 SLA 以文件为准整体替换；写入失败会整体回滚。`, '应用')) return;
+  const r = await guard(()=>M.api('/api/admin/config/apply', {bundle:CFG.bundle}), btn);
+  if(!r) return;
+  M.toast(`配置已应用：新增 ${r.totals.add}，变更 ${r.totals.update}`);
+  renderConfigResult(r, true);
+  CFG.el.querySelector('#cfApply').disabled = true;
+  setTimeout(()=>{ location.reload(); }, 1200);
+}
+
+function renderConfigResult(r, applied){
+  const box = CFG.el.querySelector('#cfResult');
+  box.hidden = false;
+  CFG.lastTotals = {add: r.totals.add, update: r.totals.update};
+  CFG.el.querySelector('#cfResultHead').textContent = applied
+    ? `已应用（${M.fmtDate(r.applied_at)}）`
+    : `预览：新增 ${r.totals.add}，变更 ${r.totals.update}，未变 ${r.totals.same}，跳过 ${r.totals.skip}`;
+  const parts = Object.keys(CF_LABEL).filter(k=>r.sections[k]).map(k=>{
+    const s = r.sections[k];
+    const items = (s.items || []).filter(x=>x.action === 'update' || x.action === 'add' || x.action === 'skip');
+    return `<tr><td data-l="分段"><b>${CF_LABEL[k]}</b></td>
+      <td data-l="统计"><span class="badge ok">新增 ${s.add}</span> <span class="badge warn">变更 ${s.update}</span>
+        <span class="badge muted">未变 ${s.same}</span>${s.skip ? ` <span class="badge muted">跳过 ${s.skip}</span>` : ''}</td>
+      <td data-l="明细" data-i18n-skip>${items.length ? items.slice(0, 12).map(x=>
+        `${CF_ACTION[x.action]}：${esc(x.key)}${x.fields && x.fields.length ? `<span class="sub">（${esc(x.fields.join('、'))}）</span>` : ''}`
+        ).join('<br>') + (s.more ? `<span class="sub">…另有 ${s.more} 条未展开</span>` : '') : '<span class="sub">无改动</span>'}</td></tr>`;
+  }).join('');
+  CFG.el.querySelector('#cfTable').innerHTML = `<table class="tbl stack"><thead><tr><th>分段</th><th>统计</th><th>明细</th></tr></thead>
+    <tbody>${parts}</tbody></table>`;
+  const notes = [];
+  if((r.secrets_stripped || []).length)
+    notes.push(`<p class="muted" style="font-size:12px;margin:0 0 6px">凭据未进入文件（导入后由目标环境自己填写）：<span class="mono" data-i18n-skip>${esc(r.secrets_stripped.join('、'))}</span></p>`);
+  (r.warnings || []).forEach(w=>notes.push(`<p class="muted" style="font-size:12px;margin:0 0 6px">提示：${esc(w)}</p>`));
+  CFG.el.querySelector('#cfNotes').innerHTML = notes.join('') || '<p class="muted" style="font-size:12px;margin:0">没有额外提示</p>';
+}
+
+/* ============================== 自定义报表（2.36） ============================== */
+const RPT = {el:null, data:{defs:[], groups:[], components:[], weekdays:[], freqs:{}, formats:{}, pdf:null}};
+
+M.views.reports = {
+  async enter(el){
+    RPT.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>自定义报表</h2><span class="badge" id="rpHead">-</span>
+            <div class="tools"><button class="btn primary" type="button" id="rpNew">＋ 新建报表</button></div></div>
+          <div class="panel panel-pad">
+            <p class="muted" style="font-size:13px;margin:0 0 6px">一份报表 = 时间范围 + 对象集合 + 组件 + 收件人 + 计划。组件复用控制台同一份数据接口，
+              导出的数字与页面一致；同一份内容可以导出 CSV、PDF 或打印页。</p>
+            <p class="muted" style="font-size:12px;margin:0 0 8px">计划到点由采集器自动发送；发送失败会单独通知，并在下面的「最近一次」里留原因。
+              收件人留空时沿用「告警与通知」里已配置的通道。</p>
+            <div class="muted" id="rpPdf" style="font-size:12px"></div>
+          </div>
+        </div>
+        <div class="section"><div class="panel table-wrap" id="rpList"></div></div>`;
+      el.querySelector('#rpNew').addEventListener('click', ()=>editReport(null));
+      el.querySelector('#rpList').addEventListener('click', onReportAction);
+    }
+    await loadReports();
+  }
+};
+
+/* ============================== 多租户（2.42） ============================== */
+const TN = {el:null, list:[], platform:null};
+M.views.tenants = {
+  async enter(el){
+    TN.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section-head"><h2>租户管理</h2><span class="badge muted" id="tnCount"></span>
+          <div class="tools"><button class="btn primary" type="button" id="tnAdd">＋ 新建租户</button></div></div>
+        <div class="callout">租户之间隔离服务器、网站、账号、告警、审计和报表。对象配额按“服务器 / 设备 + 网站”计算，0 表示不限；
+          通知邮箱用于分送本租户对象的告警邮件，留空则沿用全局收件人。停用后该租户账号不能登录，监控数据与配置保留。</div>
+        <div class="panel panel-pad" id="tnPlatform" style="margin-bottom:12px"></div>
+        <div class="panel table-wrap" id="tnTable"></div>`;
+      el.querySelector('#tnAdd').addEventListener('click', ()=>tenantForm(null));
+      el.querySelector('#tnTable').addEventListener('click', onTenantClick);
+    }
+    await loadTenants();
+  }
+};
+async function loadTenants(){
+  const r = await guard(()=>M.api('/api/admin/tenants')); if(!r || !TN.el) return;
+  TN.list = r.tenants || []; TN.platform = r.platform || {};
+  TN.el.querySelector('#tnCount').textContent = TN.list.length + ' 个租户';
+  TN.el.querySelector('#tnPlatform').innerHTML = `<b>平台（tenant_id = 0）</b><span class="sub">保留原有单租户行为：${TN.platform.servers || 0} 台服务器 / 设备、${TN.platform.sites || 0} 个网站、${TN.platform.users || 0} 个账号；平台管理员可查看和管理全部租户。</span>`;
+  const rows = TN.list.map(t=>`<tr data-id="${t.id}">
+    <td data-l="租户"><b>${esc(t.name)}</b><span class="sub mono">#${t.id}</span>${t.note ? `<span class="sub">${esc(t.note)}</span>` : ''}</td>
+    <td data-l="对象 / 配额"><b>${t.objects} / ${t.quota || '不限'}</b><span class="sub">${t.servers} 台服务器 / 设备 · ${t.sites} 个网站</span></td>
+    <td data-l="账号">${t.users}</td>
+    <td data-l="通知邮箱">${t.notify_email ? esc(t.notify_email) : '<span class="muted">沿用全局收件人</span>'}</td>
+    <td data-l="状态">${t.enabled ? '<span class="badge ok">启用</span>' : '<span class="badge err">停用</span>'}</td>
+    <td data-l="创建时间" class="nowrap">${M.fmtDate(t.created_at)}</td>
+    <td class="actions"><div class="btn-group" style="justify-content:flex-end"><button class="btn sm" type="button" data-act="edit">编辑</button>
+      <button class="btn sm" type="button" data-act="toggle">${t.enabled ? '停用' : '启用'}</button>
+      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`).join('');
+  TN.el.querySelector('#tnTable').innerHTML = rows ? `<table class="tbl stack"><thead><tr><th>租户</th><th>对象 / 配额</th><th>账号</th><th>通知邮箱</th><th>状态</th><th>创建时间</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="empty">还没有租户。新建后可把账号、服务器和网站分配到对应租户。</div>';
+}
+function tenantForm(t){
+  const isNew = !t;
+  t = t || {name:'', note:'', quota:0, notify_email:'', enabled:true};
+  const d = M.dialog({title:isNew ? '新建租户' : '编辑租户：' + t.name, html:`
+    <div class="field"><label for="tnName">租户名称</label><input class="input" id="tnName" maxlength="60" value="${esc(t.name)}" placeholder="如 客户 A / 华东事业部"></div>
+    <div class="row2"><div class="field"><label for="tnQuota">对象配额（0 = 不限）</label><input class="input" id="tnQuota" type="number" min="0" max="1000000" value="${t.quota}">
+      <span class="hint">服务器 / 设备与网站合计，超出时明确拒绝新增或移入</span></div>
+      <div class="field"><label for="tnEmail">告警通知邮箱</label><input class="input" id="tnEmail" type="email" maxlength="200" value="${esc(t.notify_email)}" placeholder="留空沿用全局收件人"></div></div>
+    <div class="field"><label for="tnNote">备注</label><input class="input" id="tnNote" maxlength="200" value="${esc(t.note)}"></div>
+    <label class="check"><input type="checkbox" id="tnEnabled" ${t.enabled ? 'checked' : ''}> 允许该租户账号登录和接收新对象</label>
+    <div class="form-err" id="tnErr"></div>`,
+    buttons:[{label:'取消'}, {label:isNew ? '创建' : '保存', cls:'primary', onClick:async(dd,btn)=>{
+      const q = s=>dd.body.querySelector(s); q('#tnErr').textContent = ''; btn.disabled = true;
+      const body = {name:q('#tnName').value.trim(), quota:+q('#tnQuota').value, notify_email:q('#tnEmail').value.trim(),
+        note:q('#tnNote').value.trim(), enabled:q('#tnEnabled').checked};
+      const r = await guard(()=>M.api(isNew ? '/api/admin/tenants' : `/api/admin/tenants/${t.id}/update`, body), btn);
+      if(r){ dd.close(true); M.toast(isNew ? '已创建租户' : '已保存'); await loadTenants(); }
+      else btn.disabled = false;
+    }}]});
+  d.body.querySelector('#tnName').focus();
+}
+async function onTenantClick(e){
+  const b = e.target.closest('button[data-act]'); if(!b) return;
+  const tr = b.closest('tr'), t = TN.list.find(x=>String(x.id) === tr.dataset.id); if(!t) return;
+  if(b.dataset.act === 'edit') return tenantForm(t);
+  if(b.dataset.act === 'toggle'){
+    const r = await guard(()=>M.api(`/api/admin/tenants/${t.id}/update`, {enabled:!t.enabled}), b);
+    if(r){ M.toast(t.enabled ? '已停用，现有会话已失效' : '已启用'); await loadTenants(); }
+    return;
+  }
+  if(!await M.confirmDlg('删除租户', `确定删除「${esc(t.name)}」？只有没有对象、账号和报表的空租户才能删除；历史审计会保留。`, '删除', true)) return;
+  const r = await guard(()=>M.api(`/api/admin/tenants/${t.id}/delete`, {}), b);
+  if(r){ M.toast('已删除'); await loadTenants(); }
+}
+
+/* ============================== 恢复演练（2.38） ============================== */
+const RST = {el:null, data:null, report:null};
+M.views.restore = {
+  async enter(el){
+    RST.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>恢复演练</h2><span class="badge" id="rsHead">-</span></div>
+          <div class="panel panel-pad">
+            <p class="muted" style="font-size:13px;margin:0 0 6px">回答一个问题：<b>这份备份真能恢复吗？</b>备份文件来自 backups 目录（升级前自动备份）。
+              预检只读：数据库完整性、表结构、vault.key 配套（实际解密验证）、磁盘空间。</p>
+            <p class="muted" style="font-size:12px;margin:0 0 10px">演练会把备份复制到隔离目录，配上 vault.key 后在副本上再验证一遍，并生成可归档的报告；
+              <b>不修改生产数据库与 vault.key</b>。预检有必需项失败时不会继续，并写明缺什么。</p>
+            <div class="row3">
+              <div class="field"><label for="rsBackup">选择备份</label><select class="input" id="rsBackup"></select></div>
+              <div class="field"><label for="rsKey">vault.key（可选）</label><input class="input mono" id="rsKey" type="password" autocomplete="off" placeholder="64 位十六进制，留空用服务器上的">
+                <span class="hint" id="rsKeyHint"></span></div>
+              <div class="field"><label class="hint" style="display:block">操作</label>
+                <div class="btn-group"><button class="btn" type="button" id="rsPrecheck">恢复预检</button>
+                  <button class="btn primary" type="button" id="rsDrill">执行恢复演练</button></div></div>
+            </div>
+            <div class="muted" id="rsMsg" style="font-size:12px;margin-top:6px"></div>
+          </div>
+        </div>
+        <div class="section" id="rsReportSec" hidden>
+          <div class="section-head"><h2>检查与演练结果</h2><span id="rsReportHead" class="muted" style="font-size:12px"></span>
+            <div class="tools"><button class="btn" type="button" id="rsDownload">下载报告</button></div></div>
+          <div class="panel table-wrap" id="rsChecks"></div>
+          <div class="panel panel-pad" id="rsNotes" style="margin-top:10px"></div>
+        </div>
+        <div class="section"><div class="section-head"><h2>历史演练</h2></div><div class="panel table-wrap" id="rsHistory"></div></div>`;
+      el.querySelector('#rsPrecheck').addEventListener('click', e=>restoreRun('precheck', e.currentTarget));
+      el.querySelector('#rsDrill').addEventListener('click', e=>restoreRun('drill', e.currentTarget));
+      el.querySelector('#rsDownload').addEventListener('click', ()=>{
+        if(RST.report && RST.report.id) window.open('/api/admin/restore/report/' + RST.report.id + '?download=1', '_blank');
+      });
+      el.querySelector('#rsHistory').addEventListener('click', onRestoreHistory);
+    }
+    await loadRestore();
+  }
+};
+
+/* ============================== 高可用（2.40） ============================== */
+const HAZ = {el:null};
+M.views.ha = {
+  async enter(el){
+    HAZ.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>高可用</h2><span class="badge" id="haHead">-</span></div>
+          <div class="callout">Web 层无状态（会话在数据库里），可起多个副本由 Nginx 负载均衡：
+            存活检查 <span class="mono">GET /healthz</span>，就绪检查 <span class="mono">GET /readyz</span>（能读写数据库才接流量）。<br>
+            采集器一主一备：同一批对象只由持数据库租约的节点采集，备节点只心跳；主进程退出会释放租约，宕机则在租约超时后由备机接管，接管记录见下方。
+            加一台备机只需部署同一套程序、指向同一数据库，并用 <span class="mono">MONITOR_NODE_ID</span> 区分节点名。</div>
+          <div class="panel table-wrap" id="haNodes"></div>
+        </div>
+        <div class="section"><div class="section-head"><h2>备机加入向导</h2>
+          <div class="tools"><button class="btn primary" type="button" id="haJoin">查看安全加入指引</button></div></div>
+          <div class="panel panel-pad" id="haDeployment"></div></div>
+        <div class="section"><div class="section-head"><h2>接管事件</h2></div><div class="panel table-wrap" id="haEvents"></div></div>`;
+      el.querySelector('#haJoin').addEventListener('click', ()=>haJoinDialog());
+    }
+    await loadHA();
+  }
+};
+/* ============================== 调用链与 APM（2.41 / 2.43） ============================== */
+const TRC = {el:null, service:'', hours:24, error:false, detail:null, canEdit:false, tenants:null, services:[], rules:[], tokens:[]};
+const TRACE_RULE_METRICS = {error_count:'错误数', error_rate:'错误率（%）', p95_ms:'P95 耗时（ms）', p99_ms:'P99 耗时（ms）'};
+M.views.traces = {
+  async enter(el){
+    TRC.el = el;
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `
+        <div class="section">
+          <div class="section-head"><h2>调用链与 APM</h2><span class="badge" id="trHead">-</span>
+            <div class="tools">
+              <select class="input sm" id="trService" style="width:170px"><option value="">全部服务</option></select>
+              <select class="input sm" id="trHours"><option value="1">近 1 小时</option><option value="6">近 6 小时</option>
+                <option value="24" selected>近 24 小时</option><option value="72">近 3 天</option></select>
+              <label class="hint" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="trError"> 只看错误</label>
+              <button class="btn" type="button" id="trReload">刷新</button>
+              <button class="btn" type="button" id="trTokens">接入令牌与采样</button></div></div>
+          <div class="callout">通过 OTLP/HTTP 接入应用调用链：<span class="mono">POST /v1/traces</span>（JSON 编码，Bearer 令牌）。
+            OpenTelemetry SDK 导出器选 <span class="mono">OTLP/HTTP JSON</span>， endpoint 填 <span class="mono">${location.origin}/v1/traces</span>；指标上报到 <span class="mono">POST /v1/metrics</span>。
+            数据默认保留 7 天；服务名取 resource 的 <span class="mono">service.name</span>。服务请求按入口 span 统计，内部子 span 不重复计为请求；
+            依赖拓扑只来自真实的跨服务父子关系，不推测未插桩调用。</div>
+          <div class="panel table-wrap" id="trServices"></div>
+        </div>
+        <div class="section"><div class="section-head"><h2>OTLP Metrics</h2><span class="hint" id="trMetricHead">随服务与时间范围筛选</span></div>
+          <div class="panel table-wrap" id="trMetrics"></div></div>
+        <div class="section" id="trRuleSec" hidden><div class="section-head"><h2>Trace 告警规则</h2>
+          <div class="tools"><button class="btn primary" type="button" id="trRuleNew">＋ 新建规则</button></div></div>
+          <div class="panel table-wrap" id="trRules"></div></div>
+        <div class="section"><div class="section-head"><h2>慢操作 TOP</h2><span class="hint">按 P95 耗时排序，最多 50 项</span></div>
+          <div class="panel table-wrap" id="trOperations"></div></div>
+        <div class="section"><div class="section-head"><h2>服务依赖拓扑</h2><span class="hint">箭头方向：调用方 → 被调用方</span></div>
+          <div class="panel" id="trTopology"></div></div>
+        <div class="section"><div class="section-head"><h2>调用链列表</h2></div><div class="panel table-wrap" id="trList"></div></div>
+        <div class="section" id="trDetailSec" hidden><div class="section-head"><h2>调用链详情</h2>
+          <span class="mono" id="trDetailId" style="font-size:12px"></span></div>
+          <div class="panel panel-pad" id="trWaterfall"></div></div>
+        <div class="section"><div class="section-head"><h2>错误分析</h2></div><div class="panel table-wrap" id="trErrors"></div></div>`;
+      el.querySelector('#trReload').addEventListener('click', ()=>loadTraces());
+      el.querySelector('#trService').addEventListener('change', e=>{ TRC.service = e.target.value; loadTraces(); });
+      el.querySelector('#trHours').addEventListener('change', e=>{ TRC.hours = parseInt(e.target.value, 10); loadTraces(); });
+      el.querySelector('#trError').addEventListener('change', e=>{ TRC.error = e.target.checked; loadTraceList(); });
+      el.querySelector('#trList').addEventListener('click', onTraceOpen);
+      el.querySelector('#trErrors').addEventListener('click', onTraceOpen);
+      el.querySelector('#trTokens').addEventListener('click', onTraceTokens);
+      el.querySelector('#trRuleNew').addEventListener('click', ()=>traceRuleForm(null));
+      el.querySelector('#trRules').addEventListener('click', onTraceRuleClick);
+    }
+    await loadTraces();
+  }
+};
+async function loadTraces(){
+  const r = await guard(()=>M.api('/api/traces/overview?hours=' + TRC.hours + '&service=' + encodeURIComponent(TRC.service)));
+  if(!r || !TRC.el) return;
+  TRC.canEdit = !!r.can_edit;
+  TRC.el.querySelector('#trTokens').hidden = !TRC.canEdit;
+  TRC.el.querySelector('#trRuleSec').hidden = !TRC.canEdit;
+  const svc = r.services || [];
+  const names = (r.service_options || []).slice();
+  if(TRC.service && names.indexOf(TRC.service) < 0) names.push(TRC.service);
+  TRC.services = names.slice();
+  TRC.el.querySelector('#trHead').textContent = `${names.length} 个服务 · 共 ${r.stats.spans} 个 span · 保留 ${r.stats.retention_days} 天` +
+    (r.truncated ? ` · 指标已按最近 ${r.scanned} 个 span 截断` : '');
+  TRC.el.querySelector('#trServices').innerHTML = svc.length ? `<table><thead><tr><th>服务</th><th>入口请求</th><th>错误率</th><th>P50</th><th>P95</th><th>P99</th><th>请求 / 分钟</th></tr></thead><tbody>` +
+    svc.map(s=>`<tr><td><b>${esc(s.service)}</b><div class="muted" style="font-size:12px">${s.spans} spans</div></td>
+      <td>${s.requests}</td><td>${s.error_rate ? '<span class="badge crit">' + s.error_rate + '%</span>' : '0%'}</td>
+      <td>${s.p50_ms} ms</td><td>${s.p95_ms} ms</td><td>${s.p99_ms} ms</td><td>${s.rpm}</td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">还没有接入数据。用 OpenTelemetry SDK 向 /v1/traces 上报后，这里会列出服务</div>';
+  const sel = TRC.el.querySelector('#trService');
+  sel.innerHTML = '<option value="">全部服务</option>' + names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  sel.value = TRC.service;
+  const ops = r.operations || [];
+  TRC.el.querySelector('#trOperations').innerHTML = ops.length ? `<table><thead><tr><th>服务</th><th>操作</th><th>次数</th><th>错误率</th><th>平均</th><th>P95</th><th>P99</th><th>最大</th></tr></thead><tbody>` +
+    ops.map(o=>`<tr><td>${esc(o.service)}</td><td>${esc(o.name)}</td><td>${o.count}</td>
+      <td>${o.error_rate ? '<span class="badge crit">' + o.error_rate + '%</span>' : '0%'}</td>
+      <td>${o.avg_ms} ms</td><td><b>${o.p95_ms} ms</b></td><td>${o.p99_ms} ms</td><td>${o.max_ms} ms</td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">该时间范围内没有操作数据</div>';
+  renderTraceTopology(r.topology || {nodes:[], edges:[]});
+  renderTraceMetrics(r.otlp_metrics || {});
+  renderTraceRules(r.rules || []);
+  await Promise.all([loadTraceList(), loadTraceErrors()]);
+}
+function renderTraceMetrics(data){
+  const rows = data.metrics || [];
+  TRC.el.querySelector('#trMetricHead').textContent = `${rows.length} 个指标 · ${data.points || 0} 个数据点` +
+    (data.truncated ? ` · 仅扫描最近 ${data.scanned || 0} 个点` : '');
+  TRC.el.querySelector('#trMetrics').innerHTML = rows.length ? `<table class="tbl stack"><thead><tr>
+      <th>服务</th><th>指标</th><th>类型</th><th>单位</th><th>最新值</th><th>平均值</th><th>最小值</th><th>最大值</th><th>点数</th><th>属性</th></tr></thead><tbody>
+      ${rows.map(m=>{
+        const attrs = Object.keys(m.attrs || {}).length ? JSON.stringify(m.attrs) : '-';
+        const num = v => esc(String(v == null ? '-' : v));
+        return `<tr><td data-l="服务" data-i18n-skip>${esc(m.service)}</td><td data-l="指标" class="mono" data-i18n-skip>${esc(m.name)}</td>
+          <td data-l="类型" data-i18n-skip>${esc(m.type)}</td><td data-l="单位" data-i18n-skip>${esc(m.unit || '-')}</td>
+          <td data-l="最新值"><b>${num(m.latest)}</b></td><td data-l="平均值">${num(m.avg)}</td><td data-l="最小值">${num(m.min)}</td>
+          <td data-l="最大值">${num(m.max)}</td><td data-l="点数">${num(m.count)}</td>
+          <td data-l="属性" class="mono" data-i18n-skip style="max-width:280px;word-break:break-all">${esc(attrs)}</td></tr>`;
+      }).join('')}</tbody></table>` : '<div class="panel-pad muted">该时间范围内没有 OTLP Metrics。向 /v1/metrics 上报 gauge 或 sum 数据后会显示在这里</div>';
+}
+function renderTraceRules(rows){
+  TRC.rules = rows || [];
+  if(!TRC.canEdit) return;
+  const platform = M.isPlatformAdmin();
+  TRC.el.querySelector('#trRules').innerHTML = TRC.rules.length ? `<table class="tbl stack"><thead><tr>
+      <th>名称</th>${platform ? '<th>归属</th>' : ''}<th>服务</th><th>指标</th><th>阈值</th><th>统计窗口</th><th>冷却时间</th><th>状态</th><th class="actions">操作</th></tr></thead><tbody>
+      ${TRC.rules.map(x=>`<tr><td data-l="名称"><b>${esc(x.name)}</b></td>
+        ${platform ? `<td data-l="归属">${esc(tenantLabel(x.tenant_id, TRC.tenants || []))}</td>` : ''}
+        <td data-l="服务" data-i18n-skip>${esc(x.service || '全部服务')}</td><td data-l="指标">${esc(TRACE_RULE_METRICS[x.metric] || x.metric)}</td>
+        <td data-l="阈值">${esc(String(x.threshold))}</td><td data-l="统计窗口">${esc(fmtDur(x.window_sec))}</td><td data-l="冷却时间">${esc(fmtDur(x.cooldown_sec))}</td>
+        <td data-l="状态"><span class="badge ${x.enabled ? 'ok' : 'muted'}">${x.enabled ? '启用' : '停用'}</span></td>
+        <td class="actions"><button class="btn sm" type="button" data-tr-rule-edit="${x.id}">编辑</button>
+          <button class="btn sm" type="button" data-tr-rule-toggle="${x.id}">${x.enabled ? '停用' : '启用'}</button>
+          <button class="btn sm danger" type="button" data-tr-rule-del="${x.id}">删除</button></td></tr>`).join('')}</tbody></table>`
+    : '<div class="panel-pad muted">还没有 Trace 告警规则。可按错误数、错误率或入口延迟设置阈值</div>';
+}
+async function ensureTraceTenants(){
+  if(!M.isPlatformAdmin()) return [];
+  if(TRC.tenants !== null) return TRC.tenants;
+  const r = await guard(()=>M.api('/api/admin/tenants'));
+  if(!r) return null;
+  TRC.tenants = r.tenants || [];
+  if(TRC.el) renderTraceRules(TRC.rules);
+  return TRC.tenants;
+}
+function renderTraceTopology(topo){
+  const edges = topo.edges || [], nodes = topo.nodes || [];
+  if(!edges.length){
+    TRC.el.querySelector('#trTopology').innerHTML = '<div class="panel-pad muted">该时间范围内没有跨服务依赖；请确认远程调用的客户端与服务端都已插桩，并传播同一个 trace context</div>';
+    return;
+  }
+  let graph = '<div class="panel-pad muted">服务超过 24 个，为保证可读性仅显示下方依赖表</div>';
+  if(nodes.length <= 24){
+    const W = 960, H = Math.max(340, Math.min(640, nodes.length * 36)), pos = {};
+    nodes.forEach((n, i)=>{
+      const angle = -Math.PI / 2 + i * Math.PI * 2 / nodes.length;
+      pos[n] = {x:W / 2 + Math.cos(angle) * 380, y:H / 2 + Math.sin(angle) * (H / 2 - 65)};
+    });
+    const bad = new Set(edges.filter(e=>e.errors).flatMap(e=>[e.source, e.target]));
+    const lines = edges.map(e=>{
+      const a = pos[e.source], b = pos[e.target], dx = b.x - a.x, dy = b.y - a.y, len = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+      const x1 = a.x + dx / len * 42, y1 = a.y + dy / len * 42, x2 = b.x - dx / len * 48, y2 = b.y - dy / len * 48;
+      return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${e.errors ? '#d64545' : '#7b8ba1'}" stroke-width="${Math.min(5, 1 + Math.log2(e.calls + 1)).toFixed(1)}" marker-end="url(#trArrow)"><title>${esc(e.source)} → ${esc(e.target)}：${e.calls} 次，P95 ${e.p95_ms} ms</title></line>`;
+    }).join('');
+    const circles = nodes.map(n=>{
+      const p = pos[n], label = n.length > 20 ? n.slice(0, 19) + '…' : n;
+      return `<g><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="34" fill="${bad.has(n) ? '#fff0f0' : '#eef5fc'}" stroke="${bad.has(n) ? '#d64545' : '#3b82c4'}" stroke-width="2"><title>${esc(n)}</title></circle><text x="${p.x.toFixed(1)}" y="${(p.y + 52).toFixed(1)}" text-anchor="middle" font-size="12" fill="currentColor">${esc(label)}</text></g>`;
+    }).join('');
+    graph = `<svg viewBox="0 0 ${W} ${H}" style="display:block;width:100%;height:auto;min-height:300px" role="img" aria-label="服务依赖拓扑"><defs><marker id="trArrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#7b8ba1"></path></marker></defs>${lines}${circles}</svg>`;
+  }
+  const table = `<div class="table-wrap"><table><thead><tr><th>调用方</th><th>被调用方</th><th>调用次数</th><th>错误率</th><th>P95</th></tr></thead><tbody>` +
+    edges.map(e=>`<tr><td>${esc(e.source)}</td><td>${esc(e.target)}</td><td>${e.calls}</td><td>${e.error_rate}%</td><td>${e.p95_ms} ms</td></tr>`).join('') +
+    '</tbody></table></div>' + (topo.truncated ? '<div class="panel-pad muted">依赖关系较多，仅显示调用次数最多的 100 条</div>' : '');
+  TRC.el.querySelector('#trTopology').innerHTML = graph + table;
+}
+async function loadTraceList(){
+  const r = await guard(()=>M.api('/api/traces/list?hours=' + TRC.hours + '&service=' + encodeURIComponent(TRC.service) +
+    (TRC.error ? '&error=1' : '')));
+  if(!r || !TRC.el) return;
+  const rows = r.traces || [];
+  TRC.el.querySelector('#trList').innerHTML = rows.length ? `<table><thead><tr><th>时间</th><th>入口</th><th>服务</th><th>耗时</th><th>Span</th><th>错误</th><th></th></tr></thead><tbody>` +
+    rows.map(t=>`<tr><td class="nowrap">${M.fmtFull(t.start_us/1000000)}</td><td>${esc(t.root)}</td>
+      <td>${esc(t.services.join(', '))}</td><td>${t.duration_ms} ms</td><td>${t.spans}</td>
+      <td>${t.errors ? '<span class="badge crit">' + t.errors + '</span>' : '0'}</td>
+      <td><button class="btn sm" type="button" data-trace="${esc(t.trace_id)}">瀑布</button></td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">该时间范围内没有调用链</div>';
+}
+async function loadTraceErrors(){
+  const r = await guard(()=>M.api('/api/traces/errors?hours=' + TRC.hours + '&service=' + encodeURIComponent(TRC.service)));
+  if(!r || !TRC.el) return;
+  const rows = r.errors || [];
+  TRC.el.querySelector('#trErrors').innerHTML = rows.length ? `<table><thead><tr><th>服务</th><th>Span</th><th>次数</th><th>最近发生</th><th></th></tr></thead><tbody>` +
+    rows.map(e=>`<tr><td>${esc(e.service)}</td><td>${esc(e.name)}</td><td><span class="badge crit">${e.count}</span></td>
+      <td class="nowrap">${M.fmtFull(e.last_us/1000000)}</td>
+      <td><button class="btn sm" type="button" data-trace="${esc(e.trace_id)}">查看示例</button></td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">没有错误 span</div>';
+}
+async function onTraceOpen(e){
+  const b = e.target.closest('[data-trace]');
+  if(!b) return;
+  const r = await guard(()=>M.api('/api/traces/detail/' + b.dataset.trace));
+  if(!r) return;
+  TRC.detail = r;
+  const sec = TRC.el.querySelector('#trDetailSec');
+  sec.hidden = false;
+  TRC.el.querySelector('#trDetailId').textContent = `${r.trace_id} · 全程 ${r.total_ms} ms · ${r.spans.length} 个 span · 错误 ${r.errors}`;
+  const total = Math.max(r.total_ms, 0.01);
+  TRC.el.querySelector('#trWaterfall').innerHTML = r.spans.map(s=>`
+    <div style="display:flex;align-items:center;gap:8px;padding:3px 0;font-size:12px">
+      <div style="width:38%;padding-left:${s.depth * 16}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+        title="${esc(s.service)} · ${esc(s.name)}">${s.status === 2 ? '<span class="badge crit">ERR</span> ' : ''}<span class="muted">${esc(s.service)}</span> ${esc(s.name)}</div>
+      <div style="flex:1;background:var(--bg-soft,#eef1f5);height:12px;position:relative;border-radius:3px">
+        <div style="position:absolute;left:${(s.offset_ms/total*100).toFixed(2)}%;width:${Math.max(s.duration_ms/total*100, 0.5).toFixed(2)}%;height:100%;border-radius:3px;background:${s.status === 2 ? '#d64545' : '#3b82c4'}"></div></div>
+      <div class="mono" style="width:120px;text-align:right">+${s.offset_ms} / ${s.duration_ms} ms</div></div>`).join('');
+  sec.scrollIntoView({behavior:'smooth', block:'start'});
+}
+async function traceRuleForm(rule){
+  if(await ensureTraceTenants() === null) return;
+  const isNew = !rule, cur = rule || {name:'', service:'', metric:'error_count', threshold:1, window_sec:300, cooldown_sec:300, enabled:true, tenant_id:0};
+  const d = M.dialog({title:isNew ? '新建 Trace 告警规则' : '编辑 Trace 告警规则', wide:true, html:`
+    <div class="row2"><div class="field"><label for="trRuleName">规则名称</label><input class="input" id="trRuleName" maxlength="100" value="${esc(cur.name)}"></div>
+      ${tenantField('trRuleTenant', cur.tenant_id, TRC.tenants || []) || '<div></div>'}</div>
+    <div class="row2"><div class="field"><label for="trRuleService">服务（留空为全部服务）</label><input class="input" id="trRuleService" list="trRuleServices" maxlength="200" value="${esc(cur.service)}" data-i18n-skip>
+      <datalist id="trRuleServices">${TRC.services.map(s=>`<option value="${esc(s)}"></option>`).join('')}</datalist></div>
+      <div class="field"><label for="trRuleMetric">指标</label><select class="input" id="trRuleMetric">${Object.entries(TRACE_RULE_METRICS).map(([k,v])=>
+        `<option value="${k}" ${cur.metric === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
+    <div class="hist-filters"><div class="field"><label for="trRuleThreshold">阈值</label><input class="input" id="trRuleThreshold" type="number" min="0" step="any" value="${esc(String(cur.threshold))}"></div>
+      <div class="field"><label for="trRuleWindow">统计窗口（秒）</label><input class="input" id="trRuleWindow" type="number" min="1" max="86400" value="${cur.window_sec}"></div>
+      <div class="field"><label for="trRuleCooldown">冷却时间（秒）</label><input class="input" id="trRuleCooldown" type="number" min="0" max="86400" value="${cur.cooldown_sec}"></div></div>
+    <label class="chk"><input type="checkbox" id="trRuleEnabled" ${cur.enabled ? 'checked' : ''}> 启用规则</label>
+    <p class="muted" style="font-size:12px">达到阈值后通过现有通知渠道告警；冷却时间为 0 表示不额外限制重复通知。</p>
+    <div class="form-err" id="trRuleErr"></div>`,
+    buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick:async (dd, btn)=>{
+      const q = s=>dd.body.querySelector(s), threshold = parseFloat(q('#trRuleThreshold').value);
+      const body = {name:q('#trRuleName').value.trim(), service:q('#trRuleService').value.trim(), metric:q('#trRuleMetric').value,
+        threshold, window_sec:parseInt(q('#trRuleWindow').value, 10), cooldown_sec:parseInt(q('#trRuleCooldown').value, 10), enabled:q('#trRuleEnabled').checked};
+      if(!isNew) body.id = rule.id;
+      if(M.isPlatformAdmin()) body.tenant_id = parseInt(q('#trRuleTenant').value, 10) || 0;
+      if(!body.name || !Number.isFinite(threshold)){ q('#trRuleErr').textContent = '请填写规则名称和有效阈值'; return; }
+      const r = await guard(()=>M.api('/api/admin/traces/rules', body), btn);
+      if(r){ dd.close(true); M.toast('Trace 告警规则已保存'); loadTraces(); }
+    }}]});
+  if(!isNew && M.isPlatformAdmin()) d.body.querySelector('#trRuleTenant').disabled = true;
+  enterSubmits(d);
+}
+async function onTraceRuleClick(e){
+  const b = e.target.closest('[data-tr-rule-edit],[data-tr-rule-toggle],[data-tr-rule-del]');
+  if(!b) return;
+  const id = +(b.dataset.trRuleEdit || b.dataset.trRuleToggle || b.dataset.trRuleDel);
+  const rule = TRC.rules.find(x=>+x.id === id);
+  if(!rule) return;
+  if(b.dataset.trRuleEdit !== undefined){ traceRuleForm(rule); return; }
+  if(b.dataset.trRuleToggle !== undefined){
+    const body = {id:rule.id, name:rule.name, service:rule.service, metric:rule.metric, threshold:rule.threshold,
+      window_sec:rule.window_sec, cooldown_sec:rule.cooldown_sec, enabled:!rule.enabled};
+    if(M.isPlatformAdmin()) body.tenant_id = rule.tenant_id;
+    if(await guard(()=>M.api('/api/admin/traces/rules', body), b)){ M.toast(body.enabled ? '规则已启用' : '规则已停用'); loadTraces(); }
+    return;
+  }
+  if(!await M.confirmDlg('删除 Trace 告警规则', `确定删除「${esc(rule.name)}」？删除后不再按此规则通知。`, '删除', true)) return;
+  if(await guard(()=>M.api('/api/admin/traces/rules/delete', {id:rule.id}), b)){ M.toast('已删除'); loadTraces(); }
+}
+function traceSamplingLabel(p){
+  p = p || {mode:'keep_all'};
+  if(p.mode !== 'tail') return '全量保留';
+  return `尾部采样 · 等待 ${p.wait_sec || 0} 秒 · 比例 ${Math.round((+p.ratio || 0) * 100)}%` +
+    `${p.keep_errors ? ' · 保留错误' : ''}${+p.slow_ms > 0 ? ` · 慢于 ${p.slow_ms} ms 全保留` : ''}`;
+}
+async function onTraceTokens(){
+  if(await ensureTraceTenants() === null) return;
+  const r = await guard(()=>M.api('/api/admin/traces/tokens'));
+  if(!r) return;
+  TRC.tokens = r.tokens || [];
+  const rows = TRC.tokens;
+  const d = M.dialog({title:'Trace 接入令牌与采样', wide:true, html:`
+    <div class="callout">每个令牌独立设置采样策略。全量保留会保存所有 Trace；尾部采样先等待完整调用链，再按错误、慢调用和比例决定是否保留。</div>
+    <div class="panel table-wrap">${rows.length ? `<table class="tbl stack"><thead><tr><th>名称</th><th>归属</th><th>创建时间</th><th>最近使用</th><th>采样策略</th><th class="actions">操作</th></tr></thead><tbody>
+      ${rows.map(t=>`<tr><td data-l="名称"><b>${esc(t.name)}</b><span class="sub" data-i18n-skip>${esc(t.created_by || '')}</span></td>
+        <td data-l="归属">${esc(tenantLabel(t.tenant_id, TRC.tenants || []))}</td><td data-l="创建时间">${esc(M.fmtDate(t.created_at))}</td>
+        <td data-l="最近使用">${t.last_used ? esc(M.fmtAgo(M.nowSec() - t.last_used)) : '从未使用'}</td>
+        <td data-l="采样策略">${esc(traceSamplingLabel(t.sampling))}</td>
+        <td class="actions"><button class="btn sm" type="button" data-tr-sampling="${esc(t.name)}">采样配置</button>
+          <button class="btn sm danger" type="button" data-tr-token-del="${esc(t.name)}">删除</button></td></tr>`).join('')}</tbody></table>`
+      : '<div class="panel-pad muted">还没有 Trace 接入令牌</div>'}</div>`,
+    buttons:[{label:'关闭'}, {label:'＋ 新建令牌', cls:'primary', onClick:()=>traceTokenForm()}]});
+  d.body.querySelector('.panel').addEventListener('click', async e=>{
+    const sample = e.target.closest('[data-tr-sampling]'), del = e.target.closest('[data-tr-token-del]');
+    if(sample){
+      const token = TRC.tokens.find(t=>t.name === sample.dataset.trSampling);
+      if(token) traceSamplingForm(token);
+    }
+    if(del){
+      const name = del.dataset.trTokenDel;
+      const ok = await M.confirmDlg('删除 Trace 接入令牌', `删除「${esc(name)}」后，使用它的应用会立即停止上报。`, '删除', true);
+      if(ok && await guard(()=>M.api('/api/admin/traces/tokens/delete', {name}))) M.toast('已删除');
+      onTraceTokens();
+    }
+  });
+}
+async function traceTokenForm(){
+  if(await ensureTraceTenants() === null) return;
+  const d = M.dialog({title:'新建 Trace 接入令牌', html:`
+    <div class="field"><label for="trTokenName">令牌名称</label><input class="input" id="trTokenName" maxlength="32" placeholder="例如 otel-prod">
+      <span class="hint">1–32 个字母、数字、中文或 _ -</span></div>
+    ${tenantField('trTokenTenant', 0, TRC.tenants || [])}
+    <p class="muted" style="font-size:12px">令牌同时用于 /v1/traces 与 /v1/metrics；租户归属由令牌决定，上报内容不能覆盖。</p>
+    <div class="form-err" id="trTokenErr"></div>`, onClose:onTraceTokens,
+    buttons:[{label:'取消'}, {label:'创建', cls:'primary', onClick:async (dd, btn)=>{
+      const body = {name:dd.body.querySelector('#trTokenName').value.trim()};
+      if(M.isPlatformAdmin()) body.tenant_id = parseInt(dd.body.querySelector('#trTokenTenant').value, 10) || 0;
+      if(!body.name){ dd.body.querySelector('#trTokenErr').textContent = '请填写令牌名称'; return; }
+      const r = await guard(()=>M.api('/api/admin/traces/tokens', body), btn);
+      if(r) oneTimeTokenDialog('Trace 接入令牌（只显示这一次）', r.token,
+        `<p class="muted" style="font-size:12px">OpenTelemetry endpoint：<span class="mono">${esc(location.origin)}/v1/traces</span><br>请求头：<span class="mono">Authorization: Bearer &lt;令牌&gt;</span></p>`, onTraceTokens);
+    }}]});
+  enterSubmits(d);
+}
+function traceSamplingForm(token){
+  const p = token.sampling || {mode:'keep_all'};
+  const d = M.dialog({title:'采样配置：' + token.name, html:`
+    <div class="field"><label for="trSampleMode">采样模式</label><select class="input" id="trSampleMode">
+      <option value="keep_all" ${p.mode !== 'tail' ? 'selected' : ''}>全量保留</option><option value="tail" ${p.mode === 'tail' ? 'selected' : ''}>尾部采样</option></select></div>
+    <div id="trTailFields">
+      <div class="row2"><div class="field"><label for="trSampleWait">等待窗口（秒）</label><input class="input" id="trSampleWait" type="number" min="0" max="3600" value="${p.wait_sec == null ? 10 : p.wait_sec}"></div>
+        <div class="field"><label for="trSampleRatio">普通 Trace 保留比例（0–1）</label><input class="input" id="trSampleRatio" type="number" min="0" max="1" step="0.01" value="${p.ratio == null ? 1 : p.ratio}"></div></div>
+      <div class="field"><label for="trSampleSlow">慢 Trace 全保留阈值（ms，0 为不按耗时保留）</label><input class="input" id="trSampleSlow" type="number" min="0" step="any" value="${p.slow_ms || 0}"></div>
+      <label class="chk"><input type="checkbox" id="trSampleErrors" ${p.keep_errors !== false ? 'checked' : ''}> 含错误的 Trace 全部保留</label>
+      <p class="muted" style="font-size:12px">尾部采样会暂存等待中的 span；超过容量时会按整条 Trace 丢弃，不会阻塞上报。</p>
+    </div><div class="form-err" id="trSampleErr"></div>`, onClose:onTraceTokens,
+    buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick:async (dd, btn)=>{
+      const mode = dd.body.querySelector('#trSampleMode').value;
+      const policy = mode === 'keep_all' ? {mode} : {mode, wait_sec:parseInt(dd.body.querySelector('#trSampleWait').value, 10),
+        keep_errors:dd.body.querySelector('#trSampleErrors').checked, slow_ms:parseFloat(dd.body.querySelector('#trSampleSlow').value),
+        ratio:parseFloat(dd.body.querySelector('#trSampleRatio').value)};
+      const r = await guard(()=>M.api('/api/admin/traces/sampling', {name:token.name, policy}), btn);
+      if(r){ dd.close(true); M.toast('采样策略已保存'); onTraceTokens(); }
+    }}]});
+  const sync = ()=>{ d.body.querySelector('#trTailFields').hidden = d.body.querySelector('#trSampleMode').value !== 'tail'; };
+  d.body.querySelector('#trSampleMode').addEventListener('change', sync); sync();
+}
+
+function renderHADeployment(r){
+  const d = r.deployment || {}, p = r.deployment_plan || {};
+  const backend = {postgres:'PostgreSQL', mysql:'MySQL', sqlite:'SQLite'}[d.database_backend] || d.database_backend || '未知';
+  const source = {environment:'环境变量', runtime:'运行时配置', sqlite:'SQLite 文件'}[d.database_config_source] || '未知';
+  const yes = (ok, yesText, noText)=>`<span class="badge ${ok ? 'ok' : 'warn'}">${esc(ok ? yesText : noText)}</span>`;
+  HAZ.el.querySelector('#haDeployment').innerHTML = `
+    <p style="margin-top:0">当前节点 <b class="mono">${esc(d.node || r.node || '-')}</b> · 数据库 <b>${esc(backend)}</b> · 配置来源 ${esc(source)}</p>
+    <div class="hist-filters">
+      <span>共享数据库 ${yes(d.shared_database, '符合 HA 要求', '未使用共享库')}</span>
+      <span>数据库配置 ${yes(d.database_configured, '已配置', '未配置')}</span>
+      <span>节点 ID ${yes(d.node_id_configured, '已显式设置', '使用主机名')}</span>
+      <span>环境文件 ${yes(d.environment_file_present, '已存在', '未发现')}</span>
+      <span>systemd ${yes(d.systemd_available, '可用', '不可用')}</span></div>
+    <table class="tbl stack" style="margin-top:12px"><tbody>
+      <tr><td data-l="安装目录">安装目录</td><td class="mono" data-i18n-skip>${esc(d.install_dir || '-')}</td></tr>
+      <tr><td data-l="加入限制">加入限制</td><td>${p.requires_existing_install ? '仅支持已有完整安装的备机，不是全新安装工具' : '请核对 tools/ha_join.py 的当前限制'}</td></tr>
+      <tr><td data-l="共享库要求">共享库要求</td><td>${p.shared_database_required ? '主备必须共用 PostgreSQL 或 MySQL；SQLite 不能用于 HA' : '请使用共享 PostgreSQL 或 MySQL'}</td></tr></tbody></table>
+    <p class="muted" style="font-size:12px;margin-bottom:0">这里只显示非敏感配置状态，不读取或展示数据库 URL、账号和密码。点击“查看安全加入指引”获取命令示例。</p>`;
+}
+function haJoinDialog(){
+  const common = `--node standby-02 \\
+  --install-dir /opt/server-monitor \\
+  --primary ops@PRIMARY_IP \\
+  --standby ops@STANDBY_IP \\
+  --db-url-file /secure/path/monitor-db.env`;
+  const planCmd = `python3 tools/ha_join.py plan \\
+  ${common}`;
+  const applyCmd = `python3 tools/ha_join.py apply \\
+  ${common} \\
+  --yes`;
+  const d = M.dialog({title:'备机加入向导（仅命令指引）', wide:true, html:`
+    <div class="callout warn"><b>先确认前置条件，再执行任何 apply。</b>控制台不会连接主备机，也不会替你执行这些命令。</div>
+    <ol class="setup-steps">
+      <li><b>共享数据库：</b>主节点与备机必须连接同一套高可用 PostgreSQL 或 MySQL；SQLite 不支持 HA。数据库自身的高可用、备份与网络访问需先配置好。</li>
+      <li><b>已有备机安装：</b>仅支持把已有完整安装升级为备机，备机目录必须已有 webapp.py 和 deploy/install.sh；本向导不会初始化空服务器。主备安装目录应一致，并准备 Python 3.6+、systemd 和可用的 SSH。</li>
+      <li><b>配置与节点名：</b>备机应已有 /etc/monitor/monitor.env；每台节点使用不同且合法的 MONITOR_NODE_ID。示例中的节点名、路径和 SSH 地址都要替换为实际非敏感值。</li>
+      <li><b>秘密文件：</b>在运行命令的本机准备 /secure/path/monitor-db.env，内容是实际共享库配置。文件必须是本人所有的普通文件，权限为 600 或 400；不要把数据库 URL 或密码粘贴到网页、命令行参数或日志中。</li></ol>
+    <h3>1. 只生成并检查计划</h3><p class="muted">plan 只做 dry-run，不连接远端。先检查输出中的节点、目录和数据库元数据，确认没有秘密。</p>
+    <pre class="mono db-example" data-i18n-skip>${esc(planCmd)}</pre>
+    <div class="tools"><button class="btn sm" type="button" id="haCopyPlan">复制 plan 命令</button></div>
+    <h3>2. 审阅无误后应用</h3><p class="muted">apply 会修改备机环境、调用既有升级脚本并重启备机服务，必须显式带 --yes。请先安排维护窗口并确认已审查 plan；不要在未确认前运行。</p>
+    <pre class="mono db-example" data-i18n-skip>${esc(applyCmd)}</pre>
+    <div class="tools"><button class="btn sm" type="button" id="haCopyApply">复制 apply 命令</button></div>
+    <div class="callout">流程包括主节点预检、备机预检、通过 SSH stdin 写入环境文件、升级既有备机安装、验证 monitor-webapp 与 monitor-collector。完成后回到本页确认新节点心跳与备机角色。</div>`,
+    buttons:[{label:'关闭'}]});
+  d.body.querySelector('#haCopyPlan').addEventListener('click', ()=>copyText(planCmd));
+  d.body.querySelector('#haCopyApply').addEventListener('click', ()=>copyText(applyCmd));
+}
+async function loadHA(){
+  const r = await guard(()=>M.api('/api/admin/ha'));
+  if(!r || !HAZ.el) return;
+  HAZ.data = r;
+  renderHADeployment(r);
+  HAZ.el.querySelector('#haHead').textContent = r.active_node ? `主节点 ${r.active_node}` : '当前没有主节点';
+  HAZ.el.querySelector('#haNodes').innerHTML = `<table><thead><tr><th>节点</th><th>角色</th><th>版本</th><th>心跳</th><th>成为主节点</th></tr></thead><tbody>` +
+    (r.nodes || []).map(n=>`<tr><td class="mono">${esc(n.node)}${n.node === r.node ? '（本机）' : ''}</td>
+      <td>${n.role === 'active' ? '<span class="badge ok">主</span>' : (n.role === 'standby' ? '<span class="badge">备</span>' : '<span class="badge muted">已停止</span>')}${n.stale ? '<span class="badge warn">失联</span>' : ''}</td>
+      <td>${esc(n.version || '-')}</td><td>${n.ts ? esc(M.fmtAgo(n.age_s)) : '-'}</td>
+      <td>${n.since ? esc(M.fmtFull(n.since)) : '-'}</td></tr>`).join('') +
+    `</tbody></table><div class="panel-pad muted" style="font-size:12px">租约 TTL ${r.ttl}s；当前租约${r.lease_expired ? '已到期（等待接管）' : '有效至 ' + M.fmtFull(r.lease_expires)}</div>`;
+  const ev = r.events || [];
+  HAZ.el.querySelector('#haEvents').innerHTML = ev.length ? `<table><thead><tr><th>时间</th><th>节点</th><th>说明</th></tr></thead><tbody>` +
+    ev.map(e=>`<tr><td>${M.fmtFull(e.ts)}</td><td class="mono">${esc(e.target)}</td><td>${esc(e.detail)}</td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">还没有接管事件</div>';
+}
+
+async function loadRestore(){
+  const r = await guard(()=>M.api('/api/admin/restore'));
+  if(!r) return;
+  RST.data = r;
+  const sel = RST.el.querySelector('#rsBackup');
+  const cur = sel.value;
+  sel.innerHTML = (r.backups || []).length
+    ? r.backups.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}（${(b.bytes/1048576).toFixed(1)} MB，${M.fmtFull(b.mtime)}）</option>`).join('')
+    : '<option value="">backups 目录还没有备份（升级时会自动创建）</option>';
+  if(cur) sel.value = cur;
+  RST.el.querySelector('#rsHead').textContent = `${(r.backups || []).length} 份备份 · ${r.backend === 'sqlite' ? 'SQLite' : '外部数据库'}`;
+  RST.el.querySelector('#rsKeyHint').textContent = r.has_vault_key
+    ? '留空使用服务器上的 vault.key；密钥只用于当次校验，不保存'
+    : '服务器上没有 vault.key：备份含加密字段时必须粘贴备份时的那把钥匙';
+  renderRestoreHistory();
+}
+
+function renderRestoreHistory(){
+  const rows = (RST.data || {}).reports || [];
+  RST.el.querySelector('#rsHistory').innerHTML = rows.length ? `<table><thead><tr>
+      <th>时间</th><th>备份</th><th>结论</th><th>操作人</th><th>耗时</th><th></th></tr></thead><tbody>` +
+    rows.map(x=>`<tr><td>${M.fmtFull(x.ts)}</td><td class="mono">${esc(x.backup)}</td>
+      <td>${x.ok ? '<span class="badge ok">可恢复</span>' : '<span class="badge crit">未通过</span>'}</td>
+      <td>${esc(x.by || '-')}</td><td>${x.duration_ms != null ? (x.duration_ms/1000).toFixed(1) + ' s' : '-'}</td>
+      <td><button class="btn sm" type="button" data-rid="${esc(x.id)}">查看</button></td></tr>`).join('') + '</tbody></table>'
+    : '<div class="panel-pad muted">还没有演练记录</div>';
+}
+
+async function onRestoreHistory(e){
+  const b = e.target.closest('[data-rid]');
+  if(!b) return;
+  const r = await guard(()=>M.api('/api/admin/restore/report/' + b.dataset.rid));
+  if(r) renderRestoreReport(r.report, 'drill');
+}
+
+function renderRestoreReport(rp, kind){
+  if(!rp) return;
+  RST.report = rp;
+  const sec = RST.el.querySelector('#rsReportSec');
+  sec.hidden = false;
+  RST.el.querySelector('#rsReportHead').innerHTML =
+    `${kind === 'precheck' ? '预检' : '演练'} · <span class="mono">${esc(rp.backup)}</span> · ` +
+    (rp.ok ? '<span class="badge ok">通过</span>' : '<span class="badge crit">未通过</span>');
+  RST.el.querySelector('#rsChecks').innerHTML = `<table><thead><tr><th>检查项</th><th>结果</th><th>说明</th></tr></thead><tbody>` +
+    (rp.checks || []).map(c=>`<tr><td>${esc(c.name)}</td>
+      <td>${c.ok ? '<span class="badge ok">通过</span>' : (c.required ? '<span class="badge crit">失败</span>' : '<span class="badge warn">提示</span>')}</td>
+      <td>${esc(c.detail)}</td></tr>`).join('') + '</tbody></table>';
+  const counts = rp.counts || {}, restored = rp.restored || {};
+  const lines = [];
+  if(rp.id) lines.push(`演练编号：<span class="mono">${esc(rp.id)}</span>`);
+  if(restored.counts) lines.push(`恢复后对象：服务器 ${restored.counts.servers || 0}、账号 ${restored.counts.users || 0}、网站 ${restored.counts.sites || 0}、历史快照 ${restored.counts.snapshots || 0} 条`);
+  else if(counts.servers != null) lines.push(`备份内容：服务器 ${counts.servers || 0}、账号 ${counts.users || 0}、网站 ${counts.sites || 0}、历史快照 ${counts.snapshots || 0} 条`);
+  if(rp.live_counts && rp.live_counts.servers != null) lines.push(`现网对象：服务器 ${rp.live_counts.servers}、账号 ${rp.live_counts.users}、网站 ${rp.live_counts.sites}`);
+  if(rp.backup_sha256) lines.push(`SHA-256：<span class="mono" style="word-break:break-all">${esc(rp.backup_sha256)}</span>`);
+  if(rp.duration_ms != null) lines.push(`耗时 ${(rp.duration_ms/1000).toFixed(1)} s`);
+  lines.push(...(rp.notes || []));
+  RST.el.querySelector('#rsNotes').innerHTML = lines.map(x=>`<p class="muted" style="font-size:12px;margin:4px 0">${x}</p>`).join('');
+  RST.el.querySelector('#rsMsg').textContent = rp.ok ? '' : '存在未通过的必需项，已按报告停止或标记；请先解决再继续';
+  sec.scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+async function restoreRun(kind, btn){
+  const name = RST.el.querySelector('#rsBackup').value;
+  if(!name){ M.toast('请先选择备份文件'); return; }
+  const key = RST.el.querySelector('#rsKey').value.trim();
+  if(kind === 'drill' && !window.confirm('确认执行恢复演练？\n演练会在隔离目录恢复副本并生成报告，不会修改生产数据库与 vault.key。')) return;
+  const r = await guard(()=>M.api('/api/admin/restore/' + kind, {backup:name, vault_key:key}), btn);
+  if(!r) return;
+  RST.el.querySelector('#rsKey').value = '';
+  renderRestoreReport(r.report, kind);
+  if(kind === 'drill'){
+    const h = await guard(()=>M.api('/api/admin/restore'));
+    if(h){ RST.data = h; renderRestoreHistory(); }
+  }
+}
+
+async function loadReports(){
+  const r = await guard(()=>M.api('/api/admin/reports'));
+  if(!r) return;
+  RPT.data = r;
+  const pdf = r.pdf || {};
+  const box = RPT.el.querySelector('#rpPdf');
+  box.innerHTML = pdf.available
+    ? `PDF 导出可用（字体：${esc(pdf.font || '-')}）${pdf.message ? `<span class="sub">${esc(pdf.message)}</span>` : ''}`
+    : `<span class="badge warn">PDF 不可用</span> ${esc(pdf.message || '')}`;
+  RPT.el.querySelector('#rpHead').textContent = `${(r.defs || []).length} 份报表`;
+  renderReportList();
+}
+
+const RP_STATUS = {sent:'已发送', failed:'失败'};
+
+function renderReportList(){
+  const list = RPT.data.defs || [];
+  const box = RPT.el.querySelector('#rpList');
+  if(!list.length){
+    box.innerHTML = '<p class="muted" style="padding:14px;margin:0">还没有报表。点右上角「新建报表」，选好时间范围与组件即可。</p>';
+    return;
+  }
+  const rows = list.map(d=>{
+    const s = d.schedule || {};
+    const plan = `${RPT.data.freqs[s.freq] || s.freq} ${s.freq === 'monthly' ? s.day + ' 日 ' : ''}` +
+      `${s.freq === 'weekly' ? (RPT.data.weekdays[s.weekday] || '') + ' ' : ''}${String(s.hour).padStart(2, '0')}:00`;
+    const comps = (d.components || []).map(c=>{
+      const it = (RPT.data.components || []).find(x=>x.id === c);
+      return it ? it.label : c;
+    }).join('、');
+    const scope = (d.groups || []).length ? `${d.groups.length} 个分组` : '全部对象';
+    const status = d.last_status
+      ? `<span class="badge ${d.last_status === 'sent' ? 'ok' : 'warn'}">${RP_STATUS[d.last_status] || d.last_status}</span>`
+      : '<span class="badge muted">未运行</span>';
+    const last = d.last_run ? `${M.fmtDate(d.last_run)} ${status}` : status;
+    const err = d.last_error ? `<span class="sub form-err">${esc(d.last_error)}</span>` : '';
+    return `<tr>
+      <td data-l="名称"><b>${esc(d.name)}</b>${d.enabled ? '' : ' <span class="badge muted">已停用</span>'}
+        <span class="sub">近 ${d.days} 天 · ${esc(scope)}</span></td>
+      <td data-l="计划">${esc(plan)}</td>
+      <td data-l="组件"><span class="sub">${esc(comps)}</span></td>
+      <td data-l="附件">${(d.formats || []).map(f=>esc((RPT.data.formats || {})[f] || f)).join(' · ') || '-'}
+        <span class="sub">${(d.recipients || []).length ? esc(d.recipients.join('、')) : '默认通道'}</span></td>
+      <td data-l="最近一次">${last}${err}</td>
+      <td data-l="操作">
+        <button class="btn sm" type="button" data-act="preview" data-id="${d.id}">预览</button>
+        <button class="btn sm" type="button" data-act="csv" data-id="${d.id}">CSV</button>
+        <button class="btn sm" type="button" data-act="pdf" data-id="${d.id}">PDF</button>
+        <button class="btn sm" type="button" data-act="html" data-id="${d.id}">打印页</button>
+        <button class="btn sm" type="button" data-act="run" data-id="${d.id}">立即发送</button>
+        <button class="btn sm" type="button" data-act="edit" data-id="${d.id}">编辑</button>
+        <button class="btn sm ghost" type="button" data-act="del" data-id="${d.id}">删除</button>
+      </td></tr>`;
+  }).join('');
+  box.innerHTML = `<table class="tbl stack"><thead><tr><th>名称</th><th>计划</th><th>组件</th><th>附件与收件人</th>
+    <th>最近一次</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function onReportAction(e){
+  const btn = e.target.closest('[data-act]');
+  if(!btn) return;
+  const id = +btn.dataset.id, act = btn.dataset.act;
+  const def = (RPT.data.defs || []).find(d=>d.id === id);
+  if(!def) return;
+  if(act === 'edit') return editReport(def);
+  if(act === 'preview') return previewReport(def, btn);
+  if(act === 'csv' || act === 'pdf' || act === 'html'){
+    window.open(`/api/admin/reports/${id}/export?format=${act}`, '_blank');
+    return;
+  }
+  if(act === 'del'){
+    if(!await M.confirmDlg('删除报表', `将删除报表「${def.name}」，已发送的邮件不受影响。`, '删除')) return;
+    const r = await guard(()=>M.api('/api/admin/reports/delete', {id}), btn);
+    if(r){ M.toast('已删除'); loadReports(); }
+    return;
+  }
+  if(act === 'run'){
+    if(!await M.confirmDlg('立即发送', `按「${def.name}」的定义生成并发送一次，统计范围与计划任务相同。`, '发送')) return;
+    const r = await guard(()=>M.api('/api/admin/reports/run', {id}), btn);
+    if(!r) return;
+    M.toast((r.results || []).map(x=>x.channel + (x.ok ? ' 成功' : ' 失败：' + x.message)).join('；') || '已发送');
+    loadReports();
+  }
+}
+
+async function previewReport(def, btn){
+  const r = await guard(()=>M.api(`/api/admin/reports/${def.id}/preview`), btn);
+  if(!r) return;
+  const rep = r.report;
+  const body = (rep.sections || []).map(sec=>{
+    const head = sec.columns.map(c=>`<th>${esc(c)}</th>`).join('');
+    const rows = (sec.rows || []).map(row=>`<tr>${row.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('');
+    return `<h3 style="margin:12px 0 6px;font-size:13px">${esc(sec.title)}</h3>
+      ${sec.rows && sec.rows.length ? `<div class="table-wrap"><table class="tbl"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`
+        : '<p class="muted" style="font-size:12px;margin:0">本块没有数据</p>'}
+      ${sec.note ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${esc(sec.note)}</p>` : ''}`;
+  }).join('');
+  M.dialog({title:`报表预览：${def.name}`, wide:true, html:
+    `<p class="muted" style="font-size:12px;margin:0 0 8px">${esc(rep.title)} · 生成于 ${M.fmtDate(rep.generated_at)}</p>${body}`,
+    buttons:[{label:'关闭'}]});
+}
+
+function editReport(def){
+  const c = RPT.data;
+  const cur = def || {name:'', enabled:1, days:7, groups:[], components:['summary','servers','sites','alerts'],
+                      recipients:[], schedule:{freq:'weekly', weekday:0, hour:9, day:1}, formats:['pdf','csv']};
+  const sch = cur.schedule || {};
+  const groupBox = (c.groups || []).length
+    ? `<div class="radio-row" style="flex-wrap:wrap">${(c.groups || []).map(g=>
+        `<label class="check" style="font-size:12.5px"><input type="checkbox" name="rpg" value="${g.id}" ${(cur.groups || []).includes(g.id) ? 'checked' : ''}> ${esc(g.name)}</label>`).join('')}</div>`
+    : '<span class="hint">还没有分组，默认覆盖全部对象</span>';
+  const hourOpts = Array.from({length:24}, (_,h)=>`<option value="${h}" ${sch.hour === h ? 'selected' : ''}>${String(h).padStart(2,'0')}:00</option>`).join('');
+  const dlg = M.dialog({title: def ? '编辑报表：' + def.name : '新建报表', wide:true, html:`
+    <div class="row2">
+      <div class="field"><label for="rp_name">报表名称</label>
+        <input class="input" id="rp_name" maxlength="60" value="${esc(cur.name)}" placeholder="如 每周运维报表"></div>
+      <div class="field"><label for="rp_days">时间范围（天）</label>
+        <input class="input" id="rp_days" type="number" min="1" max="365" value="${cur.days}">
+        <span class="hint">统计最近 N 天，1–365</span></div>
+    </div>
+    <div class="field"><label>对象范围</label>${groupBox}
+      <span class="hint">不选表示全部对象；选了分组则包含其子分组下的服务器与网站</span></div>
+    <div class="field"><label>报表组件</label>
+      <div class="radio-row" style="flex-wrap:wrap">${(c.components || []).map(x=>
+        `<label class="check" style="font-size:12.5px"><input type="checkbox" name="rpc" value="${x.id}" ${(cur.components || []).includes(x.id) ? 'checked' : ''}> ${esc(x.label)}</label>`).join('')}</div>
+      <span class="hint">至少选一项；每一块都复用控制台同一份数据接口</span></div>
+    <div class="row2">
+      <div class="field"><label for="rp_to">收件人（可选）</label>
+        <input class="input" id="rp_to" value="${esc((cur.recipients || []).join(', '))}" placeholder="留空则用「告警与通知」里的通道">
+        <span class="hint">多个邮箱用逗号分隔，最多 10 个</span></div>
+      <div class="field"><label>附件格式</label>
+        <div class="radio-row">${Object.keys(c.formats || {}).map(f=>
+          `<label class="check" style="font-size:12.5px"><input type="checkbox" name="rpf" value="${f}" ${(cur.formats || []).includes(f) ? 'checked' : ''}> ${esc(c.formats[f])}</label>`).join('')}</div>
+        <span class="hint">${c.pdf && c.pdf.available ? 'PDF 由服务端生成' : '服务端 PDF 不可用时只发 CSV'}</span></div>
+    </div>
+    <div class="row3">
+      <div class="field"><label for="rp_freq">发送频率</label>
+        <select class="input" id="rp_freq">${Object.keys(c.freqs || {}).map(f=>
+          `<option value="${f}" ${sch.freq === f ? 'selected' : ''}>${esc(c.freqs[f])}</option>`).join('')}</select></div>
+      <div class="field" id="rp_wd_box"><label for="rp_wd">星期</label>
+        <select class="input" id="rp_wd">${(c.weekdays || []).map((w,i)=>
+          `<option value="${i}" ${sch.weekday === i ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></div>
+      <div class="field" id="rp_day_box"><label for="rp_day">每月几号</label>
+        <input class="input" id="rp_day" type="number" min="1" max="28" value="${sch.day || 1}"></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label for="rp_hour">发送时间（监控服务器时区）</label>
+        <select class="input" id="rp_hour">${hourOpts}</select></div>
+      <div class="field"><label>状态</label>
+        <label class="check" style="font-size:13px"><input type="checkbox" id="rp_en" ${cur.enabled ? 'checked' : ''}> 启用计划发送</label>
+        <span class="hint">停用后仍可手动「立即发送」与导出</span></div>
+    </div>`,
+    buttons:[{label:'取消'}, {label:'保存', cls:'primary', onClick: async (d, el)=>{
+      const q = s=>d.body.querySelector(s);
+      const picked = n=>[...d.body.querySelectorAll(`input[name=${n}]:checked`)].map(x=>x.value);
+      const payload = {name:q('#rp_name').value, days:+q('#rp_days').value, enabled:q('#rp_en').checked,
+        groups:picked('rpg').map(x=>+x), components:picked('rpc'), recipients:q('#rp_to').value,
+        formats:picked('rpf'),
+        schedule:{freq:q('#rp_freq').value, hour:+q('#rp_hour').value, weekday:+q('#rp_wd').value, day:+q('#rp_day').value}};
+      if(def) payload.id = def.id;
+      if(!payload.name.trim()){ M.toast('请填写报表名称', 'err'); return; }
+      if(!payload.components.length){ M.toast('至少选择一个组件', 'err'); return; }
+      if(!payload.formats.length){ M.toast('至少选择一种附件格式', 'err'); return; }
+      const r = await guard(()=>M.api('/api/admin/reports/save', payload), el);
+      if(!r) return;
+      d.close(); M.toast('已保存'); loadReports();
+    }}]});
+  const freq = ()=>dlg.body.querySelector('#rp_freq').value;
+  const sync = ()=>{
+    dlg.body.querySelector('#rp_wd_box').hidden = freq() !== 'weekly';
+    dlg.body.querySelector('#rp_day_box').hidden = freq() !== 'monthly';
+  };
+  dlg.body.querySelector('#rp_freq').addEventListener('change', sync);
+  sync();
+}
+
 })();

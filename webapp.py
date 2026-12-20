@@ -35,6 +35,7 @@ import agentapi
 import apiadmin
 import licensing
 import ai
+import aiops
 import alerts
 import baseline
 import branding
@@ -68,7 +69,17 @@ import rollup
 import twin
 import vault
 import sites as sitesmod
+import slo
 import webauthn
+import logstore
+import pdfreport
+import reportdefs
+import configcode
+import restorecheck
+import scim
+import ha
+import traces
+import tenants
 import monitor_db as mdb
 import netcli
 import netdiscover
@@ -76,6 +87,23 @@ import services
 import terminal
 import upgrade
 import uploads
+
+TENANT_ADMIN_READ = ("/api/admin/servers", "/api/admin/sites", "/api/admin/users", "/api/admin/groups",
+                     "/api/admin/audit", "/api/admin/reports", "/api/admin/maintenance", "/api/admin/slo",
+                     "/api/admin/templates", "/api/admin/db-engines", "/api/admin/traces", "/api/admin/logs")
+TENANT_ADMIN_WRITE = ("/api/admin/servers", "/api/admin/sites", "/api/admin/users", "/api/admin/groups",
+                      "/api/admin/reports", "/api/admin/maintenance", "/api/admin/collect-now", "/api/admin/slo",
+                      "/api/admin/traces")
+
+
+def enforce_tenant_admin(user, path, method):
+    """租户管理员只能进入本租户资源接口，平台级设置不随 role=admin 下放。"""
+    if user.get("role") != "admin" or int(user.get("tenant_id") or 0) == 0 or not path.startswith("/api/admin/"):
+        return
+    allowed = TENANT_ADMIN_READ if method == "GET" else TENANT_ADMIN_WRITE
+    if not any(path == p or path.startswith(p + "/") for p in allowed):
+        raise HttpError(403, "平台级设置仅平台管理员可用")
+
 
 STATIC_DIR = os.path.join(mdb.BASE_DIR, "static")
 STATIC_CACHE = {}                       # path -> ((mtime, size), bytes, gzip bytes, etag)
@@ -190,13 +218,14 @@ def read_token(token):
         if now - ses["last_seen"] >= 60:
             conn.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now, sid))
             conn.commit()
-        row = conn.execute("SELECT username, role, enabled, session_ver, totp_enabled, lang, ui_theme, "
-                           "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
-                           "FROM users WHERE username=?", (username,)).fetchone()
+        row = conn.execute("SELECT username, role, enabled, session_ver, totp_enabled, lang, ui_theme, tenant_id, "
+                           "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys, "
+                           "CASE WHEN tenant_id=0 THEN 1 ELSE COALESCE((SELECT enabled FROM tenants t WHERE t.id=users.tenant_id),0) "
+                           "END AS tenant_enabled FROM users WHERE username=?", (username,)).fetchone()
         policy = mfa.load_policy(conn)["mfa"] if row else ""
     finally:
         conn.close()
-    if not row or not row["enabled"] or str(row["session_ver"]) != ver:
+    if not row or not row["enabled"] or not row["tenant_enabled"] or str(row["session_ver"]) != ver:
         return None
     if mfa.required_for(policy, row["role"]) and not (row["totp_enabled"] or row["passkeys"]):
         return None                       # policy now requires two-step verification: sign in again to enrol
@@ -362,7 +391,7 @@ def get_latest(scope=None):
         r = snap.get(s["id"])
         item = {
             "id": s["id"], "name": s["name"], "sort": s["sort"], "conn_type": s["conn_type"], "group_id": s.get("group_id"),
-            "ts": r["ts"] if r else 0, "ok": r["ok"] if r else None,
+            "tenant_id": int(s.get("tenant_id") or 0), "ts": r["ts"] if r else 0, "ok": r["ok"] if r else None,
             "data": json.loads(r["data"]) if r and r["data"] else {},
             "error": (r["error"] or "") if r else "",
         }
@@ -397,13 +426,15 @@ def get_sites(scope=None):
             out.append({"id": st["id"], "name": st["name"], "url": st["url"], "enabled": st["enabled"],
                         "notify": st["notify"], "cert_warn": st["cert_warn"], "cert_crit": st["cert_crit"],
                         "keyword": st["keyword"], "last": l, "series": series, "group_id": st.get("group_id"),
+                        "tenant_id": int(st.get("tenant_id") or 0),
                         "maint": maint.get("site:%d" % st["id"]) or maint.get("*"),
                         "up24": sitesmod.uptime(conn, st["id"], now - 86400),
                         "up7d": sitesmod.uptime(conn, st["id"], now - 7 * 86400),
                         "alerts": sitesmod.evaluate(st, l, fails, off_after, now) if st["enabled"] else []})
+        tenant_opts = tenants.options(conn) if scope is not None and scope.platform_admin else []
     finally:
         conn.close()
-    return {"sites": out, "ts": now}
+    return {"sites": out, "ts": now, "tenants": tenant_opts}
 
 
 def get_history(hours=72, server_id=None, scope=None):
@@ -630,6 +661,23 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
         return self.send(200, out)
 
+    def agent_config(self):
+        try:
+            body = json.loads(self.raw_body(64 * 1024).decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            raise HttpError(400, "请求格式错误")
+        if not isinstance(body, dict):
+            raise HttpError(400, "请求格式错误")
+        conn = mdb.connect()
+        try:
+            agent, server = hostagent.authenticate(conn, self.headers.get("Authorization"))
+            out = hostagent.pull_config(agent, server, conn)
+        except hostagent.AgentError as e:
+            raise HttpError(e.code, e.message)
+        finally:
+            conn.close()
+        return self.send(200, out)
+
     def hostagent_admin_post(self, u, path, data):
         conn = mdb.connect()
         try:
@@ -744,6 +792,515 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "服务器不存在或已停用")
         return s
 
+    def alert_target(self, conn, target):
+        target = str(target or "")
+        try:
+            if target.startswith("trace:"):
+                row = conn.execute("SELECT * FROM trace_rules WHERE id=?", (int(target[6:]),)).fetchone()
+                return {"id": target, "name": "Trace " + row["name"], "tenant_id": row["tenant_id"]} if row else None
+            if target.startswith("site:"):
+                row = conn.execute("SELECT * FROM sites WHERE id=?", (int(target[5:]),)).fetchone()
+                return dict(row) if row else None
+            if target.startswith("cloud:"):
+                row = conn.execute("SELECT * FROM cloud_accounts WHERE id=?", (int(target[6:]),)).fetchone()
+                return dict(row) if row else None
+        except (TypeError, ValueError):
+            return None
+        return mdb.get_server(conn, target)
+
+    # ---- 2.33 AI 原生运维（AIOps）与 SLO
+    def aiops_visible(self, sc, sids, tids, target):
+        """采集节点与平台级发现只对全局管理员可见；其余按分组可见性。"""
+        target = str(target or "")
+        if target.startswith(("node:", "_")):
+            return bool(sc.platform_admin)
+        return grp.target_visible(target.split("|", 1)[0], sids, tids)
+
+    def aiops_scope(self, conn, sc):
+        """None 表示不限（全局管理员）；否则返回按分组过滤的判定函数。"""
+        if sc.everything and sc.is_admin:
+            return None
+        sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
+        return lambda target: self.aiops_visible(sc, sids, tids, target)
+
+    def aiops_get(self, u, sc, path, q):
+        conn = mdb.connect()
+        try:
+            aiops.ensure_schema(conn)
+            keep = self.aiops_scope(conn, sc)
+            if path == "/api/aiops/digest":
+                return self.send(200, aiops.digest(conn, keep=keep))
+            status = str(q.get("status") or "open")
+            if status == "all":
+                status = ""
+            if status not in ("", "open", "acked", "resolved", "dismissed"):
+                status = "open"
+            try:
+                limit = max(1, min(int(q.get("limit") or 200), 1000))
+            except ValueError:
+                limit = 200
+            items = aiops.list_findings(conn, status=status, kind=str(q.get("kind") or ""), limit=limit)
+            if keep is not None:
+                items = [f for f in items if keep(f["target"])]
+            return self.send(200, {"findings": items, "digest": aiops.digest(conn, keep=keep),
+                                   "kinds": [{"id": k, "name": v} for k, v in aiops.KIND_LABEL.items()],
+                                   "levels": [{"id": k, "name": v} for k, v in aiops.LEVEL_LABEL.items()],
+                                   "statuses": [{"id": k, "name": v} for k, v in aiops.STATUS_LABEL.items()]})
+        finally:
+            conn.close()
+
+    def slo_get(self, u, sc, q):
+        conn = mdb.connect()
+        try:
+            targets = slo.list_targets(conn)
+            servers = [s for s in mdb.list_servers(conn) if sc.platform_admin or sc.sees(s)]
+            sites = [dict(r) for r in conn.execute("SELECT id, name, group_id FROM sites ORDER BY id")]
+            if sc.platform_admin:
+                visible_sites = sites
+            else:
+                sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
+                visible_sites = [x for x in sites if "site:%d" % x["id"] in tids]
+                targets = [t for t in targets
+                           if grp.target_visible(str(t["obj"]) if t["kind"] == "s" else "site:%s" % t["obj"], sids, tids)]
+            items = slo.evaluate(conn, targets=targets)
+            return self.send(200, {"targets": items, "summary": slo.summary(items), "windows": list(slo.WINDOWS),
+                                   "objects": {"servers": [{"id": s["id"], "name": s["name"]} for s in servers],
+                                               "sites": [{"id": str(x["id"]), "name": x["name"]} for x in visible_sites]},
+                                   "can_edit": u["role"] == "admin"})
+        finally:
+            conn.close()
+
+    def aiops_post(self, u, path, data):
+        sc = self.scope(u)
+        conn = mdb.connect()
+        try:
+            aiops.ensure_schema(conn)
+            if path == "/api/aiops/scan":
+                if u["role"] != "admin":
+                    raise HttpError(403, "只有管理员可以触发 AI 巡检")
+                items = aiops.scan(conn)
+                keep = self.aiops_scope(conn, sc)
+                if keep is not None:
+                    items = [f for f in items if keep(f["target"])]
+                live = [f for f in items if f["status"] in ("open", "acked")]
+                self.audit(u, "aiops_scan", "", {"findings": len(items), "live": len(live)})
+                return self.send(200, {"ok": True, "findings": items[:200], "digest": aiops.digest(conn, keep=keep)})
+            if path not in ("/api/aiops/status", "/api/aiops/ticket"):
+                raise HttpError(404, "接口不存在")
+            try:
+                fid = int(data.get("id") or 0)
+            except (TypeError, ValueError):
+                raise HttpError(400, "发现编号无效")
+            f = aiops.get(conn, fid)
+            base = (f or {}).get("target", "").split("|", 1)[0]
+            if not f or (base.startswith(("node:", "_")) and not sc.is_admin):
+                raise HttpError(404, "发现不存在或无权访问")
+            obj = self.alert_target(conn, base)
+            if not obj or not sc.sees(obj):
+                raise HttpError(404, "发现不存在或无权访问")
+            if not sc.manages(obj):
+                raise HttpError(403, "只有管理员或该分组的管理员可以处理")
+            if path == "/api/aiops/status":
+                try:
+                    out = aiops.set_status(conn, fid, str(data.get("status") or ""), u["username"], data.get("note") or "")
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                self.audit(u, "aiops_status", f["target"], {"id": fid, "status": out["status"], "note": out["note"]})
+                return self.send(200, {"ok": True, "finding": out})
+            descr = "\n".join(["AI 巡检发现：%s" % f["title"],
+                              "对象：%s" % (f["target_name"] or f["target"]),
+                              "证据："] + ["- %s" % x for x in f["evidence"]] +
+                             (["根因候选："] + ["- %s" % x for x in f["causes"]] if f["causes"] else []) +
+                             (["建议动作："] + ["- %s" % x for x in f["actions"]] if f["actions"] else []))
+            try:
+                t = tickets.create(conn, {"title": f["title"][:120], "descr": descr[:4000],
+                                          "priority": str(data.get("priority") or "P3"),
+                                          "target": f["target"][:64], "category": "incident"},
+                                   u["username"], source="aiops")
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            aiops.attach_ticket(conn, fid, t["no"])
+            self.audit(u, "aiops_ticket", f["target"], {"id": fid, "ticket": t["no"]})
+            return self.send(200, {"ok": True, "ticket": {"no": t["no"], "title": t["title"]}})
+        finally:
+            conn.close()
+
+    def slo_admin_post(self, u, path, data):
+        sc = self.scope(u)
+        conn = mdb.connect()
+        try:
+            m = re.match(r"^/api/admin/slo/(\d+)$", path)
+            deleting = bool(m and (self.command == "DELETE" or str(data.get("action") or "") == "delete"))
+            existing = slo.get(conn, int(m.group(1))) if m else None
+            targets = ([existing] if existing else []) + ([] if deleting else [data])
+            for target in targets:
+                kind, obj = str(target.get("kind") or "s"), str(target.get("obj") or "")
+                monitored = self.alert_target(conn, obj if kind == "s" else "site:" + obj)
+                if not monitored or not sc.sees(monitored):
+                    raise HttpError(404, "监控对象不存在或无权访问")
+                if not sc.manages(monitored):
+                    raise HttpError(403, "只能管理本租户或本分组中的 SLO")
+            if deleting:
+                n = slo.delete(conn, int(m.group(1)))
+                self.audit(u, "slo_delete", m.group(1), "")
+                return self.send(200, {"ok": True, "deleted": n})
+            sid = int(m.group(1)) if m else None
+            try:
+                row = slo.save(conn, data, sid)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            self.audit(u, "slo_save", str(row["id"]), {"name": row["name"], "objective": row["objective"],
+                                                       "window_days": row["window_days"]})
+            return self.send(200, {"ok": True, "slo": row})
+        finally:
+            conn.close()
+
+    # ---- 2.34 结构化日志接入与检索
+    def logs_allowed(self, conn, sc):
+        """None 表示管理员不限；否则按分组可见对象集合过滤（服务器 ID / site:<id>）。"""
+        if sc.everything and sc.is_admin:
+            return None
+        sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
+        return set(sids) | {"site:%d" % i for i in tids}
+
+    def logs_get(self, u, sc, q):
+        conn = mdb.connect()
+        try:
+            logstore.ensure_schema(conn)
+            allowed = self.logs_allowed(conn, sc)
+            tenant_scope = None if sc.platform_admin else sc.tenant_id
+            try:
+                hours = max(1, min(int(q.get("hours") or 24), 24 * 90))
+            except ValueError:
+                hours = 24
+            out = logstore.search(conn, q, allowed=allowed, tenant_id=tenant_scope)
+            out["stats"] = logstore.stats(conn, allowed=allowed, hours=hours, tenant_id=tenant_scope)
+            out["sources"] = logstore.sources(conn, allowed=allowed, tenant_id=tenant_scope)
+            out["levels"] = [{"id": k, "name": v} for k, v in logstore.LEVEL_LABEL.items()]
+            out["can_edit"] = sc.platform_admin
+            out["platform_admin"] = sc.platform_admin
+            if sc.platform_admin:
+                out["settings"] = logstore.load_settings(conn)
+                out["rules"] = logstore.list_rules(conn)
+                out["targets"] = logstore.list_targets(conn)
+                out["servers"] = [{"id": s["id"], "name": s["name"]} for s in mdb.list_servers(conn)]
+            return self.send(200, out)
+        finally:
+            conn.close()
+
+    def log_correlate(self, sc, q):
+        conn = mdb.connect()
+        try:
+            logstore.ensure_schema(conn)
+            allowed = self.logs_allowed(conn, sc)
+            out = logstore.correlate(conn, q.get("id"), allowed=allowed,
+                                     tenant_id=None if sc.platform_admin else sc.tenant_id)
+            if not out:
+                raise HttpError(404, "日志不存在或无权访问")
+            return self.send(200, out)
+        finally:
+            conn.close()
+
+    def logs_admin_post(self, u, path, data):
+        sc = self.scope(u)
+        if not sc.platform_admin:
+            raise HttpError(403, "日志接入与采集规则仅平台管理员可修改")
+        conn = mdb.connect()
+        try:
+            logstore.ensure_schema(conn)
+            if path in ("/api/admin/logs", "/api/admin/logs/trim"):
+                if not sc.platform_admin:
+                    raise HttpError(403, "全局日志设置仅平台管理员可修改")
+                if path == "/api/admin/logs":
+                    try:
+                        cfg = logstore.save_settings(conn, data)
+                    except mdb.ValidationError as e:
+                        raise HttpError(400, str(e))
+                    self.audit(u, "log_settings", "", cfg)
+                    return self.send(200, {"ok": True, "settings": cfg})
+                n = logstore.trim(conn, force=True)
+                self.audit(u, "log_trim", "", "%d 条" % n)
+                return self.send(200, {"ok": True, "removed": n})
+            m = re.match(r"^/api/admin/logs/rules(?:/(\d+))?$", path)
+            if m:
+                rid = int(m.group(1)) if m.group(1) else None
+                existing = conn.execute("SELECT * FROM log_rules WHERE id=?", (rid,)).fetchone() if rid else None
+                if rid and (not existing or (not sc.platform_admin and int(existing["tenant_id"] or 0) != sc.tenant_id)):
+                    raise HttpError(404, "日志规则不存在或无权访问")
+                if rid and (self.command == "DELETE" or str(data.get("action") or "") == "delete"):
+                    n = logstore.delete_rule(conn, rid)
+                    self.audit(u, "log_rule_delete", str(rid), "")
+                    return self.send(200, {"ok": True, "deleted": n})
+                merged = dict(existing) if existing else {}
+                merged.update(data)
+                merged["tenant_id"] = self.tenant_arg(u, conn, merged, dict(existing) if existing else None)
+                try:
+                    row = logstore.save_rule(conn, merged, rid)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                self.audit(u, "log_rule_save", str(row["id"]),
+                           {"name": row["name"], "window_sec": row["window_sec"], "threshold": row["threshold"],
+                            "tenant_id": row["tenant_id"]})
+                return self.send(200, {"ok": True, "rule": row})
+            m = re.match(r"^/api/admin/logs/targets(?:/(\d+))?$", path)
+            if m:
+                tid = int(m.group(1)) if m.group(1) else None
+                existing = conn.execute("""SELECT t.*, s.tenant_id AS server_tenant_id FROM log_targets t
+                                           LEFT JOIN servers s ON s.id=t.server_id WHERE t.id=?""", (tid,)).fetchone() if tid else None
+                if tid and (not existing or not sc.platform_admin and int(existing["server_tenant_id"] or 0) != sc.tenant_id):
+                    raise HttpError(404, "日志采集规则不存在或无权访问")
+                if tid and (self.command == "DELETE" or str(data.get("action") or "") == "delete"):
+                    n = logstore.delete_target(conn, tid)
+                    self.audit(u, "log_target_delete", str(tid), "")
+                    return self.send(200, {"ok": True, "deleted": n})
+                merged = dict(existing) if existing else {}
+                merged.update(data)
+                server = mdb.get_server(conn, str(merged.get("server_id") or ""))
+                if not server or not sc.sees(server):
+                    raise HttpError(404, "服务器不存在或无权访问")
+                try:
+                    row = logstore.save_target(conn, merged, tid)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                self.audit(u, "log_target_save", str(row["id"]),
+                           {"name": row["name"], "server_id": row["server_id"], "kind": row["kind"]})
+                return self.send(200, {"ok": True, "target": row})
+            raise HttpError(404, "接口不存在")
+        finally:
+            conn.close()
+
+    def agent_logs(self):
+        """日志上报：Bearer smk_ 令牌 + ingest 权限，沿用对外 API 总开关、来源白名单与限速。"""
+        try:
+            ctx = self.agent_ctx()
+        except AgentReplied:
+            return
+        if "ingest" not in ctx.get("scopes", []):
+            raise HttpError(403, "令牌没有日志上报权限")
+        try:
+            body = json.loads(self.raw_body(logstore.MAX_BYTES).decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError):
+            raise HttpError(400, "请求格式错误：JSON")
+        events = body.get("events") if isinstance(body, dict) else body
+        if not isinstance(events, list):
+            raise HttpError(400, "请求格式：{\"events\": [{\"source\": \"web1\", \"level\": \"error\", \"message\": \"...\"}]}")
+        conn = mdb.connect()
+        try:
+            try:
+                out = logstore.ingest(conn, events, actor=ctx["account"])
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        mdb.audit(ctx["account"], self.client_ip(), "logs_ingest", "",
+                  {"token": ctx["token_name"], "accepted": out["accepted"], "skipped": out["skipped"]})
+        return self.send(200, {"ok": True, "accepted": out["accepted"], "skipped": out["skipped"],
+                               "retention_days": out["retention_days"]})
+
+    def config_admin_post(self, u, path, data):
+        """2.35 配置即代码：导出（不含凭据）、差异预览、确认导入（失败整体回滚）。"""
+        if path not in ("/api/admin/config/export", "/api/admin/config/preview", "/api/admin/config/apply"):
+            raise HttpError(404, "接口不存在")
+        conn = mdb.connect()
+        try:
+            if path.endswith("/export"):
+                pkg = configcode.export_bundle(conn, u["username"])
+                sec = pkg["sections"]
+                self.audit(u, "config_export", "", {"servers": len(sec["servers"]), "sites": len(sec["sites"]),
+                                                    "templates": len(sec["templates"]), "screens": len(sec["screens"]),
+                                                    "checksum": pkg["checksum"]})
+                return self.send(200, {"ok": True, "bundle": pkg,
+                                       "filename": "opspulse-config-%s.json" % time.strftime("%Y%m%d-%H%M")})
+            if path.endswith("/preview"):
+                try:
+                    return self.send(200, configcode.preview(conn, data.get("bundle")))
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            try:
+                out = configcode.apply(conn, data.get("bundle"), u["username"])
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        self.audit(u, "config_import", "", {"totals": out["totals"], "checksum": (data.get("bundle") or {}).get("checksum")})
+        return self.send(200, out)
+
+    def report_allowed(self, u, definition):
+        sc = self.scope(u)
+        return bool(definition and (sc.platform_admin or int(definition.get("tenant_id") or 0) == sc.tenant_id))
+
+    def reports_get(self, u, path, q):
+        """2.36 自定义报表：列表、预览、导出（CSV / PDF / 打印页）。PDF 依赖缺失时明确返回 503。"""
+        sc = self.scope(u)
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/reports":
+                reportdefs.ensure_schema(conn)
+                groups = [{"id": g["id"], "name": g.get("name") or str(g["id"]), "parent": g.get("parent_id")}
+                          for g in grp.list_groups(conn)]
+                return self.send(200, {"defs": reportdefs.list_defs(conn, None if sc.platform_admin else sc.tenant_id), "groups": groups,
+                                       "components": [{"id": c, "label": l} for c, l in reportdefs.COMPONENTS],
+                                       "freqs": reportdefs.FREQS, "formats": reportdefs.FORMATS,
+                                       "weekdays": reportdefs.WEEKDAYS, "pdf": pdfreport.status()})
+            m = re.match(r"^/api/admin/reports/(\d+)/(preview|export)$", path)
+            if not m:
+                raise HttpError(404, "接口不存在")
+            d = reportdefs.get_def(conn, int(m.group(1)))
+            if not self.report_allowed(u, d):
+                raise HttpError(404, "报表不存在")
+            result = reportdefs.render(conn, d)
+            if m.group(2) == "preview":
+                return self.send(200, {"report": result, "lines": reportdefs.text_lines(result), "def": d})
+            fmt = str(q.get("format") or "csv").lower()
+            name = "report-%d-%s" % (d["id"], time.strftime("%Y%m%d-%H%M"))
+            if fmt == "csv":
+                blob, ctype, ext = reportdefs.csv_bytes(result), "text/csv; charset=utf-8", "csv"
+            elif fmt == "html":
+                blob, ctype, ext = reportdefs.html_bytes(result), "text/html; charset=utf-8", "html"
+            elif fmt == "pdf":
+                try:
+                    blob = pdfreport.render(result)
+                except pdfreport.PdfUnavailable as e:
+                    raise HttpError(503, str(e))
+                ctype, ext = "application/pdf", "pdf"
+            else:
+                raise HttpError(400, "导出格式只支持 csv / html / pdf")
+            self.audit(u, "report_export", d["name"],
+                       {"format": fmt, "days": d["days"], "components": d["components"], "groups": d["groups"]})
+            disp = "inline" if fmt == "html" else "attachment"      # 打印页直接在新标签打开，便于 Ctrl+P 另存为 PDF
+            return self.send(200, blob, ctype, headers={
+                "Content-Disposition": '%s; filename="%s.%s"' % (disp, name, ext)})
+        finally:
+            conn.close()
+
+    def reports_admin_post(self, u, path, data):
+        """2.36 自定义报表：保存 / 删除 / 立即发送。"""
+        sc = self.scope(u)
+        conn = mdb.connect()
+        try:
+            if path == "/api/admin/reports/save":
+                rid = data.get("id")
+                existing = reportdefs.get_def(conn, int(rid or 0)) if rid else None
+                if rid and not self.report_allowed(u, existing):
+                    raise HttpError(404, "报表不存在")
+                tenant_id = existing["tenant_id"] if existing else self.tenant_arg(u, conn, data)
+                try:
+                    row = reportdefs.save_def(conn, data, int(rid) if rid else None, u["username"], tenant_id=tenant_id)
+                except (TypeError, ValueError):
+                    raise HttpError(400, "报表 ID 无效")
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                self.audit(u, "report_save", row["name"],
+                           {"days": row["days"], "components": row["components"], "groups": row["groups"],
+                            "enabled": row["enabled"], "schedule": row["schedule"], "formats": row["formats"]})
+                return self.send(200, {"ok": True, "report": row})
+            rid = data.get("id")
+            if path == "/api/admin/reports/delete":
+                d = reportdefs.get_def(conn, rid or 0)
+                if not self.report_allowed(u, d):
+                    raise HttpError(404, "报表不存在")
+                reportdefs.delete_def(conn, d["id"])
+                self.audit(u, "report_delete", d["name"], "")
+                return self.send(200, {"ok": True})
+            if path == "/api/admin/reports/run":
+                d = reportdefs.get_def(conn, rid or 0)
+                if not self.report_allowed(u, d):
+                    raise HttpError(404, "报表不存在")
+                try:
+                    result, res = reportdefs.run(conn, d, only=data.get("channel") or None)
+                except RuntimeError as e:
+                    raise HttpError(400, str(e))
+                self.audit(u, "report_run", d["name"],
+                           [r["channel"] + ("：成功" if r["ok"] else "：失败") for r in res])
+                if not res:
+                    raise HttpError(400, "没有启用的通知通道。请先在「告警与通知」里配置 Webhook 或邮件")
+                return self.send(200, {"ok": True, "results": res, "title": result["title"]})
+            raise HttpError(404, "接口不存在")
+        finally:
+            conn.close()
+
+    def tenants_get(self, u):
+        if not self.scope(u).platform_admin:
+            raise HttpError(403, "只有平台管理员可以管理租户")
+        conn = mdb.connect()
+        try:
+            return self.send(200, {"tenants": tenants.list_tenants(conn), "platform": tenants.usage(conn, 0)})
+        finally:
+            conn.close()
+
+    def tenants_admin_post(self, u, path, data):
+        if not self.scope(u).platform_admin:
+            raise HttpError(403, "只有平台管理员可以管理租户")
+        conn = mdb.connect()
+        try:
+            try:
+                if path == "/api/admin/tenants":
+                    row = tenants.save(conn, data)
+                    action = "tenant_create"
+                else:
+                    m = re.match(r"^/api/admin/tenants/(\d+)/(update|delete)$", path)
+                    if not m:
+                        raise HttpError(404, "接口不存在")
+                    tid, operation = int(m.group(1)), m.group(2)
+                    if operation == "delete":
+                        row = tenants.get(conn, tid)
+                        tenants.delete(conn, tid)
+                        action = "tenant_delete"
+                    else:
+                        row = tenants.save(conn, data, tid)
+                        action = "tenant_update"
+            except tenants.TenantError as e:
+                raise HttpError(e.status, e.message)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+        finally:
+            conn.close()
+        self.audit(u, action, str(row["id"]), {"name": row["name"], "quota": row["quota"],
+                                               "enabled": row["enabled"], "notify_email": row["notify_email"]})
+        return self.send(200, {"ok": True, "tenant": row})
+
+    def restore_get(self, u, path, q):
+        """2.38 恢复演练：备份列表、演练历史、报告查看与下载。报告里只有计数与结论，没有明文密钥。"""
+        if path == "/api/admin/restore":
+            return self.send(200, {"backups": restorecheck.list_backups(), "reports": restorecheck.list_reports(),
+                                   "backend": mdb.db_backend(), "version": mdb.VERSION,
+                                   "has_vault_key": restorecheck.has_server_key()})
+        m = re.match(r"^/api/admin/restore/report/(drill-[0-9]{14}-[a-z0-9]{4})$", path)
+        if not m:
+            raise HttpError(404, "接口不存在")
+        try:
+            r = restorecheck.get_report(m.group(1))
+        except restorecheck.RestoreError as e:
+            raise HttpError(404, str(e))
+        if str(q.get("download") or "") == "1":
+            blob = json.dumps(r, ensure_ascii=False, indent=2).encode("utf-8")
+            return self.send(200, blob, "application/json; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="%s.json"' % m.group(1)})
+        return self.send(200, {"report": r})
+
+    def restore_admin_post(self, u, path, data):
+        """2.38：预检只读；演练在隔离目录恢复副本，不碰生产库。vault.key 只用于当次校验，不写日志、不入库。"""
+        name = str(data.get("backup") or "")
+        key = str(data.get("vault_key") or "")
+        try:
+            if path == "/api/admin/restore/precheck":
+                r = restorecheck.precheck(name, key)
+                self.audit(u, "restore_precheck", name, {"ok": r["ok"], "blocking": r["blocking"]})
+                return self.send(200, {"report": r})
+            if path == "/api/admin/restore/drill":
+                r = restorecheck.drill(name, key, by=u["username"])
+                self.audit(u, "restore_drill", name, {"id": r.get("id"), "ok": r.get("ok")})
+                return self.send(200, {"report": r})
+        except restorecheck.RestoreError as e:
+            raise HttpError(400, str(e))
+        raise HttpError(404, "接口不存在")
+
+    def tenant_arg(self, u, conn, data, current=None):
+        try:
+            return tenants.assignment(conn, u, data, current)
+        except tenants.TenantError as e:
+            raise HttpError(e.status, e.message)
+
     def group_arg(self, u, data, current=None):
         """(given, group_id) from a form. Managers must keep objects inside the groups they manage."""
         if "group_id" not in data:
@@ -792,6 +1349,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.upgraded = False
+        if self.path.startswith("/scim/"):                    # 2.39: SCIM 走 Bearer 令牌，不走控制台会话
+            return self.scim_request("GET")
         try:
             self.route_get()
         except HttpError as e:
@@ -807,6 +1366,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
 
     def do_POST(self):
+        if self.path.startswith("/scim/"):
+            return self.scim_request("POST")
         try:
             self.route_post()
         except HttpError as e:
@@ -815,6 +1376,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send(503, {"error": "加密密钥不可用：%s" % e})
         except Exception as e:
             self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
+
+    def do_PUT(self):
+        if self.path.startswith("/scim/"):
+            return self.scim_request("PUT")
+        self.send(404, {"error": "接口不存在"})
+
+    def do_PATCH(self):
+        if self.path.startswith("/scim/"):
+            return self.scim_request("PATCH")
+        self.send(404, {"error": "接口不存在"})
+
+    def do_DELETE(self):
+        if self.path.startswith("/scim/"):
+            return self.scim_request("DELETE")
+        self.send(404, {"error": "接口不存在"})
+
+    def scim_request(self, method):
+        """2.39 SCIM 2.0：Bearer 令牌认证，响应统一 application/scim+json。"""
+        try:
+            name = scim.token_name(self.headers.get("Authorization") or "")
+            if not name:
+                return self.send(401, scim.error(401, "需要 Authorization: Bearer <SCIM 令牌>"), scim.CTYPE)
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b""
+            u = urlsplit(self.path)
+            status, obj, hdrs = scim.handle(method, u.path, parse_qs(u.query), raw,
+                                            "scim:" + name, self.client_ip(), self.headers)
+            self.send(status, "" if status == 204 else obj, scim.CTYPE, headers=hdrs)
+        except Exception as e:
+            self.send(500, scim.error(500, "SCIM 处理失败：%s" % type(e).__name__), scim.CTYPE)
 
     def serve_static(self, name, headers=None):
         if not RE_STATIC.match(name) or ".." in name:
@@ -880,6 +1471,20 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
 
         # public: page shell and static assets (no data in them)
+        if path == "/healthz":                                      # 2.40: LB 存活检查（进程活着）
+            return self.send(200, {"ok": True, "version": mdb.VERSION})
+        if path == "/readyz":                                       # 2.40: 就绪检查（能读写数据库才接流量）
+            try:
+                conn = mdb.connect()
+                try:
+                    conn.execute("SELECT 1")
+                    conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('readyz_probe',?)", (str(int(time.time())),))
+                    conn.commit()
+                finally:
+                    conn.close()
+                return self.send(200, {"ok": True, "db": "rw"})
+            except Exception as e:
+                return self.send(503, {"ok": False, "error": "数据库不可读写：%s" % type(e).__name__})
         if path in ("/", "/index.html"):
             return self.serve_static("index.html")
         if path.startswith("/static/"):
@@ -930,6 +1535,19 @@ class Handler(BaseHTTPRequestHandler):
             except AgentReplied:
                 return
             return self.send(200, {"tools": agentapi.tools_for(ctx), "account": ctx["account"], "scopes": ctx["scopes"]})
+        if path == "/api/agent/v1/metrics":
+            try:
+                ctx = self.agent_ctx()
+            except AgentReplied:
+                return
+            if "read" not in ctx.get("scopes", []):
+                raise HttpError(403, "令牌没有读取权限")
+            conn = mdb.connect()
+            try:
+                text = diag.prometheus(conn)
+            finally:
+                conn.close()
+            return self.send(200, text, "text/plain; version=0.0.4; charset=utf-8")
         if path in ("/screen", "/screen/") or re.match(r"^/screen/[a-z0-9-]{2,32}$", path) or \
                 re.match(r"^/s/[A-Za-z0-9_-]{20,64}$", path):                    # 1.4.0: big screens (page shell only)
             return self.serve_static("screen.html")
@@ -963,7 +1581,9 @@ class Handler(BaseHTTPRequestHandler):
                                    "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
                                             "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
                                             "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "theme": u.get("ui_theme") or "",
-                                            "scope": sc, "auth_source": me["auth_source"] if me else "local",
+                                            "scope": sc, "tenant_id": (sc or {}).get("tenant_id", 0),
+                                            "platform_admin": bool((sc or {}).get("platform_admin")),
+                                            "auth_source": me["auth_source"] if me else "local",
                                             "ai_name": (me["ai_name"] if me else "") or ai_cfg.get("name", ""),
                                             "ai_name_own": me["ai_name"] if me else "",
                                             "ai_name_default": ai_cfg.get("name", ""), "trend": trend_view} if u else None})
@@ -978,6 +1598,7 @@ class Handler(BaseHTTPRequestHandler):
         if msg:
             raise HttpError(403, msg)
         sc = self.scope(u)
+        enforce_tenant_admin(u, path, "GET")
         if path == "/api/guide":                            # 2.24: 使用说明（所有登录用户可看）
             return self.send(200, guide.public())
         if path == "/api/me/identities":                    # v2.17
@@ -991,7 +1612,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"available": sso.public(cfg), "bound": [{k: b[k] for k in ("provider", "email", "name",
                                    "created_at", "last_used")} for b in bound], "auth_source": src})
         if path == "/api/latest":
-            return self.send(200, get_latest(None if sc.everything else sc))
+            return self.send(200, get_latest(None if sc.platform_admin else sc))
         if path == "/api/screens" or path.startswith("/api/screens/"):
             return self.screens_get(u, sc, path, q)
         if path in ("/api/tickets", "/api/oncall") or path.startswith("/api/tickets/"):
@@ -1009,21 +1630,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/twins" or path.startswith("/api/twins/"):   # 1.6.0: digital twin
             return self.twins_get(u, sc, path)
         if path == "/api/trend":                                     # 1.5.0: long-term trends
-            return self.send(200, get_trend(q, None if sc.everything else sc))
+            return self.send(200, get_trend(q, None if sc.platform_admin else sc))
         if path == "/api/trend/summary":
-            return self.send(200, get_trend_summary(q, None if sc.everything else sc))
+            return self.send(200, get_trend_summary(q, None if sc.platform_admin else sc))
         if path == "/api/history":
             try:
                 hours = int(q.get("hours", "72"))
             except ValueError:
                 raise HttpError(400, "hours 参数无效")
-            return self.send(200, get_history(hours, q.get("server") or None, None if sc.everything else sc))
+            return self.send(200, get_history(hours, q.get("server") or None, None if sc.platform_admin else sc))
         if path == "/api/service":
             return self.service_detail(u, q)
         if path == "/api/me/mfa":
             return self.my_mfa_status(u)
         if path == "/api/sites":
-            return self.send(200, get_sites(None if sc.everything else sc))
+            return self.send(200, get_sites(None if sc.platform_admin else sc))
         if path == "/api/cloud" or path.startswith("/api/cloud/"):    # 1.6.2
             return self.cloud_get(u, path, q, sc)
         if path == "/api/alerts/history":
@@ -1037,20 +1658,90 @@ class Handler(BaseHTTPRequestHandler):
                                           level=q.get("level", ""), status=q.get("status", ""))
                 names = history.target_names(conn)
                 first = conn.execute("SELECT MIN(ts) FROM alert_events").fetchone()[0]
-                if not sc.everything:
+                if not sc.platform_admin:
                     sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
-                    items = [i for i in items if i["server_id"] != "_collector" and grp.target_visible(i["server_id"], sids, tids)]
-                    names = {k: v for k, v in names.items() if grp.target_visible(k, sids, tids)}
+                    items = [i for i in items if (i["server_id"].startswith("trace:") and
+                                                  int(i.get("tenant_id") or 0) == sc.tenant_id) or
+                             (not i["server_id"].startswith("trace:") and i["server_id"] != "_collector" and
+                              grp.target_visible(i["server_id"], sids, tids))]
+                    visible_targets = {i["server_id"] for i in items}
+                    names = {k: v for k, v in names.items() if k in visible_targets or grp.target_visible(k, sids, tids)}
+                manageable = set()
+                if sc.is_manager and not sc.is_admin:
+                    cloudmon.ensure_schema(conn)
+                    manageable = {s["id"] for s in mdb.list_servers(conn) if sc.manages(s)}
+                    manageable |= {"site:%d" % r["id"] for r in conn.execute("SELECT * FROM sites") if sc.manages(dict(r))}
+                    manageable |= {"cloud:%d" % r["id"] for r in conn.execute("SELECT * FROM cloud_accounts") if sc.manages(dict(r))}
+                for item in items:
+                    item["can_ack"] = bool(item["end"] is None and not item.get("ack_at") and
+                                           (sc.is_admin or item["server_id"] in manageable))
             finally:
                 conn.close()
             return self.send(200, {"incidents": items, "summary": history.summary(items), "days": days,
                                    "targets": [{"id": k, "name": v} for k, v in names.items() if k != "*"],
                                    "since_first_event": first})
+        if path == "/api/aiops" or path == "/api/aiops/digest":          # 2.33: AI 原生运维
+            return self.aiops_get(u, sc, path, q)
+        if path == "/api/slo":                                          # 2.33: SLO 与错误预算
+            return self.slo_get(u, sc, q)
+        if path == "/api/logs":                                         # 2.34: 结构化日志检索
+            return self.logs_get(u, sc, q)
+        if path == "/api/logs/correlate":                              # 2.45: 日志关联调用链、告警与快照
+            return self.log_correlate(sc, q)
+        if path == "/api/admin/tenants":                                  # 2.42: 租户管理仅平台管理员
+            return self.tenants_get(u)
+        if path == "/api/admin/reports" or path.startswith("/api/admin/reports/"):   # 2.36: 自定义报表
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.reports_get(u, path, q)
+        if path == "/api/admin/restore" or path.startswith("/api/admin/restore/"):   # 2.38: 恢复预检与演练
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.restore_get(u, path, q)
+        if path == "/api/admin/scim/tokens":                            # 2.39: SCIM 令牌（只列元信息，不回显令牌）
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.send(200, {"tokens": scim.list_tokens()})
+        if path == "/api/admin/ha":                                     # 2.40: 采集器主备状态
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.send(200, ha.cluster_status())
+        if path == "/api/traces/overview":                              # 2.41–2.47: 调用链、APM 与 OTLP Metrics
+            tenant_scope = None if sc.platform_admin else sc.tenant_id
+            service = q.get("service") or ""
+            hours = q.get("hours") or 24
+            data = traces.overview(hours, service, tenant_id=tenant_scope)
+            data["stats"] = traces.stats(tenant_id=tenant_scope)
+            data["otlp_metrics"] = traces.metric_overview(hours, service, tenant_id=tenant_scope)
+            data["can_edit"] = u["role"] == "admin"
+            if u["role"] == "admin":
+                data["rules"] = traces.list_rules(tenant_id=tenant_scope)
+            return self.send(200, data)
+        if path == "/api/traces/metrics":
+            return self.send(200, traces.metric_overview(q.get("hours") or 24, q.get("service") or "",
+                                                         tenant_id=None if sc.platform_admin else sc.tenant_id))
+        if path == "/api/traces/list":
+            return self.send(200, {"traces": traces.list_traces(q.get("service") or "", q.get("hours") or 24,
+                                                                q.get("limit") or 50, q.get("error") == "1",
+                                                                tenant_id=None if sc.platform_admin else sc.tenant_id)})
+        if path == "/api/traces/errors":
+            return self.send(200, {"errors": traces.errors(q.get("hours") or 24, q.get("service") or "",
+                                                           tenant_id=None if sc.platform_admin else sc.tenant_id)})
+        m = re.match(r"^/api/traces/detail/([0-9a-fA-F]{16,32})$", path)
+        if m:
+            try:
+                return self.send(200, traces.trace_detail(m.group(1), tenant_id=None if sc.platform_admin else sc.tenant_id))
+            except traces.TraceError as e:
+                raise HttpError(e.status, e.message)
+        if path == "/api/admin/traces/tokens":
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.send(200, {"tokens": traces.list_tokens(tenant_id=None if sc.platform_admin else sc.tenant_id)})
         if path == "/api/maintenance":
             conn = mdb.connect()
             try:
                 wins, names = history.windows(conn), history.target_names(conn)
-                if not sc.everything:
+                if not sc.platform_admin:
                     sids, tids = grp.visible_server_ids(conn, sc), grp.visible_site_ids(conn, sc)
                     wins = [w for w in wins if grp.target_visible(w["target"], sids, tids)]
                     names = {k: v for k, v in names.items() if grp.target_visible(k, sids, tids)}
@@ -1241,11 +1932,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/users":
             conn = mdb.connect()
             try:
-                rows = [dict(r) for r in conn.execute(
-                    "SELECT username, role, enabled, note, created_at, last_login, totp_enabled AS totp, email, auth_source, ext_name, "
-                    "(SELECT group_concat(provider) FROM user_identities i WHERE i.username=users.username) AS identities, "
-                    "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys "
-                    "FROM users ORDER BY username")]
+                sql = ("SELECT username, role, enabled, note, created_at, last_login, totp_enabled AS totp, email, auth_source, ext_name, tenant_id, "
+                       "(SELECT group_concat(provider) FROM user_identities i WHERE i.username=users.username) AS identities, "
+                       "(SELECT COUNT(*) FROM webauthn_credentials w WHERE w.username=users.username) AS passkeys FROM users")
+                if not sc.platform_admin:
+                    sql += " WHERE tenant_id=%d" % sc.tenant_id
+                rows = [dict(r) for r in conn.execute(sql + " ORDER BY username")]
             finally:
                 conn.close()
             conn = mdb.connect()
@@ -1269,12 +1961,13 @@ class Handler(BaseHTTPRequestHandler):
                     mem.setdefault(m["username"], []).append({"group_id": m["group_id"], "level": m["level"],
                                                              "path": p.get(m["group_id"], "?")})
                 allg = {r2["username"]: r2["all_groups"] for r2 in conn.execute("SELECT username, all_groups FROM users")}
+                tenant_opts = tenants.options(conn) if sc.platform_admin else []
             finally:
                 conn.close()
             for r in rows:
                 r["groups"] = sorted(mem.get(r["username"], []), key=lambda x: x["path"])
                 r["all_groups"] = 1 if r["role"] == "admin" else allg.get(r["username"], 1)
-            return self.send(200, {"users": rows, "me": u["username"]})
+            return self.send(200, {"users": rows, "me": u["username"], "tenants": tenant_opts})
         if path == "/api/admin/settings":
             conn = mdb.connect()
             try:
@@ -1401,18 +2094,34 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/report/preview":
             title, lines, data = reports.build()
             return self.send(200, {"title": title, "lines": lines, "data": data})
-        if path == "/api/admin/audit":
-            limit = max(1, min(int(q.get("limit", "300") or 300), 1000))
+        if path in ("/api/admin/audit", "/api/admin/audit/export.csv"):
+            export = path.endswith("/export.csv")
+            try:
+                filters = history.audit_filters(q, export=export)
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
             conn = mdb.connect()
             try:
-                rows = [dict(r) for r in conn.execute(
-                    "SELECT ts, username, ip, action, target, detail FROM audit_log ORDER BY id DESC LIMIT ?", (limit,))]
+                rows, total = history.audit_search(conn, filters, tenant_id=None if sc.platform_admin else sc.tenant_id)
             finally:
                 conn.close()
             if demo.is_demo_user(u["username"]):
                 for r in rows:
                     r["ip"] = demo.mask_ip(r["ip"])
-            return self.send(200, {"items": rows})
+            if not export:
+                return self.send(200, {"items": rows, "total": total, "filters": filters})
+            blob = history.audit_csv(rows)
+            truncated = len(rows) < total
+            safe_filters = {"days": filters["days"], "q": bool(filters["q"]),
+                            "username": bool(filters["username"]), "action": bool(filters["action"]),
+                            "limit": filters["limit"]}
+            self.audit(u, "audit_export", "", {"filters": safe_filters, "count": len(rows),
+                                                "total": total, "truncated": truncated})
+            name = "audit-%s.csv" % time.strftime("%Y%m%d-%H%M%S")
+            return self.send(200, blob, "text/csv; charset=utf-8", headers={
+                "Content-Disposition": 'attachment; filename="%s"' % name,
+                "X-Audit-Total": str(total), "X-Audit-Exported": str(len(rows)),
+                "X-Audit-Truncated": "true" if truncated else "false"})
         raise HttpError(404, "not found")
 
     def route_post(self):
@@ -1421,10 +2130,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.mcp_post()
         if path == "/api/agent/v1/call":
             return self.agent_call()
-        if path == "/api/agent/enroll":                      # 1.7: one-time token -> agent id + key
+        if path == "/api/agent/v1/logs":                     # 2.34: 结构化日志上报（Bearer 令牌）
+            return self.agent_logs()
+        if path in ("/v1/traces", "/v1/metrics"):           # 2.41–2.47: OTLP/HTTP JSON 接入（Bearer 令牌）
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > traces.MAX_BODY:
+                    raise traces.TraceError(413, "OTLP 请求体过大")
+                raw = self.rfile.read(length) if length > 0 else b""
+                out = traces.ingest(raw, self.headers.get("Authorization")) if path == "/v1/traces" else \
+                    traces.ingest_metrics(raw, self.headers.get("Authorization"))
+                return self.send(200, out)
+            except traces.TraceError as e:
+                return self.send(e.status, {"error": e.message})
+        if path == "/api/agent/enroll":                      # 2.23: one-time token -> agent id + key
             return self.agent_enroll()
         if path == "/api/agent/report":                      # 1.7: snapshot push (Bearer agent key)
             return self.agent_report()
+        if path == "/api/agent/config":                      # 2.45: 主动同步采集周期、关注清单与日志规则
+            return self.agent_config()
         m = re.match(r"^/api/share/([A-Za-z0-9_-]{20,64})/unlock$", path)
         if m:
             return self.share_unlock(m.group(1))
@@ -1542,9 +2266,13 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.upload_chunk(m.group(1), {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()})
         u = self.require()
-        data = self.body(BRANDING_MAX_BODY if (path in ("/api/admin/branding", "/api/admin/auth") or
-                                               path.startswith("/api/admin/screens") or path.startswith("/api/admin/twins") or
-                                               path.startswith("/api/admin/custom")) and u["role"] == "admin" else MAX_BODY)
+        enforce_tenant_admin(u, path, "POST")
+        admin = u["role"] == "admin"
+        big = admin and (path in ("/api/admin/branding", "/api/admin/auth") or path.startswith("/api/admin/screens")
+                         or path.startswith("/api/admin/twins") or path.startswith("/api/admin/custom"))
+        limit = configcode.MAX_BYTES if (admin and path.startswith("/api/admin/config")) \
+            else BRANDING_MAX_BODY if big else MAX_BODY
+        data = self.body(limit)
         msg = demo.post_denied(u["username"], path, data)               # 1.4.1: demo visitors
         if msg:
             raise HttpError(403, msg)
@@ -1592,6 +2320,131 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         if path.startswith("/api/admin/groups"):
             return self.groups_post(u, path, data)
+        if path == "/api/alerts/ack":                       # 2.32: admins and group managers acknowledge visible alerts
+            sc = self.scope(u)
+            sid, key = str(data.get("server_id") or ""), str(data.get("key") or "")
+            conn = mdb.connect()
+            try:
+                obj = self.alert_target(conn, sid)
+                if not obj or not sc.sees(obj):
+                    raise HttpError(404, "告警对象不存在或无权访问")
+                if not sc.manages(obj):
+                    raise HttpError(403, "只有管理员或该分组的管理员可以确认告警")
+                try:
+                    ack = alerts.acknowledge(conn, sid, key, u["username"], data.get("note") or "")
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+            finally:
+                conn.close()
+            self.audit(u, "alert_ack", sid, {"key": key, "note": ack["ack_note"]})
+            return self.send(200, {"ok": True, "ack": ack})
+        if path.startswith("/api/aiops/"):                              # 2.33: 巡检 / 处置 / 转工单
+            return self.aiops_post(u, path, data)
+        if path.startswith("/api/admin/slo"):                           # 2.33: SLO 配置仅管理员
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.slo_admin_post(u, path, data)
+        if path.startswith("/api/admin/logs"):                          # 2.34: 日志接入设置与规则仅管理员
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.logs_admin_post(u, path, data)
+        if path.startswith("/api/admin/config"):                        # 2.35: 配置即代码（导出 / 预览 / 导入）
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.config_admin_post(u, path, data)
+        if path == "/api/admin/tenants" or re.match(r"^/api/admin/tenants/\d+/(update|delete)$", path):
+            return self.tenants_admin_post(u, path, data)
+        if path.startswith("/api/admin/reports"):                       # 2.36: 自定义报表定义与发送
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.reports_admin_post(u, path, data)
+        if path.startswith("/api/admin/restore"):                       # 2.38: 恢复预检与演练
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            return self.restore_admin_post(u, path, data)
+        if path.startswith("/api/admin/scim/tokens"):                   # 2.39: SCIM 令牌管理
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            try:
+                if path == "/api/admin/scim/tokens":
+                    name = str(data.get("name") or "").strip()
+                    days = data.get("expires_days", 30)
+                    tok = scim.create_token(name, u["username"], days)
+                    self.audit(u, "scim_token_create", name, {"expires_days": days})
+                    return self.send(200, {"name": name, "token": tok, "note": "令牌只显示这一次，请立即保存"})
+                if path == "/api/admin/scim/tokens/rotate":
+                    name = str(data.get("name") or "").strip()
+                    days = data.get("expires_days", 30)
+                    tok = scim.rotate_token(name, u["username"], days)
+                    self.audit(u, "scim_token_rotate", name, {"expires_days": days})
+                    return self.send(200, {"name": name, "token": tok, "note": "旧令牌已失效；新令牌只显示这一次"})
+                if path == "/api/admin/scim/tokens/delete":
+                    scim.delete_token(str(data.get("name") or ""))
+                    self.audit(u, "scim_token_delete", str(data.get("name") or ""))
+                    return self.send(200, {"ok": True})
+            except scim.ScimError as e:
+                raise HttpError(e.status, e.detail)
+            raise HttpError(404, "接口不存在")
+        if path.startswith("/api/admin/traces/"):                       # 2.41–2.47: 遥测令牌、规则与采样
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            sc = self.scope(u)
+            tenant_scope = None if sc.platform_admin else sc.tenant_id
+            try:
+                if path == "/api/admin/traces/tokens":
+                    data = dict(data)
+                    conn = mdb.connect()
+                    try:
+                        data["tenant_id"] = self.tenant_arg(u, conn, data)
+                    finally:
+                        conn.close()
+                    tok = traces.create_token(str(data.get("name") or "").strip(), u["username"], data["tenant_id"])
+                    self.audit(u, "trace_token_create", str(data.get("name") or ""), {"tenant_id": data["tenant_id"]})
+                    return self.send(200, {"token": tok, "tenant_id": data["tenant_id"], "note": "令牌只显示这一次，请立即保存"})
+                if path == "/api/admin/traces/tokens/delete":
+                    traces.delete_token(str(data.get("name") or ""), tenant_id=tenant_scope)
+                    self.audit(u, "trace_token_delete", str(data.get("name") or ""))
+                    return self.send(200, {"ok": True})
+                if path == "/api/admin/traces/sampling":
+                    policy = traces.configure_sampling(str(data.get("name") or ""), tenant_scope, data.get("policy"))
+                    self.audit(u, "trace_sampling", str(data.get("name") or ""), policy)
+                    return self.send(200, {"ok": True, "policy": policy})
+                if path == "/api/admin/traces/rules":
+                    data = dict(data)
+                    current = None
+                    if data.get("id") not in (None, ""):
+                        try:
+                            rid = int(data["id"])
+                        except (TypeError, ValueError):
+                            raise traces.TraceError(400, "规则 ID 无效")
+                        sql, args = "SELECT * FROM trace_rules WHERE id=?", [rid]
+                        if tenant_scope is not None:
+                            sql += " AND tenant_id=?"
+                            args.append(tenant_scope)
+                        conn = mdb.connect()
+                        try:
+                            traces.ensure_schema(conn)
+                            row = conn.execute(sql, args).fetchone()
+                            current = dict(row) if row else None
+                        finally:
+                            conn.close()
+                        if not current:
+                            raise traces.TraceError(404, "告警规则不存在")
+                    conn = mdb.connect()
+                    try:
+                        data["tenant_id"] = self.tenant_arg(u, conn, data, current)
+                    finally:
+                        conn.close()
+                    row = traces.save_rule(data, tenant_id=tenant_scope)
+                    self.audit(u, "trace_rule_save", str(row["id"]), {"name": row["name"], "tenant_id": row["tenant_id"]})
+                    return self.send(200, {"ok": True, "rule": row})
+                if path == "/api/admin/traces/rules/delete":
+                    traces.delete_rule(data.get("id"), tenant_id=tenant_scope)
+                    self.audit(u, "trace_rule_delete", str(data.get("id") or ""))
+                    return self.send(200, {"ok": True})
+            except traces.TraceError as e:
+                raise HttpError(e.status, e.message)
+            raise HttpError(404, "接口不存在")
         if u["role"] != "admin":
             return self.manager_post(u, path, data)
         return self.admin_post(u, path, data)
@@ -1600,7 +2453,8 @@ class Handler(BaseHTTPRequestHandler):
         msg = demo.post_denied(u["username"], path, data)               # also for changes approved in the AI chat
         if msg:
             raise HttpError(403, msg)
-        if path.startswith("/api/admin/upgrade/"):                       # 1.12: 应用 / 回滚 / 设置
+        enforce_tenant_admin(u, path, "POST")
+        if path.startswith("/api/admin/upgrade/"):                       # 2.28: 应用 / 回滚 / 设置
             return self.upgrade_admin_post(u, path, data)
         if path.startswith("/api/admin/api"):                            # 1.12: 对外 API 管理
             return self.api_admin_post(u, path, data)
@@ -1828,7 +2682,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(404, "not found")
             site = twin.site_for_screen(conn, m.group(1))                  # 1.6.0: a digital twin site as a screen
             if site is not None:
-                scope = None if sc.everything else sc
+                scope = None if sc.platform_admin else sc
                 if scope is not None and not twin.visible_sites(scope, [site]):
                     raise HttpError(404, "站点不存在或无权查看")
                 if m.group(2):
@@ -1886,7 +2740,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 1.6.0: digital twin
     def twins_get(self, u, sc, path):
-        scope = None if sc.everything else sc
+        scope = None if sc.platform_admin else sc
         conn = mdb.connect()
         try:
             sites = twin.list_sites(conn)
@@ -2258,7 +3112,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ 1.4.0 tickets and on-call
     def ticket_scope_servers(self, u):
         sc = self.scope(u)
-        if sc.everything:
+        if sc.platform_admin:
             return None
         conn = mdb.connect()
         try:
@@ -2505,8 +3359,11 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             server = mdb.get_server(conn, sid)
-            if not server:
+            sc = self.scope(u)
+            if not server or not sc.sees(server):
                 raise HttpError(404, "服务器不存在")
+            if not sc.manages(server):
+                raise HttpError(403, "只能管理本租户或本分组中的服务器")
             w = mdb.watch_of(server)
             lst = w[{"container": "containers", "service": "services", "iface": "ifaces", "vpn": "vpns"}[kind]]
             if on and name not in lst:
@@ -2553,31 +3410,42 @@ class Handler(BaseHTTPRequestHandler):
             st = sitesmod.clean_site(data)
         except mdb.ValidationError as e:
             raise HttpError(400, str(e))
-        cur_gid = None
+        current = None
         if site_id is not None:
             conn = mdb.connect()
             try:
-                r = conn.execute("SELECT group_id FROM sites WHERE id=?", (site_id,)).fetchone()
+                r = conn.execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone()
+                current = dict(r) if r else None
             finally:
                 conn.close()
-            cur_gid = r["group_id"] if r else None
-        _, st["group_id"] = self.group_arg(u, data, cur_gid if site_id is not None else None)
+            sc = self.scope(u)
+            if not current or not sc.sees(current):
+                raise HttpError(404, "网站不存在")
+            if not sc.manages(current):
+                raise HttpError(403, "只能管理本租户或本分组中的网站")
+        _, st["group_id"] = self.group_arg(u, data, current.get("group_id") if current is not None else None)
         now = int(time.time())
         conn = mdb.connect()
         try:
+            st["tenant_id"] = self.tenant_arg(u, conn, data, current)
+            try:
+                tenants.check_quota(conn, st["tenant_id"], current=current,
+                                    changing=bool(current and st["tenant_id"] != int(current.get("tenant_id") or 0)))
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
             if site_id is None:
                 if conn.execute("SELECT COUNT(*) FROM sites").fetchone()[0] >= sitesmod.MAX_SITES:
                     raise HttpError(400, "最多 %d 个网站" % sitesmod.MAX_SITES)
-                cur = conn.execute("INSERT INTO sites(name,url,enabled,notify,cert_warn,cert_crit,keyword,created_at,updated_at,group_id) "
-                                   "VALUES(?,?,?,?,?,?,?,?,?,?)", (st["name"], st["url"], st["enabled"], st["notify"],
+                cur = conn.execute("INSERT INTO sites(name,url,enabled,notify,cert_warn,cert_crit,keyword,created_at,updated_at,group_id,tenant_id) "
+                                   "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (st["name"], st["url"], st["enabled"], st["notify"],
                                                                    st["cert_warn"], st["cert_crit"], st["keyword"], now, now,
-                                                                   st["group_id"]))
+                                                                   st["group_id"], st["tenant_id"]))
                 site_id = cur.lastrowid
                 action = "site_create"
             else:
-                n = conn.execute("UPDATE sites SET name=?,url=?,enabled=?,notify=?,cert_warn=?,cert_crit=?,keyword=?,group_id=?,updated_at=? "
+                n = conn.execute("UPDATE sites SET name=?,url=?,enabled=?,notify=?,cert_warn=?,cert_crit=?,keyword=?,group_id=?,tenant_id=?,updated_at=? "
                                  "WHERE id=?", (st["name"], st["url"], st["enabled"], st["notify"], st["cert_warn"],
-                                                st["cert_crit"], st["keyword"], st["group_id"], now, site_id)).rowcount
+                                                st["cert_crit"], st["keyword"], st["group_id"], st["tenant_id"], now, site_id)).rowcount
                 if not n:
                     raise HttpError(404, "网站不存在")
                 action = "site_update"
@@ -2610,13 +3478,21 @@ class Handler(BaseHTTPRequestHandler):
     def site_action(self, u, site_id, action, data):
         if action == "update":
             return self.site_save(u, site_id, data)
+        conn = mdb.connect()
+        try:
+            row = conn.execute("SELECT * FROM sites WHERE id=?", (site_id,)).fetchone()
+            sc = self.scope(u)
+            if not row or not sc.sees(dict(row)):
+                raise HttpError(404, "网站不存在")
+            if not sc.manages(dict(row)):
+                raise HttpError(403, "只能管理本租户或本分组中的网站")
+        finally:
+            conn.close()
         if action == "check":
             return self.send(200, self.check_site_now(site_id))
         conn = mdb.connect()
         try:
             row = conn.execute("SELECT name FROM sites WHERE id=?", (site_id,)).fetchone()
-            if not row:
-                raise HttpError(404, "网站不存在")
             conn.execute("DELETE FROM sites WHERE id=?", (site_id,))
             conn.execute("DELETE FROM site_checks WHERE site_id=?", (site_id,))
             conn.execute("DELETE FROM alert_state WHERE server_id=?", ("site:%d" % site_id,))
@@ -2862,6 +3738,10 @@ class Handler(BaseHTTPRequestHandler):
         (e.g. RADIUS with a one-time code) - accounts that must enrol still have to enrol."""
         conn = mdb.connect()
         try:
+            if int(row["tenant_id"] or 0):
+                tenant = tenants.get(conn, row["tenant_id"])
+                if not tenant or not tenant["enabled"]:
+                    raise HttpError(403, "所属租户已停用，请联系平台管理员")
             policy = mfa.load_policy(conn)["mfa"]
             fx = mfa.factors(conn, row)
         finally:
@@ -2908,8 +3788,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 name = row["username"]
                 if mapped and lcfg["sync_role"] and info["role"] and info["role"] != row["role"]:
-                    others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>?",
-                                          (name,)).fetchone()[0]
+                    others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>? AND tenant_id=?",
+                                          (name, int(row["tenant_id"] or 0))).fetchone()[0]
                     if not (row["role"] == "admin" and others == 0):
                         conn.execute("UPDATE users SET role=? WHERE username=?", (info["role"], name))
                         if info["role"] == "admin":
@@ -3605,12 +4485,22 @@ class Handler(BaseHTTPRequestHandler):
         steps = []
         conn = mdb.connect()
         try:
+            sc = self.scope(u)
+            if not sc.platform_admin and s["conn_type"] == "local":
+                raise HttpError(403, "本机采集对象仅平台管理员可以添加或设置")
+            if sc.is_admin:
+                self._ref_ok(sc, conn, data)
             if mdb.get_server(conn, s["id"]):
                 raise HttpError(400, "服务器 ID %s 已存在" % s["id"])
             if s["enabled"]:
                 ok, msg = licensing.can_add(conn)
                 if not ok:
                     raise HttpError(403, msg)
+            s["tenant_id"] = self.tenant_arg(u, conn, data)
+            try:
+                tenants.check_quota(conn, s["tenant_id"])
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
         finally:
             conn.close()
         self.check_probe(s)
@@ -3642,10 +4532,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             sort = (conn.execute("SELECT MAX(sort) FROM servers").fetchone()[0] or 0) + 10
-            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            conn.execute("""INSERT INTO servers(id,name,conn_type,host,port,user,jump,enabled,sort,note,created_at,updated_at,notify,snmp,group_id,tenant_id)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (s["id"], s["name"], s["conn_type"], s["host"], s["port"], s["user"], s["jump"],
-                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"]))
+                          s["enabled"], sort, s["note"], now, now, s["notify"], s["snmp"], s["group_id"], s["tenant_id"]))
             if isinstance(data.get("thr"), dict):
                 self.save_server_thr(conn, s["id"], data["thr"])
             mdb.request_collect(conn)
@@ -3689,6 +4579,7 @@ class Handler(BaseHTTPRequestHandler):
                 a["online"] = bool(a["last_seen"] and now - a["last_seen"] <= hostagent.STALE_AFTER and not a["revoked"])
                 a["ago"] = (now - a["last_seen"]) if a["last_seen"] else None
                 agents[a["server_id"]] = a
+            tenant_opts = tenants.options(conn) if sc.platform_admin else []
         finally:
             conn.close()
         for s in servers:
@@ -3697,6 +4588,7 @@ class Handler(BaseHTTPRequestHandler):
             if s["conn_type"] == "agent":
                 s["agent"] = agents.get(s["id"]) or {}
         return self.send(200, {"servers": servers, "public_key": mdb.public_key(), "last_cycle": int(last_cycle or 0),
+                               "tenants": tenant_opts,
                                "thr_defaults": {k: acfg["defaults"][k] for k in alerts.METRIC_KEYS}})
 
     def discover_admin_get(self, u, path, q):
@@ -3903,7 +4795,8 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 rows = [{"username": r["username"], "role": r["role"], "enabled": r["enabled"]}
-                        for r in conn.execute("SELECT username, role, enabled FROM users WHERE role='viewer' ORDER BY username")]
+                        for r in conn.execute("SELECT username, role, enabled FROM users WHERE role='viewer' AND tenant_id=? ORDER BY username",
+                                              (sc.tenant_id,))]
             finally:
                 conn.close()
             return self.send(200, {"users": rows, "me": u["username"]})
@@ -3960,7 +4853,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/admin/sites":
                 pass                                       # group_arg in site_save requires a managed group
             elif re.match(r"^/api/admin/sites/(\d+)/(update|delete|check)$", path):
-                row = conn.execute("SELECT id, group_id FROM sites WHERE id=?", (int(path.split("/")[4]),)).fetchone()
+                row = conn.execute("SELECT id, group_id, tenant_id FROM sites WHERE id=?", (int(path.split("/")[4]),)).fetchone()
                 if not row or not sc.manages(dict(row)):
                     raise HttpError(403, "只能管理你负责的分组中的网站")
             else:
@@ -3983,7 +4876,7 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 raise HttpError(400, "网站无效")
         servers = {s["id"]: s for s in mdb.list_servers(conn)}
-        sites = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, group_id FROM sites")}
+        sites = {r["id"]: dict(r) for r in conn.execute("SELECT id, name, group_id, tenant_id FROM sites")}
         unknown = [x for x in want_srv if x not in servers] + [str(x) for x in want_site if x not in sites]
         if unknown:
             raise HttpError(400, "对象不存在：%s" % "、".join(unknown))
@@ -4000,6 +4893,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(403, "不能移动你不负责的服务器：%s" % s["name"])
                 moves.append(("server", sid, s["name"], cur, gid))
             elif sid not in want_srv and cur == gid:
+                if not sc.manages(s):
+                    raise HttpError(403, "不能移动你不负责的服务器：%s" % s["name"])
                 if not out_target_ok:
                     raise HttpError(403, "移出后会超出你的管理范围：%s（请移到你管理的其他分组）" % s["name"])
                 moves.append(("server", sid, s["name"], cur, parent))
@@ -4010,6 +4905,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(403, "不能移动你不负责的网站：%s" % t["name"])
                 moves.append(("site", tid, t["name"], cur, gid))
             elif tid not in want_site and cur == gid:
+                if not sc.manages(t):
+                    raise HttpError(403, "不能移动你不负责的网站：%s" % t["name"])
                 if not out_target_ok:
                     raise HttpError(403, "移出后会超出你的管理范围：%s（请移到你管理的其他分组）" % t["name"])
                 moves.append(("site", tid, t["name"], cur, parent))
@@ -4028,11 +4925,11 @@ class Handler(BaseHTTPRequestHandler):
     def _target_managed(self, sc, conn, target):
         if str(target).startswith("site:"):
             try:
-                row = conn.execute("SELECT id, group_id FROM sites WHERE id=?", (int(target[5:]),)).fetchone()
+                row = conn.execute("SELECT id, group_id, tenant_id FROM sites WHERE id=?", (int(target[5:]),)).fetchone()
             except ValueError:
                 row = None
         else:
-            row = conn.execute("SELECT id, group_id FROM servers WHERE id=?", (target,)).fetchone()
+            row = conn.execute("SELECT id, group_id, tenant_id FROM servers WHERE id=?", (target,)).fetchone()
         if not row or not sc.manages(dict(row)):
             raise HttpError(403, "只能为你负责的分组中的对象设置维护")
 
@@ -4098,6 +4995,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(403, "只有这个分组的管理员可以设置成员")
             username = str(data.get("username", ""))
             level = str(data.get("level", "view"))
+            member_user = conn.execute("SELECT tenant_id FROM users WHERE username=?", (username,)).fetchone()
+            if member_user and not sc.platform_admin and int(member_user["tenant_id"] or 0) != sc.tenant_id:
+                raise HttpError(404, "账号不存在或不属于本租户")
             cur = conn.execute("SELECT level FROM group_members WHERE group_id=? AND username=?", (gid, username)).fetchone()
             if not sc.is_admin:
                 if username == u["username"]:
@@ -4219,7 +5119,11 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "参数错误")
         conn = mdb.connect()
         try:
+            sc = self.scope(u)
             for i, sid in enumerate(ids):
+                server = mdb.get_server(conn, str(sid))
+                if not server or not sc.manages(server):
+                    raise HttpError(404, "服务器不存在或无权管理：%s" % sid)
                 conn.execute("UPDATE servers SET sort=?, updated_at=? WHERE id=?", ((i + 1) * 10, int(time.time()), str(sid)))
             conn.commit()
         finally:
@@ -4231,8 +5135,11 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             s = mdb.get_server(conn, sid)
-            if not s:
+            sc = self.scope(u)
+            if not s or not sc.sees(s):
                 raise HttpError(404, "服务器不存在")
+            if not sc.manages(s):
+                raise HttpError(403, "只能管理本租户或本分组中的服务器")
             if action == "update":
                 try:
                     new = mdb.clean_server(dict(s, _old_snmp=s.get("snmp"), **{k: v for k, v in data.items()
@@ -4241,12 +5148,22 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, str(e))
                 if s["conn_type"] == "agent" and new["conn_type"] != "agent":
                     raise HttpError(400, "Agent 接入的服务器不能改成其他采集方式；如需改用 SSH，请先删除这台监控对象再添加")
+                if not sc.platform_admin and new["conn_type"] == "local" and s["conn_type"] != "local":
+                    raise HttpError(403, "本机采集对象仅平台管理员可以添加或设置")
+                if sc.is_admin:
+                    self._ref_ok(sc, conn, data, s)
                 self.check_probe(new)
                 gset, new["group_id"] = self.group_arg(u, data, s.get("group_id"))
                 if new["enabled"] and not s["enabled"]:
                     ok, msg = licensing.can_add(conn)
                     if not ok:
                         raise HttpError(403, msg)
+                new["tenant_id"] = self.tenant_arg(u, conn, data, s)
+                try:
+                    tenants.check_quota(conn, new["tenant_id"], current=s,
+                                        changing=new["tenant_id"] != int(s.get("tenant_id") or 0))
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
                 if not new["enabled"] and s["enabled"]:
                     users = mdb.jump_users_of(conn, s) + mdb.probe_users_of(conn, s)
                     if users:
@@ -4258,21 +5175,24 @@ class Handler(BaseHTTPRequestHandler):
                         raise HttpError(400, str(e))
                 else:
                     thr_new = None
-                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,updated_at=?
+                conn.execute("""UPDATE servers SET name=?,conn_type=?,host=?,port=?,user=?,jump=?,enabled=?,note=?,notify=?,snmp=?,group_id=?,tenant_id=?,updated_at=?
                                 WHERE id=?""", (new["name"], new["conn_type"], new["host"], new["port"], new["user"],
                                                 new["jump"], new["enabled"], new["note"], new["notify"], new["snmp"],
-                                                new["group_id"], int(time.time()), sid))
+                                                new["group_id"], new["tenant_id"], int(time.time()), sid))
                 if new["enabled"] and not s["enabled"]:
                     mdb.request_collect(conn)
                 conn.commit()
-                changed = {k: [s.get(k), new[k]] for k in ("name", "conn_type", "host", "port", "user", "jump", "enabled", "note", "notify", "group_id")
+                changed = {k: [s.get(k), new[k]] for k in ("name", "conn_type", "host", "port", "user", "jump", "enabled", "note", "notify", "group_id", "tenant_id")
                            if s.get(k) != new[k]}
                 if (s.get("snmp") or "") != new["snmp"]:
                     o, n = mdb.snmp_of(s), mdb.snmp_of(new)
-                    changed["snmp"] = {k: [o.get(k, ""), n.get(k, "")] for k in ("probe", "vendor", "template", "snmp_on", "ping", "tcp")
+                    changed["snmp"] = {k: [o.get(k, ""), n.get(k, "")] for k in ("version", "probe", "vendor", "template", "snmp_on", "ping", "tcp", "v3_user")
                                        if o.get(k, "") != n.get(k, "")}
                     if o.get("community") != n.get("community"):
                         changed["snmp"]["community"] = "已修改"
+                    for k in ("auth_key", "priv_key"):                    # 2.37.0: 只记录"变了"，不记录值
+                        if o.get(k) != n.get(k):
+                            changed["snmp"][k] = "已修改"
                     for k in ("items_on", "thr"):
                         if o.get(k) != n.get(k):
                             changed["snmp"][k] = [o.get(k) or [], n.get(k) or []]
@@ -4357,8 +5277,11 @@ class Handler(BaseHTTPRequestHandler):
         conn = mdb.connect()
         try:
             s = mdb.get_server(conn, sid)
-            if not s:
+            sc = self.scope(u)
+            if not s or not sc.sees(s):
                 raise HttpError(404, "服务器不存在")
+            if not sc.manages(s):
+                raise HttpError(403, "只能管理本租户或本分组中的服务器")
             if s["conn_type"] in ("snmp", "device"):
                 raise HttpError(400, "网络设备、数据库等对象不能用 Agent 接入；请选择 Linux / Windows 服务器")
             mode = "pull" if data.get("mode") == "pull" else "push"
@@ -5097,15 +6020,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if conn.execute("SELECT 1 FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
                 raise HttpError(400, "用户名已存在")
+            tenant_id = self.tenant_arg(u, conn, data)
             conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at,all_groups,email,"
-                         "auth_source,ext_name) VALUES(?,?,?,1,1,?,?,?,?,?,?)",
+                         "auth_source,ext_name,tenant_id) VALUES(?,?,?,1,1,?,?,?,?,?,?,?)",
                          (username, mdb.hash_password(password), role, note, int(time.time()),
                           0 if data.get("all_groups") in (False, 0, "0") else 1, af["email"], af["auth_source"],
-                          af["ext_name"]))
+                          af["ext_name"], tenant_id))
             conn.commit()
         finally:
             conn.close()
-        self.audit(u, "user_create", username, {"role": role, "auth": af["auth_source"]})
+        self.audit(u, "user_create", username, {"role": role, "auth": af["auth_source"], "tenant_id": tenant_id})
         self.send(200, {"ok": True})
 
     def user_action(self, u, username, action, data):
@@ -5114,8 +6038,11 @@ class Handler(BaseHTTPRequestHandler):
             row = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
             if not row:
                 raise HttpError(404, "账号不存在")
-            other_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>?",
-                                        (username,)).fetchone()[0]
+            sc = self.scope(u)
+            if not sc.platform_admin and int(row["tenant_id"] or 0) != sc.tenant_id:
+                raise HttpError(404, "账号不存在")
+            other_admins = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND enabled=1 AND username<>? AND tenant_id=?",
+                                        (username, int(row["tenant_id"] or 0))).fetchone()[0]
             if action == "update":
                 role = str(data.get("role", row["role"]))
                 enabled = 1 if data.get("enabled", bool(row["enabled"])) in (True, 1, "1", "true") else 0
@@ -5131,14 +6058,20 @@ class Handler(BaseHTTPRequestHandler):
                 af = user_auth_fields(data, row)
                 if af.get("auth_source", row["auth_source"]) != row["auth_source"]:
                     ver += 1                               # changing how the account signs in ends its sessions
+                tenant_id = self.tenant_arg(u, conn, data, dict(row))
+                if username == u["username"] and tenant_id != int(row["tenant_id"] or 0):
+                    raise HttpError(400, "不能修改自己的租户归属")
+                if tenant_id != int(row["tenant_id"] or 0):
+                    ver += 1
                 conn.execute("UPDATE users SET role=?, enabled=?, note=?, session_ver=?, all_groups=?, email=?, auth_source=?, "
-                             "ext_name=? WHERE username=?",
+                             "ext_name=?, tenant_id=? WHERE username=?",
                              (role, enabled, note, ver, allg, af.get("email", row["email"]),
-                              af.get("auth_source", row["auth_source"]), af.get("ext_name", row["ext_name"]), username))
+                              af.get("auth_source", row["auth_source"]), af.get("ext_name", row["ext_name"]), tenant_id, username))
                 if role == "admin":
                     conn.execute("DELETE FROM group_members WHERE username=?", (username,))
                 conn.commit()
-                self.audit(u, "user_update", username, dict({"role": role, "enabled": enabled, "all_groups": allg}, **af))
+                self.audit(u, "user_update", username, dict({"role": role, "enabled": enabled, "all_groups": allg,
+                                                              "tenant_id": tenant_id}, **af))
                 return self.send(200, {"ok": True})
             if action == "sso-unbind":
                 prov = str(data.get("provider", ""))
@@ -5221,7 +6154,7 @@ class InternalCall(Handler):
 
 AI_SECRET_KEYS = ("password", "community", "client_secret", "app_secret", "private_key", "alipay_public_key",
                   "bind_password", "radius_secret", "smtp_password", "webhook_url", "outbound_secret", "user_password",
-                  "db_password", "cli_password")
+                  "db_password", "cli_password", "auth_key", "priv_key")
 SSO_FIELDS = ("enabled", "client_id", "tenant", "team_id", "key_id", "app_id", "label", "idp_metadata", "idp_entity_id",
               "idp_sso_url", "idp_cert", "sp_entity_id", "email_attr")
 LDAP_FIELDS = ("enabled", "servers", "security", "verify_tls", "ca_cert", "base_dn", "bind_dn", "login_attr", "upn_suffix",
@@ -5292,13 +6225,13 @@ def apply_config(username, tool, args, secrets):
     """Apply one approved AI proposal. Returns (ok, message). Secrets come from the approval dialog only."""
     conn = mdb.connect()
     try:
-        row = conn.execute("SELECT username, role FROM users WHERE username=? AND enabled=1", (username,)).fetchone()
+        row = conn.execute("SELECT username, role, tenant_id FROM users WHERE username=? AND enabled=1", (username,)).fetchone()
         if not row or row["role"] != "admin":
             return False, "需要管理员权限"
         cfg, _ = alerts.load_settings(conn)
     finally:
         conn.close()
-    u = {"username": row["username"], "role": "admin", "sid": ""}
+    u = {"username": row["username"], "role": "admin", "tenant_id": int(row["tenant_id"] or 0), "sid": ""}
     h = InternalCall()
     a = dict(args)
     try:
@@ -5871,6 +6804,16 @@ def watchdog():
             alerts.watchdog_check()
         except Exception as e:
             print("watchdog error:", e, flush=True)
+        try:                                                  # 2.34: 日志保留清理与关键字规则
+            conn = mdb.connect()
+            try:
+                logstore.ensure_schema(conn)
+                logstore.trim(conn)
+                logstore.run_rules(conn)
+            finally:
+                conn.close()
+        except Exception as e:
+            print("log store error:", e, flush=True)
 
 
 def main():
@@ -5883,6 +6826,7 @@ def main():
         uploads.reset_stale(conn)
         agentapi.reset_stale(conn)
         netdiscover.ensure_schema(conn)
+        logstore.ensure_schema(conn)
     finally:
         conn.close()
     SECRET = load_secret()
