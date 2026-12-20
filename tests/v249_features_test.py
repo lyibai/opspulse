@@ -21,6 +21,7 @@ mdb.init_db()
 
 import secscan                # noqa: E402
 import ai                     # noqa: E402
+import webapp                 # noqa: E402
 
 RESULTS = []
 
@@ -178,6 +179,12 @@ def main():
     check("部署脚本生成的 Nginx 配置启用 gzip（文本/JS/CSS/JSON/SVG）",
           "gzip_proxied any;" in inst and "gzip_types text/plain text/css application/json application/javascript" in inst
           and "image/svg+xml;" in inst, "")
+    raw = [{"ts": i, "ok": 0 if i == 4 else 1, "v": i} for i in range(20)]
+    sampled = webapp._sample_series(raw, 5)
+    route_src = open(os.path.join(ROOT, "webapp.py"), encoding="utf-8").read()
+    check("历史接口支持 max_points 采样并保留离线点/末点，概览使用采样请求",
+          len(sampled) <= 5 and sampled[-1] is raw[-1] and any(p["ok"] == 0 for p in sampled)
+          and "max_points=288" in appjs and "histSampled" in appjs and "max_points" in route_src, sampled)
 
     n = sum(RESULTS)
     print("\n%d/%d passed" % (n, len(RESULTS)))
