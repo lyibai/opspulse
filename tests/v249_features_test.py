@@ -174,6 +174,10 @@ def main():
     check("监控对象页先渲染列表再异步加载模板/引擎目录",
           "renderServerTable();" in lb and "loadServerAux();" in lb
           and lb.index("renderServerTable();") < lb.index("loadServerAux();"), "")
+    inst = open(os.path.join(ROOT, "deploy", "install.sh"), encoding="utf-8").read()
+    check("部署脚本生成的 Nginx 配置启用 gzip（文本/JS/CSS/JSON/SVG）",
+          "gzip_proxied any;" in inst and "gzip_types text/plain text/css application/json application/javascript" in inst
+          and "image/svg+xml;" in inst, "")
 
     n = sum(RESULTS)
     print("\n%d/%d passed" % (n, len(RESULTS)))

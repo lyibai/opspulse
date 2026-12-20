@@ -627,6 +627,12 @@ $proxy_common
     echo "    ssl_prefer_server_ciphers off;"
     echo "    ssl_session_cache shared:$zone:10m;"
     echo "    ssl_session_timeout 1d;"
+    echo "    gzip on;"
+    echo "    gzip_vary on;"
+    echo "    gzip_proxied any;"
+    echo "    gzip_comp_level 5;"
+    echo "    gzip_min_length 1024;"
+    echo "    gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;"
     echo "    add_header Strict-Transport-Security \"max-age=31536000\" always;"
     echo ""
   fi
