@@ -4662,3 +4662,4 @@ AI 自动巡检 => Automatic AIOps scan
 本监控平台的采集器（collector.py）：按设置的采集周期（默认 120 秒）经 SSH 采集各服务器状态并写入 SQLite。 => This platform's collector (collector.py): collects each server's state over SSH at the configured interval (default 120 seconds) and writes it to SQLite.
 容量预测 => Capacity forecast
 偏离基线 => Baseline deviation
+定制大屏与数字孪生 => Customise screens and digital twins
