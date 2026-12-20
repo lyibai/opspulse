@@ -2038,12 +2038,36 @@ function aoLang(){ return (window.I18N && window.I18N.lang) || 'zh'; }
 function aoBanner(chatId, count, note){
   if(!AO.el) return;
   const box = AO.el.querySelector('#aoAiBanner'); if(!box) return;
+  clearTimeout(AO.watchTimer); AO.watchTimer = null;
   if(chatId){
-    box.innerHTML = `<div class="callout info" style="font-size:12.5px;margin-bottom:10px">AI 已开始处理 ${count} 项发现；修改操作仍按确认策略在对话中等待确认。<a href="#/ai?c=${esc(chatId)}" style="margin-left:6px"><b>打开 AI 对话 →</b></a></div>`;
+    box.innerHTML = `<div class="callout info" id="aoAiProg" style="font-size:12.5px;margin-bottom:10px">AI 已开始处理 ${count} 项发现；修改操作仍按确认策略在对话中等待确认。<a href="#/ai?c=${esc(chatId)}" style="margin-left:6px"><b>打开 AI 对话 →</b></a></div>`;
+    aoWatch(chatId, count);
   }else if(note){
     box.innerHTML = `<div class="callout warn" style="font-size:12.5px;margin-bottom:10px">${esc(note)}</div>`;
   }else{
     box.innerHTML = '';
+  }
+}
+/* 2.48: 智能运维里能看到交给 AI 之后的实时进度（已完成/待确认/出错），不用切页猜 */
+async function aoWatch(chatId, count){
+  const p = AO.el && AO.el.querySelector('#aoAiProg'); if(!p) return;
+  let d;
+  try{ d = await M.api('/api/ai/chats/' + chatId); }catch(e){ return; }
+  if(!AO.el || !AO.el.querySelector('#aoAiProg')) return;
+  const s = d.summary || {}, link = `<a href="#/ai?c=${esc(chatId)}" style="margin-left:6px"><b>打开 AI 对话 →</b></a>`;
+  let txt;
+  if(d.status === 'running'){
+    txt = `AI 正在处理 ${count} 项发现：已完成 ${s.done || 0} 步${s.pending ? '，待确认 ' + s.pending + ' 项' : ''}${s.failed ? '，失败 ' + s.failed + ' 步' : ''}…`;
+  }else if(d.status === 'waiting'){
+    txt = `AI 已暂停，等待确认 ${s.pending || 0} 项操作（未确认前不会执行修改）。`;
+  }else if(d.status === 'error'){
+    txt = `AI 处理出错：${d.error || '未知错误'}`;
+  }else{
+    txt = `AI 处理完成（${count} 项发现${s.done ? '，' + s.done + ' 步已执行' : ''}${s.failed ? '，' + s.failed + ' 步失败' : ''}）。`;
+  }
+  p.innerHTML = esc(txt) + link;
+  if((d.status === 'running' || d.status === 'waiting') && location.hash.indexOf('#/aiops') === 0){
+    AO.watchTimer = setTimeout(()=>aoWatch(chatId, count), d.status === 'waiting' ? 5000 : 2500);
   }
 }
 async function aoAiHandle(e){

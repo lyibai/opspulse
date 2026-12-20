@@ -168,7 +168,15 @@ function render(){
   }
   const rows = d.items.map(it => {
     if(it.t === 'user') return `<div class="aid-msg me">${fmtUser(it.text)}${it.redacted ? `<div class="aid-note">🔒 ${tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文', it.redacted + ' secret(s) hidden automatically; the AI never sees them')}</div>` : ''}</div>`;
-    if(it.t === 'ai') return `<div class="aid-msg ai">${M.aiMd ? M.aiMd(it.text) : esc(it.text)}</div>`;
+    if(it.t === 'ai'){
+      const txt = String(it.text || '');
+      const long = txt.length > 1200 || txt.split('\n').length > 26;
+      const md = M.aiMd ? M.aiMd : esc;
+      if(!long) return `<div class="aid-msg ai">${md(txt)}</div>`;
+      return `<div class="aid-msg ai"><div class="ai-md">${md(txt.split('\n').slice(0, 8).join('\n'))}</div>
+        <details class="ai-more"><summary>${esc(tt('展开完整回复（约 ' + txt.length + ' 字）', 'Show full reply (~' + txt.length + ' chars)'))}</summary>
+        <div class="ai-md">${md(txt)}</div></details></div>`;
+    }
     if(it.t === 'tool'){
       if(it.name === 'fill_form'){
         const n = Object.keys(it.fill || (it.args || {}).values || {}).length;
