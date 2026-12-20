@@ -591,6 +591,24 @@ def _history_all(hours):
 HISTORY_RAW_HOURS = 6
 
 
+def _sample_series(series, limit):
+    """2.49: evenly sample a history series, keeping a representative point per bucket (prefer offline) and the last point."""
+    n = len(series)
+    if limit < 2 or n <= limit:
+        return series
+    step = (n + limit - 1) // limit
+    out = []
+    for start in range(0, n, step):
+        bucket = series[start:start + step]
+        if not bucket:
+            continue
+        off = next((p for p in bucket if p.get("ok") == 0), None)
+        out.append(off or bucket[0])
+    if out and out[-1] is not series[-1]:
+        out[-1] = series[-1]
+    return out
+
+
 def get_history(hours=72, server_id=None, scope=None):
     hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
     if not server_id:
@@ -1891,9 +1909,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             try:
                 hours = int(q.get("hours", "72"))
+                max_points = int(q.get("max_points") or 0)
             except ValueError:
                 raise HttpError(400, "hours 参数无效")
-            return self.send(200, get_history(hours, q.get("server") or None, None if sc.platform_admin else sc))
+            data = get_history(hours, q.get("server") or None, None if sc.platform_admin else sc)
+            if max_points >= 2:
+                data = {k: _sample_series(v, max_points) for k, v in data.items()}
+            return self.send(200, data)
         if path == "/api/service":
             return self.service_detail(u, q)
         if path == "/api/me/mfa":
