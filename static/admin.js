@@ -83,19 +83,30 @@ M.views.servers = {
   }
 };
 
+let auxLoading = null;
+function loadServerAux(){
+  if(auxLoading) return auxLoading;
+  const needDb = S.list.some(x=>x.snmp && x.snmp.db) && !S.dbEngines;
+  const needNodes = M.ME.role === 'admin';
+  auxLoading = Promise.all([
+    guard(()=>M.api('/api/admin/templates')),
+    needDb ? guard(()=>M.api('/api/admin/db-engines')) : Promise.resolve(null),
+    needNodes ? M.api('/api/admin/nodes').catch(()=>null) : Promise.resolve(null)
+  ]).then(([t, de, nd])=>{
+    if(t) S.tpls = t.templates;
+    if(de){ S.dbEngines = de.engines; S.dbCats = de.cats; }
+    if(nd) S.nodes = nd.nodes || [];
+    if(S.el) renderServerTable();
+  }).catch(()=>{}).then(()=>{ auxLoading = null; });
+  return auxLoading;
+}
+
 async function loadServers(){
-  await M.loadGroups();
-  const r = await guard(()=>M.api('/api/admin/servers'));
+  const [r] = await Promise.all([guard(()=>M.api('/api/admin/servers')), M.loadGroups().catch(()=>{})]);
   if(!r) return;
   S.list = r.servers; S.key = r.public_key; S.lastCycle = r.last_cycle; S.thrDef = r.thr_defaults || {}; S.tenants = r.tenants || [];
-  S.nodes = M.ME.role === 'admin' ? ((await M.api('/api/admin/nodes').catch(()=>null)) || {}).nodes || [] : [];
-  const t = await guard(()=>M.api('/api/admin/templates')); S.tpls = t ? t.templates : (S.tpls || []);
-  if(!S.dbEngines && S.list.some(x=>x.snmp && x.snmp.db)){ const de = await guard(()=>M.api('/api/admin/db-engines')); if(de){ S.dbEngines = de.engines; S.dbCats = de.cats; } }
-  S.el.querySelector('#pubKey').textContent = r.public_key || '未找到监控公钥';
-  S.el.querySelector('#lastCycle').textContent = r.last_cycle ? '最近一轮采集 ' + M.fmtFull(r.last_cycle) : '';
-  const on = S.list.filter(s=>s.enabled).length;
-  S.el.querySelector('#srvCount').textContent = `${on} 台监控中 · ${S.list.length - on} 台已停用`;
-  renderServerTable();
+  renderServerTable();                                     // 先渲染列表，模板/数据库引擎目录与节点信息异步补齐
+  loadServerAux();
 }
 
 function lastHtml(s){
