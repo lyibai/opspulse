@@ -173,8 +173,8 @@ def main():
           and "errors?hours=' + TRC.hours + '&service=" in adminjs)
     agent = open(os.path.join(ROOT, "agent", "monitor_agent.py"), encoding="utf-8").read()
     hostagent = open(os.path.join(ROOT, "hostagent.py"), encoding="utf-8").read()
-    check("三处版本号统一为 2.50.0", mdb.VERSION == "2.50.0" and 'VERSION = "2.50.0"' in agent
-          and 'AGENT_VERSION = "2.50.0"' in hostagent)
+    check("三处版本号统一（平台、主机 Agent、监控 Agent）", ('VERSION = "%s"' % mdb.VERSION) in agent
+          and ('AGENT_VERSION = "%s"' % mdb.VERSION) in hostagent, mdb.VERSION)
 
     ok = sum(1 for x in R if x)
     print("%d/%d passed" % (ok, len(R)))

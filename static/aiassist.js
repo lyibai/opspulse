@@ -7,12 +7,14 @@
  *   · 用户贴进聊天的密钥在服务器端自动替换成 [[secret#N]]（AI 看不到明文），填表时才在本浏览器解析成真实值；
  *     提示用户配置完成后删除这条对话。
  *   复用 /api/ai/ask（form 参数）、/api/ai/chats/<id>、/api/ai/chats/<id>/resolve、/api/ai/chats/<id>/delete
+ *   · 2.50.1：与 AI 对话页能力一致——附件（按钮、粘贴、拖入）、语音输入、朗读与自动朗读（共用 aikit.js）。
  * ===================================================================== */
 (function(){
 const M = window.Mon, esc = M.esc;
 const EN = () => !!(window.I18N && window.I18N.lang === 'en');
 const tt = (zh, en) => EN() ? en : zh;
-const S = {el: null, chat: null, data: null, timer: null, form: null, applied: {}, busy: false};
+const S = {el: null, chat: null, data: null, timer: null, form: null, applied: {}, busy: false, files: []};
+const K = M.aiKit, V = K.voice;
 
 function enabled(){ return !!(M.ME && M.ME.ai); }
 
@@ -87,23 +89,44 @@ function build(){
   el.id = 'aiDrawer'; el.className = 'aid'; el.hidden = true;
   el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', tt('AI 助手', 'AI assistant'));
   el.innerHTML = `<div class="aid-head"><b>✦ <span id="aidTitle"></span></b><span class="aid-sub dim" id="aidSub" data-i18n-skip></span>
-      <div class="aid-tools"><button class="btn sm" type="button" id="aidNew" title="${tt('新对话', 'New chat')}">${tt('新对话', 'New')}</button>
+      <div class="aid-tools"><button class="icon-btn ai-voice-toggle" type="button" id="aidAuto"></button>
+      <button class="btn sm" type="button" id="aidNew" title="${tt('新对话', 'New chat')}">${tt('新对话', 'New')}</button>
       <button class="btn sm" type="button" id="aidFull" title="${tt('在 AI 助手页面打开', 'Open in the AI assistant page')}">↗</button>
       <button class="icon-btn" type="button" id="aidClose" aria-label="${tt('关闭', 'Close')}">×</button></div></div>
     <div class="aid-pendbar callout warn" id="aidPend" hidden></div>
     <div class="aid-body" id="aidBody"></div>
     <div class="aid-approve-host" id="aidApprove"></div>
     <div class="aid-chips" id="aidChips"></div>
-    <form class="aid-compose" id="aidForm"><textarea class="input" id="aidText" rows="2"></textarea>
-      <button class="btn primary" type="submit" id="aidSend">${tt('发送', 'Send')}</button></form>`;
+    <form class="aid-compose" id="aidForm" autocomplete="off"><div class="ai-files" id="aidFiles" hidden></div>
+      <div class="aid-row"><button type="button" class="ai-attach" id="aidAttach" aria-label="${tt('添加附件', 'Add attachment')}"
+        title="${tt('添加附件（图片、PDF、Word、Excel、日志等；也可以粘贴或拖进来）', 'Add attachments (pictures, PDF, Word, Excel, logs; you can also paste or drop them)')}">${K.SVG.clip}</button>
+      <input type="file" id="aidFile" multiple hidden>
+      <textarea class="input" id="aidText" rows="2"></textarea>
+      <button type="button" class="ai-attach ai-mic" id="aidMic">${K.SVG.mic}</button>
+      <button class="btn primary" type="submit" id="aidSend">${tt('发送', 'Send')}</button></div></form>`;
   document.body.appendChild(el);
   el.querySelector('#aidClose').addEventListener('click', close);
   el.querySelector('#aidNew').addEventListener('click', () => { S.chat = null; S.data = null; S.applied = {}; render(); });
   el.querySelector('#aidFull').addEventListener('click', () => { location.hash = S.chat ? '#/ai?c=' + S.chat : '#/ai'; close(); });
   el.querySelector('#aidForm').addEventListener('submit', e => { e.preventDefault(); send(el.querySelector('#aidText').value); });
   el.querySelector('#aidText').addEventListener('keydown', e => { if(e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); send(e.target.value); } });
+  // 2.50.1：附件、语音输入、自动朗读（与 AI 对话页共用 aikit.js）
+  el.classList.toggle('voice-stt', V.stt); el.classList.toggle('voice-tts', V.tts);
+  el.querySelector('#aidAttach').addEventListener('click', async () => {
+    const inp = el.querySelector('#aidFile'); inp.accept = (await K.meta()).accept || ''; inp.click(); });
+  el.querySelector('#aidFile').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+  el.querySelector('#aidText').addEventListener('paste', e => { const fs = K.pasted(e); if(fs.length){ e.preventDefault(); addFiles(fs); } });
+  el.addEventListener('dragover', e => { if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); el.classList.add('ai-drop'); } });
+  el.addEventListener('dragleave', e => { if(e.target === el || !el.contains(e.relatedTarget)) el.classList.remove('ai-drop'); });
+  el.addEventListener('drop', e => { if(!e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); el.classList.remove('ai-drop'); addFiles([...e.dataTransfer.files]); });
+  el.querySelector('#aidMic').addEventListener('click', () => K.listen(el.querySelector('#aidText'), el.querySelector('#aidMic'), voiceButtons));
+  el.querySelector('#aidAuto').addEventListener('click', () => K.setAuto(!V.auto, K.lastAnswer(S.data)));
+  V.autoFns.push(voiceButtons);
+  voiceButtons();
   el.addEventListener('click', e => {
     const c = e.target.closest('[data-chip]'); if(c){ send(c.dataset.chip); return; }
+    const sp = e.target.closest('[data-speak]'); if(sp){ K.speakButton(sp); return; }
+    const rm = e.target.closest('[data-rmfile]'); if(rm){ S.files = S.files.filter(f => f.key !== rm.dataset.rmfile); renderFiles(); return; }
     if(e.target.closest('[data-del-chat]')) delChat();
     const ok = e.target.closest('[data-aid-ok]'), no = e.target.closest('[data-aid-no]');
     if((ok || no) && M.aiDecide){                    // 1.6.7: approve here; a dialog would open underneath the drawer
@@ -117,6 +140,16 @@ function build(){
   S.el = el;
   return el;
 }
+function voiceButtons(){
+  if(!S.el) return;
+  K.micButton(S.el.querySelector('#aidMic')); K.autoButton(S.el.querySelector('#aidAuto'));
+}
+function renderFiles(){
+  const box = S.el && S.el.querySelector('#aidFiles'); if(!box) return;
+  box.hidden = !S.files.length;
+  box.innerHTML = K.filesHtml(S.files);
+}
+async function addFiles(list){ await K.meta(); return K.addFiles(list, S.files, renderFiles); }
 function chips(){
   const f = describe();
   const list = f ? [tt('帮我填写这个表单', 'Fill in this form for me'), tt('解释这些选项', 'Explain these options'), tt('检查我填的对不对', 'Check what I entered')]
@@ -146,6 +179,14 @@ function close(){
   if(!S.el) return;
   S.el.hidden = true; document.body.classList.remove('aid-open');
   clearTimeout(S.timer);
+  if(V.recording) K.stopListening();
+  K.stopSpeak();
+}
+function userFiles(it){
+  const fs = it.files || []; if(!fs.length) return '';
+  return `<div class="ai-msg-files">${fs.map(f => f.kind === 'image'
+    ? `<a class="ai-mimg" href="/api/ai/files/${esc(f.id)}/raw" target="_blank" rel="noopener"><img src="/api/ai/files/${esc(f.id)}/raw" alt="${esc(f.name)}" loading="lazy"></a>`
+    : `<span class="ai-fchip sm"><i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i><span class="ai-fname" data-i18n-skip>${esc(f.name)}</span><span class="ai-fmeta">${K.fmtSize(f.size)}</span></span>`).join('')}</div>`;
 }
 function fmtUser(t){
   return esc(t).replace(/\[\[secret#(\d+)\]\]/g, (m, n) => `<span class="aid-sec">🔒 ${tt('密钥', 'secret')} #${n}</span>`);
@@ -167,15 +208,16 @@ function render(){
     return;
   }
   const rows = d.items.map(it => {
-    if(it.t === 'user') return `<div class="aid-msg me">${fmtUser(it.text)}${it.redacted ? `<div class="aid-note">🔒 ${tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文', it.redacted + ' secret(s) hidden automatically; the AI never sees them')}</div>` : ''}</div>`;
+    if(it.t === 'user') return `<div class="aid-msg me">${userFiles(it)}${fmtUser(it.text)}${it.redacted ? `<div class="aid-note">🔒 ${tt('已自动隐藏 ' + it.redacted + ' 个密钥，AI 看不到明文', it.redacted + ' secret(s) hidden automatically; the AI never sees them')}</div>` : ''}</div>`;
     if(it.t === 'ai'){
       const txt = String(it.text || '');
       const long = txt.length > 1200 || txt.split('\n').length > 26;
       const md = M.aiMd ? M.aiMd : esc;
-      if(!long) return `<div class="aid-msg ai">${md(txt)}</div>`;
-      return `<div class="aid-msg ai"><div class="ai-md">${md(txt.split('\n').slice(0, 8).join('\n'))}</div>
+      const spk = it.partial ? '' : `<button type="button" class="ai-speak" data-speak aria-label="${esc(tt('朗读', 'Read aloud'))}" title="${esc(tt('朗读', 'Read aloud'))}">${K.SVG.spk}</button>`;
+      if(!long) return `<div class="aid-msg ai">${spk}<div class="ai-md" data-speak-src>${md(txt)}</div></div>`;
+      return `<div class="aid-msg ai">${spk}<div class="ai-md">${md(txt.split('\n').slice(0, 8).join('\n'))}</div>
         <details class="ai-more"><summary>${esc(tt('展开完整回复（约 ' + txt.length + ' 字）', 'Show full reply (~' + txt.length + ' chars)'))}</summary>
-        <div class="ai-md">${md(txt)}</div></details></div>`;
+        <div class="ai-md" data-speak-src>${md(txt)}</div></details></div>`;
     }
     if(it.t === 'tool'){
       if(it.name === 'fill_form'){
@@ -201,6 +243,7 @@ function render(){
   const err = d.error ? `<div class="aid-tool err" data-i18n-skip>${esc(d.error)}</div>` : '';
   body.innerHTML = rows + run + err + sec;
   body.scrollTop = body.scrollHeight;
+  K.markSpeakUI();
 }
 async function refresh(){
   if(!S.chat) return;
@@ -220,8 +263,9 @@ async function refresh(){
     }
   }
   render();
+  K.autoSpeak(S, S.data);                              // 2.50.1: read the finished reply aloud when auto-read is on
   clearTimeout(S.timer);
-  if(S.data.status === 'running') S.timer = setTimeout(refresh, 1200);
+  if(S.data.status === 'running') S.timer = setTimeout(refresh, S.data.items.some(x => x.partial) ? 500 : 1200);
   else { if(S.data.status === 'waiting') S.timer = setTimeout(refresh, 4000); pend(); }
 }
 /* 1.6.3: before a message that looks like it holds a password / key leaves the browser, say what happens to it
@@ -252,15 +296,20 @@ async function secretCheck(text, chat, host){
 }
 async function send(text){
   text = String(text || '').trim();
-  if(!text || S.busy) return;
-  if(!await secretCheck(text, S.chat, S.el)) return;
+  if(S.files.some(f => !f.id && !f.err)){ M.toast(tt('附件还在上传，请稍候', 'Attachments are still uploading')); return; }
+  const files = S.files.filter(f => f.id).map(f => f.id);
+  if((!text && !files.length) || S.busy) return;
+  if(V.recording) K.stopListening();
+  if(text && !await secretCheck(text, S.chat, S.el)) return;
   const ta = S.el.querySelector('#aidText');
   S.busy = true; ta.disabled = true;
   try{
     const page = (document.getElementById('pageTitle') || {}).textContent || '';
     const r = await M.api('/api/ai/ask', {chat_id: S.chat || '', message: text, ctx: '', lang: EN() ? 'en' : 'zh',
-      form: describe() || {page, title: page, help: pageHelp(), fields: []}, skip_pending: true});
+      form: describe() || {page, title: page, help: pageHelp(), fields: []}, skip_pending: true, files});
     S.chat = r.chat_id; ta.value = '';
+    S.files = []; renderFiles();
+    K.arm(S, r.chat_id);
     await refresh();
   }catch(e){ if(e instanceof M.AuthError) return M.handleError(e); M.toast(e.message, 'err'); }
   finally{ S.busy = false; ta.disabled = false; ta.focus(); }

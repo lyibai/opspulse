@@ -5,6 +5,7 @@
 Developer: [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md)
 
 - Collection over SSH, SNMP, Redfish, Modbus, HTTP and more, with no programme needed on monitored systems; a small optional Agent covers servers that cannot open SSH or a read-only account;
+- Version 2.50.1: the floating “✦ AI” assistant on every page now matches the AI chat page: attachments (button, pasted screenshots or drag and drop), voice input, reading replies aloud and auto-read (one switch shared with the chat page), using one shared implementation (`static/aikit.js`); auto-read on the chat page now waits for the reply to finish, and “customise screens and digital twins” shows the platform-configuration approval card;
 - Version 2.50.0: data accuracy, responsiveness and AI-native operations. Every new feature has its own switch, interval or limit under System settings → Runtime & intelligence (`#/tuning`): selectable collection interval (30 s to 15 min, default 120 s, applied by the collector within about 30 s); CPU averaged over the interval; alert persistence (CPU / memory / load 2 consecutive breaches, disk / swap 1) and recovery hysteresis; overview history with per-bucket averages and peaks; disk-full forecast and baseline-deviation detection; overview API ETag with a short cache; SSH connection reuse; AI answers shown as they are generated; scheduled AIOps inspection (default every 15 minutes), automatic read-only AI investigation of new alerts (off by default, 20 per day) and a notification grouping window (off by default);
 - Version 2.47.1: synchronises the current server-monitor feature set while retaining commercial licensing, branding, demo restrictions and product-line behaviour: AIOps and SLO, structured logs and Agent log collection, configuration as code, custom reports / PDF, SNMPv3, restore drills, SCIM, HA, OTLP Trace / Metrics and APM, multi-tenancy, Trace alerts and tail sampling; includes the mobile overflow fix and deletion of revoked Agent access records;
 - Version 2.31.2: the mobile Analysis page no longer overflows horizontally; revoked, expired or used-up Agent access tokens and revoked Agent records can now be deleted from the console (active tokens must be revoked first);
@@ -40,7 +41,7 @@ Add `--upgrade` to upgrade, `--uninstall` to remove, `--dry-run` to preview; wit
 | `scale-1000` | Scale 1000 | up to 1,000 |
 | `scale-5000` | Scale 5000 | 1,000–5,000, collector nodes per site, warm standby |
 
-All three maintained branches (`main`, `scale-1000`, `scale-5000`) are release 2.50.0: `scale-1000` keeps API caching, upstream-object alert suppression, asynchronous collector scheduling and read workers; `scale-5000` adds collector nodes and warm standby; `release/1.6` remains a legacy branch.
+All three maintained branches (`main`, `scale-1000`, `scale-5000`) are release 2.50.1: `scale-1000` keeps API caching, upstream-object alert suppression, asynchronous collector scheduling and read workers; `scale-5000` adds collector nodes and warm standby; `release/1.6` remains a legacy branch.
 
 ## Documents
 
