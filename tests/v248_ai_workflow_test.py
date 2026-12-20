@@ -110,6 +110,81 @@ bad = ai._tool_call(conn, {"config": True}, {"id": "chat-x"},
                     "admin", "admin", lambda a, t="", d="": None)
 check("aiops_update rejects invalid status", "error" in (bad.get("content") or ""), bad.get("content"))
 
+# ---------------- 2.48: 只读诊断命令（引号/管道/重定向/多条命令）与风险误判
+for cmd in ('ps aux | grep -E "apt|dpkg"', "cat /var/run/reboot-required.pkgs 2>/dev/null",
+            'ls /boot | grep -E "vmlinuz|config-"', "systemctl --failed --no-pager; journalctl -u nginx -n 20 --no-pager",
+            "fuser -v /var/lib/dpkg/lock-frontend 2>&1", "apt-mark showhold", 'grep -E "(nginx|php)" /var/log/syslog 2>/dev/null | wc -l'):
+    try:
+        q = terminal.check_readonly(cmd)
+        ok = bool(q) and ("timeout 20" in q)
+    except terminal.Denied as e:
+        ok, q = False, str(e)
+    check("workflow readonly allows %s" % cmd, ok, q)
+for cmd in ("cat /var/log/x > /tmp/out", "cat /var/log/x 2>/tmp/err", "ps aux &", "ls; rm x", "fuser -k /var/log/x"):
+    try:
+        terminal.check_readonly(cmd)
+        ok = False
+    except terminal.Denied:
+        ok = True
+    check("workflow readonly denies %s" % cmd, ok)
+check("reboot-required file is not high risk", terminal.risk_of("cat /var/run/reboot-required.pkgs") == "")
+check("reading passwd path is not high risk", terminal.risk_of("cat /etc/passwd") == "")
+check("grep pattern apt purge is not high risk", terminal.risk_of('grep "apt purge" /var/log/x') == "")
+check("systemctl reboot is still high risk", bool(terminal.risk_of("systemctl reboot")))
+check("apt-get purge is still high risk", bool(terminal.risk_of("apt-get purge nginx")))
+
+# ---------------- 2.48: 重复待确认动作合并、失败命令不重复提交、会话执行摘要
+wconn = sqlite3.connect(":memory:")
+wconn.row_factory = sqlite3.Row
+wconn.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+wconn.execute("CREATE TABLE ai_chats(id TEXT PRIMARY KEY, username TEXT, title TEXT, secrets TEXT DEFAULT '', status TEXT, error TEXT, created_at INTEGER, updated_at INTEGER)")
+wconn.execute("CREATE TABLE ai_actions(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, username TEXT, server_id TEXT, "
+              "command TEXT, reason TEXT DEFAULT '', risk TEXT DEFAULT '', status TEXT DEFAULT 'pending', created_at INTEGER, "
+              "decided_by TEXT, decided_at INTEGER, rc INTEGER, output TEXT, kind TEXT DEFAULT 'cmd', args TEXT DEFAULT '', fingerprint TEXT DEFAULT '')")
+wconn.execute("CREATE TABLE ai_grants(id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, args TEXT)")
+wconn.execute("INSERT INTO ai_chats(id, username, title) VALUES('c1','admin','批量更新')")
+wconn.execute("INSERT INTO ai_actions(id, chat_id, username, server_id, command, status, created_at) "
+              "VALUES(1,'c1','admin','s1','apt-get -y upgrade','pending',100)")
+wconn.commit()
+v = ai.view(wconn, {"id": "c1", "username": "admin", "title": "批量更新", "status": "waiting", "created_at": 100,
+                    "updated_at": 160, "messages": [
+    {"role": "user", "content": "更新所有服务器"},
+    {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "t1", "function": {"name": "run_command", "arguments": json.dumps({"server_id": "s1", "command": "apt-get -y upgrade"})}},
+        {"id": "t2", "function": {"name": "run_command", "arguments": json.dumps({"server_id": "s1", "command": "apt-get -y upgrade"})}}]},
+    {"role": "tool", "tool_call_id": "t1", "_pending": 1, "content": ""},
+    {"role": "tool", "tool_call_id": "t2", "_pending": 1, "content": ""},
+    {"role": "assistant", "content": "x" * 2000},
+]})
+check("view dedupes repeated pending action into one card",
+      len([x for x in v["items"] if x.get("t") == "tool" and x.get("action") == 1]) == 1, v["items"])
+check("view summary reports pending/elapsed",
+      v["summary"]["pending"] == 1 and v["summary"]["elapsed"] == 60 and v["summary"]["tools"] == 1, v["summary"])
+
+orig_get, orig_list, orig_scope = ai.mdb.get_server, ai.mdb.list_servers, ai.user_scope
+fake_srv = {"id": "s1", "name": "web1", "enabled": 1, "conn_type": "ssh", "host": "10.0.0.1", "user": "root", "port": 22}
+ai.mdb.get_server = lambda conn, sid: fake_srv if sid == "s1" else None
+ai.mdb.list_servers = lambda conn: [fake_srv]
+ai.user_scope = lambda username, role: None
+try:
+    tc = {"id": "c1", "function": {"name": "run_command", "arguments": json.dumps({"server_id": "s1", "command": "systemctl restart nginx", "reason": "应用配置"})}}
+    m1 = ai._tool_call(wconn, {"write": True, "approval": dict(ai.APPROVAL_DEFAULT)}, {"id": "c1", "username": "admin"}, tc, "admin", "admin", lambda *a, **k: None)
+    m2 = ai._tool_call(wconn, {"write": True, "approval": dict(ai.APPROVAL_DEFAULT)}, {"id": "c1", "username": "admin"}, tc, "admin", "admin", lambda *a, **k: None)
+    check("first command request waits", m1.get("_pending") and "already_pending" not in (m1.get("content") or ""), m1)
+    check("duplicate command request reuses the same pending action", m2.get("_pending") == m1.get("_pending")
+          and "already_pending" in (m2.get("content") or ""), m2)
+    n_act = wconn.execute("SELECT COUNT(*) FROM ai_actions WHERE chat_id='c1' AND command='systemctl restart nginx'").fetchone()[0]
+    check("duplicate command did not insert another action", n_act == 1, n_act)
+    wconn.execute("INSERT INTO ai_actions(chat_id, username, server_id, command, status, rc, output, created_at) "
+                  "VALUES('c1','admin','s1','apt-get install -y nginx','done',100,'E: Could not get lock /var/lib/dpkg/lock-frontend',1)")
+    wconn.commit()
+    tc2 = {"id": "c2", "function": {"name": "run_command", "arguments": json.dumps({"server_id": "s1", "command": "apt-get install -y nginx", "reason": "重试"})}}
+    m3 = ai._tool_call(wconn, {"write": True, "approval": dict(ai.APPROVAL_DEFAULT)}, {"id": "c1", "username": "admin"}, tc2, "admin", "admin", lambda *a, **k: None)
+    n2 = wconn.execute("SELECT COUNT(*) FROM ai_actions WHERE chat_id='c1' AND command='apt-get install -y nginx'").fetchone()[0]
+    check("identical failed command is not resubmitted", "duplicate_failed" in (m3.get("content") or "") and n2 == 1, (m3.get("content"), n2))
+finally:
+    ai.mdb.get_server, ai.mdb.list_servers, ai.user_scope = orig_get, orig_list, orig_scope
+
 # ---------------- 前端/接线静态检查
 def read(path):
     with open(os.path.join(ROOT, path), encoding="utf-8") as fh:

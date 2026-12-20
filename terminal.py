@@ -414,17 +414,21 @@ def cleanup_logs():
 
 
 # ------------------------------------------------------------------ high-risk lines (admin confirmation)
+# 2.48: commands are matched at the command position (start of the line, or after ; && || |), so reading a path
+# such as /var/run/reboot-required.pkgs or a grep pattern is no longer mistaken for a high-risk command.
+_CMD = r"(?:^|[;&|]\s*)(?:sudo\s+)?"
 HIGH_RISK = [
-    (re.compile(r"\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm|stop|kill)\b"), "删除或停止容器"),
-    (re.compile(r"\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rRf][a-zA-Z]*\b"), "递归/强制删除（rm -r / -f）"),
+    (re.compile(_CMD + r"docker\s+(rm|rmi|system\s+prune|volume\s+rm|stop|kill)\b"), "删除或停止容器"),
+    (re.compile(_CMD + r"rm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rRf][a-zA-Z]*\b"), "递归/强制删除（rm -r / -f）"),
     (re.compile(r"\b(mkfs(\.\w+)?|mke2fs|wipefs|fdisk|sfdisk|parted|gdisk)\b"), "磁盘分区或格式化"),
     (re.compile(r"\bdd\b.*\bof="), "dd 写入设备或文件"),
-    (re.compile(r"\b(shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(reboot|poweroff|halt|kexec)\b"),
+    (re.compile(_CMD + r"(?:shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(reboot|poweroff|halt|kexec)\b"),
      "关机或重启"),
     (re.compile(r"\bsystemctl\s+(stop|disable|mask|kill)\b"), "停止或禁用服务"),
     (re.compile(r"\b(iptables|ip6tables)\s+(-F|--flush|-X|-P\s+\w+\s+DROP)\b|\bfirewall-cmd\b.*--(remove|panic-on)"),
      "修改防火墙规则"),
-    (re.compile(r"\b(userdel|chpasswd|usermod)\b|\bpasswd\b(?!\s+(-S|--status)(\s|$))"), "修改系统账号或密码"),
+    (re.compile(_CMD + r"(?:userdel|chpasswd|usermod)\b|" + _CMD + r"passwd\b(?!\s+(-S|--status)(\s|$))"),
+     "修改系统账号或密码"),
     (re.compile(r"\bchmod\s+(-R\s+)?[0-7]*777\b|\bchown\s+-R\b|\bchmod\s+-R\b"), "批量修改权限或属主"),
     (re.compile(r"(^|[;&|]\s*)(kill|pkill|killall)\b.*(-9|-KILL)\b"), "强制结束进程"),
     (re.compile(r">\s*/dev/(sd|vd|nvme|xvd)"), "写入块设备"),
@@ -432,7 +436,7 @@ HIGH_RISK = [
     (re.compile(r"\b(sshd_config|authorized_keys)\b.*(>|sed\s+-i|tee)|(>|tee)\s*\S*(sshd_config|authorized_keys)"),
      "修改 SSH 登录配置或授权密钥"),
     (re.compile(r"\bcrontab\s+-r\b"), "删除全部定时任务"),
-    (re.compile(r"\b(yum|dnf|apt|apt-get)\s+(remove|erase|purge|autoremove)\b"), "卸载软件包"),
+    (re.compile(_CMD + r"(?:yum|dnf|apt|apt-get)\s+(remove|erase|purge|autoremove)\b"), "卸载软件包"),
 ]
 
 
@@ -444,13 +448,16 @@ def risk_of(line):
 
 
 # ------------------------------------------------------------------ read-only command checker (viewer)
-RO_READ_PREFIXES = ("/var/log/", "/proc/", "/etc/nginx/", "/www/server/panel/vhost/nginx/", "/www/wwwlogs/")
+RO_READ_PREFIXES = ("/var/log/", "/proc/", "/etc/nginx/", "/www/server/panel/vhost/nginx/", "/www/wwwlogs/",
+                    "/var/run/", "/run/", "/etc/ssh/sshd_config.d/")
 RO_READ_FILES = {"/etc/os-release", "/etc/redhat-release", "/etc/centos-release", "/etc/hostname", "/etc/hosts",
-                 "/etc/resolv.conf", "/etc/fstab", "/etc/timezone", "/etc/issue", "/etc/ocserv/ocserv.conf"}
+                 "/etc/resolv.conf", "/etc/fstab", "/etc/timezone", "/etc/issue", "/etc/ocserv/ocserv.conf",
+                 "/etc/ssh/sshd_config"}
 RO_DENY_PATH = re.compile(r"(shadow|gshadow|passwd|secret|token|credential|\.pem$|\.key$|\.p12$|\.pfx$|id_rsa|"
-                          r"id_ed25519|id_ecdsa|\.env$|htpasswd|ocpasswd|/proc/\d+/(environ|mem|cmdline)|/proc/self|"
+                          r"id_ed25519|id_ecdsa|\.env$|htpasswd|ocpasswd|\.sock$|/proc/\d+/(environ|mem|cmdline)|/proc/self|"
                           r"/proc/kcore|/proc/kmsg)", re.I)
-SAFE_ARG = re.compile(r"^[A-Za-z0-9_@%+=:,./\-\[\]\^*?~ #]*$")
+# Arguments are tokenised with shlex and re-quoted before execution, so quotes / brackets / regex characters are safe.
+SAFE_ARG = re.compile(r"^[^\x00-\x1f\x7f]{0,500}$")
 
 
 class Denied(Exception):
@@ -759,19 +766,38 @@ def _c_sort(cmd, args):
             _path_ok(p)
 
 
+def _c_fuser(cmd, args):
+    _deny_opts(cmd, args, {"-k", "--kill", "-i", "--interactive", "-K", "--send-signal", "-S", "--signal"})
+    if not _pos(args):
+        raise Denied("fuser 需要指定文件或端口，例如：fuser -v /var/lib/dpkg/lock-frontend")
+
+
+def _c_apt_mark(cmd, args):
+    p = _pos(args)
+    if not p or p[0] not in ("showhold", "showauto", "showmanual"):
+        raise Denied("apt-mark 只允许 showhold / showauto / showmanual")
+
+
+def _c_needrestart(cmd, args):
+    if any(a not in ("-b", "--batch", "-l", "--list", "-r", "l") for a in args):
+        raise Denied("needrestart 只允许 -b（批量只读报告）")
+
+
 RO_COMMANDS = {
     "uptime": _c_simple(), "uname": _c_simple(), "whoami": _c_none, "id": _c_simple(), "w": _c_simple(),
     "who": _c_simple(), "last": _c_simple("-f"), "lastlog": _c_simple("-C", "--clear", "-S", "--set"),
     "hostname": _c_hostname, "date": _c_date, "df": _c_simple(), "free": _c_simple("-s", "--seconds"),
-    "lsblk": _c_simple(), "lscpu": _c_simple(), "nproc": _c_simple(), "arch": _c_none,
-    "ps": _c_simple(), "pstree": _c_simple(), "top": _c_top, "pgrep": _c_simple(),
+    "lsblk": _c_simple(), "lscpu": _c_simple(), "nproc": _c_simple(), "arch": _c_none, "findmnt": _c_simple(),
+    "lsmod": _c_simple(), "lslocks": _c_simple(), "lsns": _c_simple(), "sestatus": _c_simple(),
+    "getenforce": _c_none,
+    "ps": _c_simple(), "pstree": _c_simple(), "top": _c_top, "pgrep": _c_simple(), "fuser": _c_fuser,
     "vmstat": lambda c, a: _num_args_only(c, a, 10), "iostat": lambda c, a: _num_args_only(c, a, 10),
     "mpstat": lambda c, a: _num_args_only(c, a, 10), "sar": lambda c, a: _num_args_only(c, a, 10),
     "ss": _c_ss, "netstat": _c_simple(), "ip": _c_ip, "ping": _c_ping, "lsof": _c_lsof,
     "systemctl": _c_systemctl, "journalctl": _c_journalctl, "docker": _c_docker, "nginx": _c_nginx,
     "occtl": _c_occtl, "fail2ban-client": _c_fail2ban, "tailscale": _c_tailscale, "firewall-cmd": _c_firewall,
-    "passwd": _c_passwd, "dpkg": _c_dpkg, "dpkg-query": _c_dpkg_query,
-    "apt-get": _c_apt_get, "apt-cache": _c_apt_cache, "apt": _c_apt,
+    "passwd": _c_passwd, "dpkg": _c_dpkg, "dpkg-query": _c_dpkg_query, "needrestart": _c_needrestart,
+    "apt-get": _c_apt_get, "apt-cache": _c_apt_cache, "apt": _c_apt, "apt-mark": _c_apt_mark,
     "sshd": _c_sshd, "chronyc": _c_chronyc,
     "dmesg": _c_dmesg, "timedatectl": _c_timectl, "hostnamectl": _c_timectl,
     "ls": _c_simple(), "du": _c_simple("--files0-from"), "stat": _c_simple(),
@@ -781,8 +807,159 @@ RO_COMMANDS = {
     "which": _c_simple(), "echo": _c_simple(),
 }
 RO_HELP = ("只读模式可用命令：" + " ".join(sorted(RO_COMMANDS)) +
-           "\r\n支持用 | 连接多个命令（例如：ps aux | grep nginx），不支持 ; && > < $() 等写法；读取文件仅限 /var/log、/proc 等。")
-META = re.compile(r"[;&<>`$\\\n\r(){}!]")
+           "\r\n支持用 | 连接多个命令，也可用 ; 或 && 分多条只读命令、可丢弃输出（2>/dev/null）；"
+           "不支持 $()、重定向到文件等写法；读取文件仅限 /var/log、/proc、/var/run 等。")
+
+
+def _strip_fd(buf):
+    """Trailing file descriptor number of a redirect (e.g. the '2' in '2>/dev/null'); default stdout."""
+    m = re.search(r"(?:^|\s)([12])$", buf)
+    if m:
+        return buf[:m.start(1)], m.group(1)
+    return buf, "1"
+
+
+def _safe_redirect(line, i, buf):
+    """Consume a harmless redirect at line[i] ('>') such as 2>/dev/null, >/dev/null, 2>&1.
+    Returns (new_index, new_buf) or None when it would write to a file."""
+    if line[i] != ">":
+        return None
+    buf2, fd = _strip_fd(buf)
+    op = ">>" if line.startswith(">>", i) else ">"
+    j = i + len(op)
+    while j < len(line) and line[j] in " \t":
+        j += 1
+    if j >= len(line):
+        return None
+    if line.startswith("&1", j) or line.startswith("&2", j):
+        if op != ">" or fd not in ("1", "2"):
+            return None
+        return j + 2, buf2.rstrip()
+    if line.startswith("/dev/null", j):
+        end = j + len("/dev/null")
+        if end < len(line) and line[end] not in " \t;|&":
+            return None
+        if fd not in ("1", "2"):
+            return None
+        return end, buf2.rstrip()
+    return None
+
+
+def _parse_readonly(line):
+    """Split a read-only command line into [(separator, [argv, ...]), ...], honouring quotes.
+    Quoted text may contain | ; ( ) etc. without being treated as shell syntax."""
+    cmds, pipe, buf, quote, sep = [], [], [], "", ";"
+    i, n = 0, len(line)
+
+    def flush_seg(required=False):
+        seg = "".join(buf).strip()
+        buf[:] = []
+        if not seg:
+            if required:
+                raise Denied("管道两侧不能为空")
+            return
+        try:
+            argv = shlex.split(seg)
+        except ValueError:
+            raise Denied("引号不匹配")
+        if not argv:
+            if required:
+                raise Denied("空命令")
+            return
+        pipe.append(argv)
+
+    def flush_cmd(new_sep, has_more=False):
+        nonlocal sep
+        if not pipe and not "".join(buf).strip():
+            if has_more:
+                raise Denied("命令格式不正确（多余的分隔符）")
+            return
+        flush_seg()
+        if pipe:
+            cmds.append([sep, list(pipe)])
+            del pipe[:]
+        sep = new_sep
+
+    while i < n:
+        ch = line[i]
+        if quote:
+            if ch in "\n\r":
+                raise Denied("命令不能包含换行")
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            elif quote == '"' and ch in "$`":
+                raise Denied("只读模式不支持变量或命令替换（$、`）")
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in " \t":
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "\n\r":
+            raise Denied("命令不能包含换行")
+        if ch == "\\":
+            raise Denied("只读模式不支持反斜杠转义")
+        if ch in "$`(){}!":
+            raise Denied("只读模式不支持 $ ` ( ) { } ! 等 shell 符号")
+        if ch == ">":
+            got = _safe_redirect(line, i, "".join(buf))
+            if not got:
+                raise Denied("只读模式不支持重定向到文件（只允许 2>/dev/null、>/dev/null 或 2>&1）")
+            end, nb = got
+            buf[:] = list(nb)
+            i = end
+            continue
+        if ch == "<":
+            raise Denied("只读模式不支持输入重定向")
+        if ch == "|":
+            if line.startswith("||", i):
+                flush_cmd("||", True)
+                i += 2
+            else:
+                flush_seg(required=True)
+                i += 1
+            continue
+        if ch == ";":
+            flush_cmd(";", True)
+            i += 1
+            continue
+        if ch == "&":
+            if line.startswith("&&", i):
+                flush_cmd("&&", True)
+                i += 2
+            else:
+                raise Denied("只读模式不支持后台执行 &")
+            continue
+        buf.append(ch)
+        i += 1
+    if quote:
+        raise Denied("引号不匹配")
+    flush_cmd(";")
+    if not cmds:
+        raise Denied("空命令")
+    if sum(len(p) for _, p in cmds) > 6:
+        raise Denied("命令太多（最多 6 段）")
+    return cmds
+
+
+def _validate_argv(argv):
+    cmd, args = argv[0], argv[1:]
+    if "/" in cmd:
+        raise Denied("请直接写命令名（不带路径）：%s" % cmd)
+    check = RO_COMMANDS.get(cmd)
+    if not check:
+        raise Denied("只读账号不能执行 %s。输入 help 查看可用命令" % cmd)
+    for a in args:
+        if not SAFE_ARG.match(a):
+            raise Denied("参数含不允许的字符：%s" % a[:40])
+    check(cmd, args)
+    return " ".join(shlex.quote(a) for a in argv)
 
 
 def check_readonly(line):
@@ -792,32 +969,15 @@ def check_readonly(line):
         raise Denied("空命令")
     if len(line) > 1000:
         raise Denied("命令过长")
-    if META.search(line):
-        raise Denied("只读模式不支持 ; & > < ` $ ( ) { } ! \\ 等 shell 符号（管道 | 可用）")
-    segs = [s.strip() for s in line.split("|")]
-    if any(not s for s in segs) or len(segs) > 5:
-        raise Denied("管道格式不正确（最多 5 段）")
-    out = []
-    for i, seg in enumerate(segs):
-        try:
-            argv = shlex.split(seg)
-        except ValueError:
-            raise Denied("引号不匹配")
-        if not argv:
-            raise Denied("空命令")
-        cmd, args = argv[0], argv[1:]
-        if "/" in cmd:
-            raise Denied("请直接写命令名（不带路径）：%s" % cmd)
-        check = RO_COMMANDS.get(cmd)
-        if not check:
-            raise Denied("只读账号不能执行 %s。输入 help 查看可用命令" % cmd)
-        for a in args:
-            if not SAFE_ARG.match(a):
-                raise Denied("参数含不允许的字符：%s" % a)
-        check(cmd, args)
-        out.append(" ".join(shlex.quote(a) for a in argv))
+    parsed = _parse_readonly(line)
+    parts = []
+    for k, (sep, pipe) in enumerate(parsed):
+        rendered = " | ".join("timeout %d %s" % (RO_TIMEOUT, _validate_argv(argv)) for argv in pipe)
+        if k:
+            parts.append(" %s " % sep)
+        parts.append(rendered)
     # each segment gets the timeout wrapper; LC_ALL keeps output parseable but UTF-8 safe
-    return " | ".join("timeout %d %s" % (RO_TIMEOUT, s) for s in out)
+    return "".join(parts)
 
 
 def run_readonly(server, shell_line):

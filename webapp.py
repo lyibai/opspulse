@@ -6018,9 +6018,13 @@ class Handler(BaseHTTPRequestHandler):
             fix_ids = [str(x) for x in (data.get("fix_ids") or []) if re.match(r"^[A-Za-z0-9-]{4,20}$", str(x))][:agentapi.MAX_BATCH]
             if not ids and not fix_ids:
                 raise HttpError(400, "没有选择要确认的申请")
+            scope = str(data.get("chat_id") or "")
+            if scope and not re.match(r"^[0-9a-f]{16}$", scope):
+                raise HttpError(400, "会话编号无效")
             conn = mdb.connect()
             try:
-                mine = {it["id"]: it for it in ai.pending_list(conn, u["username"])}
+                mine = {it["id"]: it for it in ai.pending_list(conn, u["username"])
+                        if not scope or it["chat_id"] == scope}
             finally:
                 conn.close()
             self.ai_verify(u, data, fresh=any(ai_needs_fresh(i) for i in ids if i in mine))

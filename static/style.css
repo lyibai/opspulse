@@ -1304,3 +1304,69 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .cus-flags label{display:flex;align-items:center;gap:3px;cursor:pointer}
 .nd-bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:0 0 10px}
 .nd-bar>span{display:block;height:100%;width:0;background:var(--accent);transition:width .3s ease}
+
+/* ===== 2.48 AI 工作流与多端交互：执行状态条、长回复折叠、移动/平板适配 ===== */
+.ai-status[hidden]{display:none!important}
+.ai-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 14px;border-bottom:1px solid var(--border);
+  background:var(--panel2);font-size:12px;color:var(--text2);flex-shrink:0}
+.ai-status-txt{flex:1;min-width:120px;overflow-wrap:anywhere}
+.ai-status-time{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ai-status-act{display:flex;gap:6px;flex-wrap:wrap}
+.ai-status-act .btn{min-height:32px}
+.ai-plan>summary{cursor:pointer;font-size:13px;font-weight:600;list-style:none;display:flex;align-items:center;gap:6px}
+.ai-plan>summary::-webkit-details-marker{display:none}
+.ai-plan>summary::before{content:"▸";color:var(--muted);transition:transform .15s}
+.ai-plan[open]>summary::before{transform:rotate(90deg)}
+.ai-plan>summary+ol{margin-top:6px}
+.ai-long-lead p:last-child,.ai-long-lead ul:last-child,.ai-long-lead ol:last-child{margin-bottom:0}
+.ai-more{margin-top:8px;border-top:1px dashed var(--border);padding-top:6px}
+.ai-more>summary{cursor:pointer;color:var(--accent);font-size:12.5px;list-style:none}
+.ai-more>summary::-webkit-details-marker{display:none}
+.ai-long-full{margin-top:6px}
+.ai-msg .bubble{overflow-wrap:anywhere}
+.ai-tool{min-width:0;overflow-wrap:anywhere}
+.ai-tool .btn-group{display:flex;flex-wrap:wrap;gap:6px}
+.ai-msgs{scroll-padding-bottom:12px}
+@media (max-width:1100px) and (min-width:821px){
+  .ai-wrap{grid-template-columns:200px 1fr;gap:10px}
+  .ai-msg .bubble,.ai-tool{max-width:min(760px,96%)}
+}
+@media (max-width:820px){
+  .ai-status{padding:6px 10px;gap:6px;font-size:12px}
+  .ai-status-txt{flex-basis:100%;order:3}
+  .ai-status-time{order:2;margin-left:auto}
+  .ai-status-act{flex-basis:100%;order:4}
+  .ai-status-act .btn{flex:1;min-height:38px;justify-content:center}
+  .ai-msg .bubble,.ai-tool{max-width:100%}
+  .ai-msg.bot .bubble{padding-right:40px}
+  .ai-plan>summary{min-height:34px}
+  .ai-tool .head{gap:6px}
+  .ai-tool .btn-group .btn{min-height:38px;flex:1}
+  .ai-item{min-height:44px}
+  .ai-list-btn{width:36px;height:36px}
+  .ai-hbtn{width:36px;height:36px}
+  .ai-more>summary{padding:6px 0}
+  /* 智能运维：卡片操作更适合触屏 */
+  #aoList .panel .tools{gap:8px;align-items:center}
+  #aoList .panel .tools .btn{min-height:36px}
+  #aoList .panel .tools label.check{min-height:34px;align-items:center}
+  #aoAiBanner .callout{line-height:1.6}
+  #aoAiBanner .callout a{display:inline-block;margin-top:4px}
+}
+@media (max-width:640px){
+  .ai-msgs{padding-bottom:6px}
+  .ai-speak{width:30px;height:30px}
+  /* AI 大管家抽屉：状态、确认和输入在手机上更易操作 */
+  .aid-body{padding:10px}
+  .aid-msg{padding:8px 10px;line-height:1.6}
+  .aid-tool{padding:7px 9px;font-size:12.5px}
+  .aid-pendbar{flex-wrap:wrap;padding:8px;margin:8px 8px 0;gap:6px}
+  .aid-pendbar .btn{flex:1;min-height:38px;justify-content:center}
+  .aid-decide{gap:6px}
+  .aid-decide .btn,.aid-decide .aid-go{min-height:36px;display:inline-flex;align-items:center}
+  .aid-chips{padding:0 10px 6px}
+  .aid-chip{min-height:32px;padding:5px 11px}
+  .aid-compose{padding:8px 10px;gap:6px}
+  .aid-compose textarea{font-size:16px;min-height:42px}
+  .aid-compose .btn{min-height:42px;padding:0 14px}
+}
