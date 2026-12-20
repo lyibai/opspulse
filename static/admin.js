@@ -1903,7 +1903,7 @@ M.views.history = {
   }
 };
 // ---------------- 2.33 智能运维（AI 原生）：主动巡检、根因候选、SLO 与错误预算 ----------------
-const AO = {el:null, filled:false};
+const AO = {el:null, filled:false, aiReady:false, excl:new Set(), autoInit:false};
 const AO_STATUS = {open:['warn','待处理'], acked:['info','已接手'], resolved:['ok','已恢复'], dismissed:['muted','已忽略']};
 M.views.aiops = {
   async enter(el){
@@ -1914,6 +1914,8 @@ M.views.aiops = {
         <div class="section">
           <div class="section-head"><h2>智能运维</h2><span class="badge" id="aoHead">—</span>
             <div class="tools">
+              <label class="check" id="aoAiAutoWrap" hidden style="margin-right:4px"><input type="checkbox" id="aoAiAuto" checked> <span>巡检后自动 AI 处理</span></label>
+              <button class="btn" type="button" id="aoAi" hidden>AI 处理所选</button>
               <a class="btn ai-sum" href="#/ai?ctx=aiops" ${M.ME.ai ? '' : 'hidden'}>✦ AI 解读</a>
               <button class="btn primary" type="button" id="aoScan" hidden>立即巡检</button></div></div>
           <div class="stat-row" id="aoStats"></div>
@@ -1921,8 +1923,9 @@ M.views.aiops = {
             <select class="input" id="aoStatus" aria-label="状态"><option value="open">待处理</option><option value="acked">已接手</option>
               <option value="resolved">已恢复</option><option value="dismissed">已忽略</option><option value="all">全部</option></select>
             <select class="input" id="aoKind" aria-label="类型"><option value="">全部类型</option></select>
-            <span class="muted" style="font-size:12px">平台按规则持续巡检并给出证据、根因候选和建议动作；AI 助手在同一份数据上解释与处置</span>
+            <span class="muted" style="font-size:12px">平台按规则持续巡检并给出证据、根因候选和建议动作；管理员可勾选部分发现交给 AI 处理，立即巡检后也会自动处理新发现</span>
           </div>
+          <div id="aoAiBanner"></div>
           <div id="aoList"></div></div>
         <div class="section">
           <div class="section-head"><h2>SLO 与错误预算</h2>
@@ -1942,14 +1945,34 @@ M.views.aiops = {
           <div class="panel table-wrap" id="sloTable"></div></div>`;
       el.querySelector('#aoScan').hidden = !M.isManager();
       el.querySelectorAll('.admin-only').forEach(x=>{ x.hidden = !M.isAdmin(); });
+      if(!AO.autoInit){
+        AO.autoInit = true;
+        let v = '1'; try{ v = localStorage.getItem('ao_ai_auto') || '1'; }catch(_){}
+        el.querySelector('#aoAiAuto').checked = v !== '0';
+      }
       el.querySelector('#aoScan').addEventListener('click', async e=>{
-        const r = await guard(()=>M.api('/api/aiops/scan', {}), e.currentTarget);
-        if(r){ M.toast(`巡检完成：${(r.digest && r.digest.headline) || ''}`); M.refresh(); loadAiops(); }
+        const box = el.querySelector('#aoAiAuto');
+        const auto = AO.aiReady && box && box.checked;
+        const r = await guard(()=>M.api('/api/aiops/scan', {lang: aoLang(), ai_auto: auto}), e.currentTarget);
+        if(!r) return;
+        aoBanner(r.ai_chat, r.ai_count || 0, r.ai_note || '');
+        M.toast(r.ai_chat ? `巡检完成，AI 已开始处理 ${r.ai_count || 0} 项发现`
+          : (r.ai_note ? `巡检完成，AI 未启动：${r.ai_note}` : `巡检完成：${(r.digest && r.digest.headline) || ''}`));
+        M.refresh(); loadAiops();
+      });
+      el.querySelector('#aoAi').addEventListener('click', aoAiHandle);
+      el.querySelector('#aoAiAuto').addEventListener('change', e=>{
+        try{ localStorage.setItem('ao_ai_auto', e.target.checked ? '1' : '0'); }catch(_){}
       });
       el.querySelector('#aoStatus').addEventListener('change', loadAiops);
       el.querySelector('#aoKind').addEventListener('change', loadAiops);
       el.querySelector('#aoList').addEventListener('click', e=>{
         const b = e.target.closest('[data-act]'); if(b) aoAct(b.dataset.act, +b.dataset.id);
+      });
+      el.querySelector('#aoList').addEventListener('change', e=>{
+        const c = e.target.closest('[data-ao-sel]'); if(!c) return;
+        const id = +c.dataset.aoSel;
+        if(c.checked) AO.excl.delete(id); else AO.excl.add(id);
       });
       el.querySelector('#sloNew').addEventListener('click', ()=>{ el.querySelector('#sloForm').hidden = false; });
       el.querySelector('#sloCancel').addEventListener('click', ()=>{ el.querySelector('#sloForm').hidden = true; });
@@ -1975,9 +1998,14 @@ async function loadAiops(){
     ['待处理', f.live || 0], ['活动告警', al.active || 0], ['未确认', al.unacked || 0]
   ].map(x=>`<div class="stat"><b>${x[1]}</b><span>${x[0]}</span></div>`).join('');
   const items = r.findings || [];
+  AO.items = items;
+  AO.aiReady = !!(r.ai_ready && M.isAdmin());
+  AO.el.querySelector('#aoAi').hidden = !AO.aiReady;
+  AO.el.querySelector('#aoAiAutoWrap').hidden = !AO.aiReady;
   AO.el.querySelector('#aoList').innerHTML = items.length ? items.map(x=>{
     const sv = AO_STATUS[x.status] || ['muted', x.status];
     const lv = {crit:'crit', warn:'warn', info:'info'}[x.level] || 'muted';
+    const canAi = AO.aiReady && x.status !== 'resolved' && x.status !== 'dismissed';
     return `<div class="panel" style="padding:12px;margin-bottom:10px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <span class="badge ${lv}">${esc(x.level_label)}</span>
@@ -1986,6 +2014,7 @@ async function loadAiops(){
         <span class="badge ${sv[0]}">${esc(sv[1])}</span>
         <span class="muted" style="font-size:12px">置信度 ${Math.round((x.confidence || 0) * 100)}%</span>
         ${x.ticket_no ? `<span class="badge info">${esc(x.ticket_no)}</span>` : ''}
+        ${x.ai_chat ? `<a class="badge info" href="#/ai?c=${esc(x.ai_chat)}" title="查看 AI 处理对话">AI 已处理</a>` : ''}
         <span class="muted" style="font-size:12px;margin-left:auto">对象 ${esc(x.target_name || x.target)} · ${esc(M.fmtAgo(x.last_seen))}</span>
       </div>
       <div style="margin-top:6px;font-size:13px">
@@ -1995,12 +2024,37 @@ async function loadAiops(){
         ${x.ack_by ? `<div class="muted">${esc(x.ack_by)} 已接手${x.note ? '：' + esc(x.note) : ''}</div>` : ''}
       </div>
       <div class="tools" style="margin-top:8px">
+        ${canAi ? `<label class="check" style="margin-right:6px"><input type="checkbox" data-ao-sel="${x.id}" ${AO.excl.has(x.id) ? '' : 'checked'}> <span style="font-size:12px">交给 AI 处理</span></label>` : ''}
         ${x.status === 'open' ? `<button class="btn" type="button" data-act="acked" data-id="${x.id}">接手</button>` : ''}
         ${x.status !== 'resolved' ? `<button class="btn" type="button" data-act="resolved" data-id="${x.id}">标记解决</button>` : ''}
         ${x.status !== 'dismissed' ? `<button class="btn" type="button" data-act="dismissed" data-id="${x.id}">忽略</button>` : ''}
         ${M.isManager() && !x.ticket_no ? `<button class="btn" type="button" data-act="ticket" data-id="${x.id}">建工单</button>` : ''}
       </div></div>`;
   }).join('') : '<div class="panel muted" style="padding:16px">当前筛选下没有发现。管理员可以点“立即巡检”重新检查。</div>';
+}
+function aoLang(){ return (window.I18N && window.I18N.lang) || 'zh'; }
+function aoBanner(chatId, count, note){
+  if(!AO.el) return;
+  const box = AO.el.querySelector('#aoAiBanner'); if(!box) return;
+  if(chatId){
+    box.innerHTML = `<div class="callout info" style="font-size:12.5px;margin-bottom:10px">AI 已开始处理 ${count} 项发现；修改操作仍按确认策略在对话中等待确认。<a href="#/ai?c=${esc(chatId)}" style="margin-left:6px"><b>打开 AI 对话 →</b></a></div>`;
+  }else if(note){
+    box.innerHTML = `<div class="callout warn" style="font-size:12.5px;margin-bottom:10px">${esc(note)}</div>`;
+  }else{
+    box.innerHTML = '';
+  }
+}
+async function aoAiHandle(e){
+  if(!AO.el || !AO.aiReady) return;
+  const ids = [...AO.el.querySelectorAll('#aoList [data-ao-sel]:checked')].map(x=>+x.dataset.aoSel);
+  if(!ids.length){ M.toast('请先勾选要交给 AI 处理的发现'); return; }
+  if(!await M.confirmDlg('AI 处理所选', `将只处理勾选的 ${ids.length} 项发现，未勾选的不会处理；修改操作仍按确认策略在对话中等待确认。`, '开始 AI 处理')) return;
+  const r = await guard(()=>M.api('/api/aiops/ai-handle', {ids, lang: aoLang()}), e && e.currentTarget);
+  if(!r) return;
+  AO.excl.clear();
+  M.toast(`已交给 AI 处理 ${r.count} 项发现`);
+  aoBanner(r.chat_id, r.count, '');
+  loadAiops(); M.refresh();
 }
 const AO_ACT = {acked:['接手', '确认接手这条发现？接手后不再计入未确认。'],
   resolved:['标记解决', '确认这个问题已经处理完？'], dismissed:['忽略', '忽略后不再追踪；问题再次出现会自动重新打开。'],

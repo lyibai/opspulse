@@ -4,7 +4,7 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 
 ## Suites
 
-The `v232_*` through `v247_*` suites additionally cover alert acknowledgement, AIOps and SLO, structured logs, configuration as code, custom reports, SNMPv3, restore drills, SCIM, HA, Trace / APM, multi-tenancy, telemetry, Agent log collection and enterprise integration.
+The `v232_*` through `v248_*` suites additionally cover alert acknowledgement, AIOps and SLO, structured logs, configuration as code, custom reports, SNMPv3, restore drills, SCIM, HA, Trace / APM, multi-tenancy, telemetry, Agent log collection, enterprise integration and AI approval / AIOps AI handling (`v248_ai_workflow_test.py`).
 
 | Suite | Covers | Needs |
 |---|---|---|

@@ -273,6 +273,19 @@ def main():
             allitems = data(raw).get("findings", [])
             check("管理员看到全部发现（含已恢复）", st == 200 and len(allitems) >= 8, (st, len(allitems)))
             check("发现接口返回字典与摘要", data(raw).get("digest") and data(raw).get("kinds"), list(data(raw))[:6])
+            check("发现接口返回 AI 可用标记", "ai_ready" in data(raw) and data(raw).get("ai_ready") is False,
+                  data(raw).get("ai_ready"))
+            aid = [x for x in allitems if x["target"] == "busy1|disk_pct"][0]["id"]
+            st, _ = viewer.req("POST", "/api/aiops/ai-handle", {"ids": [aid]})
+            check("只读账号不能使用 AI 处理", st == 403, st)
+            st, _ = admin.req("POST", "/api/aiops/ai-handle", {"ids": []})
+            check("AI 处理需选择发现", st == 400, st)
+            st, raw = admin.req("POST", "/api/aiops/ai-handle", {"ids": [aid]})
+            check("AI 未开启时 AI 处理返回明确提示", st == 400 and "AI" in (data(raw).get("error") or ""), (st, raw[:150]))
+            st, raw = admin.req("POST", "/api/aiops/scan", {"ai_auto": True})
+            body = data(raw)
+            check("巡检自动 AI 未开启时不影响巡检结果", st == 200 and body.get("ok") and body.get("ai_count") == 0
+                  and body.get("ai_note"), (st, raw[:150]))
             st, raw = viewer.req("GET", "/api/aiops?status=all")
             vitems = data(raw).get("findings", [])
             check("二组只读账号看不到一组的发现", not any(x["target"].startswith(("web1", "db1", "busy1")) for x in vitems),

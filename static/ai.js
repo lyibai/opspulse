@@ -1045,7 +1045,7 @@ function approvalHtml(c){
     <div class="panel" style="padding:12px 14px" id="ap_box">
       <div class="grp" style="margin-top:0">AI 提出修改时是否需要确认</div>
       ${radio('each', '每项都需要确认', '（推荐）修改服务器的命令和平台配置变更，逐项确认后才执行')}
-      ${radio('risky', '只确认有风险的操作', '删除、停用、覆盖、登录与凭据相关等带风险提示的操作需要确认，其余直接执行并记入操作日志')}
+      ${radio('risky', '只确认有风险的操作', '修改服务器的命令（安装/升级/改配置等）和删除、停用、覆盖、登录与凭据相关等带风险提示的平台配置需要确认，其余平台配置变更直接执行并记入操作日志')}
       ${radio('off', '不需要确认', 'AI 直接执行并记入操作日志（只建议在测试环境使用）')}
       <p class="hint" style="margin:4px 0 10px">无论怎么设置：${esc(A.always || '')}。</p>
       <div class="row2">

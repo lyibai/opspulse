@@ -842,7 +842,12 @@ class Handler(BaseHTTPRequestHandler):
             items = aiops.list_findings(conn, status=status, kind=str(q.get("kind") or ""), limit=limit)
             if keep is not None:
                 items = [f for f in items if keep(f["target"])]
-            return self.send(200, {"findings": items, "digest": aiops.digest(conn, keep=keep),
+            try:
+                ai_cfg = ai.load_settings(conn)
+                ai_ready = bool(u["role"] == "admin" and ai.available_for(ai_cfg, u["role"]))
+            except Exception:
+                ai_ready = False
+            return self.send(200, {"findings": items, "digest": aiops.digest(conn, keep=keep), "ai_ready": ai_ready,
                                    "kinds": [{"id": k, "name": v} for k, v in aiops.KIND_LABEL.items()],
                                    "levels": [{"id": k, "name": v} for k, v in aiops.LEVEL_LABEL.items()],
                                    "statuses": [{"id": k, "name": v} for k, v in aiops.STATUS_LABEL.items()]})
@@ -870,8 +875,18 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def aiops_ai_start(self, u, conn, findings, lang, audit):
+        """2.47: hand selected findings to the AI assistant (approvals still apply to every change)."""
+        msg_text = aiops.handle_prompt(findings, lang)
+        audit("aiops_ai_request", ",".join(str(f["id"]) for f in findings), "%d 项发现交给 AI 处理" % len(findings))
+        cid = ai.start(u["username"], u["role"], u["sid"], lang, "", msg_text, "aiops", audit)
+        aiops.mark_ai(conn, [f["id"] for f in findings], cid)
+        return cid
+
     def aiops_post(self, u, path, data):
         sc = self.scope(u)
+        lang = "en" if data.get("lang") == "en" else "zh"
+        audit = lambda action, target="", detail="": self.audit(u, action, target, detail)
         conn = mdb.connect()
         try:
             aiops.ensure_schema(conn)
@@ -883,8 +898,54 @@ class Handler(BaseHTTPRequestHandler):
                 if keep is not None:
                     items = [f for f in items if keep(f["target"])]
                 live = [f for f in items if f["status"] in ("open", "acked")]
-                self.audit(u, "aiops_scan", "", {"findings": len(items), "live": len(live)})
-                return self.send(200, {"ok": True, "findings": items[:200], "digest": aiops.digest(conn, keep=keep)})
+                auto_chat, auto_count, auto_note = "", 0, ""
+                if data.get("ai_auto"):
+                    new_live = [f for f in live if not int(f.get("ai_at") or 0)][:8]
+                    if new_live:
+                        try:
+                            auto_chat = self.aiops_ai_start(u, conn, new_live, lang, audit)
+                            auto_count = len(new_live)
+                        except mdb.ValidationError as e:
+                            auto_note = str(e)
+                self.audit(u, "aiops_scan", "", {"findings": len(items), "live": len(live), "ai": auto_count})
+                out = {"ok": True, "findings": items[:200], "digest": aiops.digest(conn, keep=keep),
+                       "ai_chat": auto_chat, "ai_count": auto_count}
+                if auto_note:
+                    out["ai_note"] = auto_note
+                return self.send(200, out)
+            if path == "/api/aiops/ai-handle":
+                if u["role"] != "admin":
+                    raise HttpError(403, "只有管理员可以使用 AI 处理")
+                raw_ids = data.get("ids")
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    raise HttpError(400, "请选择要交给 AI 处理的发现")
+                ids = []
+                for x in raw_ids:
+                    try:
+                        x = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    if x not in ids:
+                        ids.append(x)
+                picks = []
+                for fid in ids[:20]:
+                    f = aiops.get(conn, fid)
+                    if not f:
+                        continue
+                    base = f["target"].split("|", 1)[0]
+                    if base.startswith(("node:", "_")) and not sc.is_admin:
+                        continue
+                    obj = self.alert_target(conn, base)
+                    if not obj or not sc.sees(obj):
+                        continue
+                    picks.append(f)
+                if not picks:
+                    raise HttpError(404, "发现不存在或无权访问")
+                try:
+                    cid = self.aiops_ai_start(u, conn, picks, lang, audit)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                return self.send(200, {"ok": True, "chat_id": cid, "count": len(picks)})
             if path not in ("/api/aiops/status", "/api/aiops/ticket"):
                 raise HttpError(404, "接口不存在")
             try:

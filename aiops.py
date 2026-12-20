@@ -79,12 +79,14 @@ def ensure_schema(conn):
         confidence REAL NOT NULL DEFAULT 0.5, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
         seen_count INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'open',
         ack_by TEXT NOT NULL DEFAULT '', ack_at INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
-        ticket_no TEXT NOT NULL DEFAULT '', resolved_at INTEGER NOT NULL DEFAULT 0)""")
+        ticket_no TEXT NOT NULL DEFAULT '', resolved_at INTEGER NOT NULL DEFAULT 0,
+        ai_chat TEXT NOT NULL DEFAULT '', ai_at INTEGER NOT NULL DEFAULT 0)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_aiops_status ON aiops_findings(status, level, last_seen)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_aiops_target ON aiops_findings(target)")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(aiops_findings)").fetchall()]
     for name, ddl in (("note", "TEXT NOT NULL DEFAULT ''"), ("ticket_no", "TEXT NOT NULL DEFAULT ''"),
-                      ("resolved_at", "INTEGER NOT NULL DEFAULT 0")):
+                      ("resolved_at", "INTEGER NOT NULL DEFAULT 0"), ("ai_chat", "TEXT NOT NULL DEFAULT ''"),
+                      ("ai_at", "INTEGER NOT NULL DEFAULT 0")):
         if cols and name not in cols:
             conn.execute("ALTER TABLE aiops_findings ADD COLUMN %s %s" % (name, ddl))
     conn.commit()
@@ -555,10 +557,12 @@ def _save(conn, f, now):
                json.dumps(f["actions"], ensure_ascii=False), f["confidence"])
     if row:
         status, count, first = row["status"], int(row["seen_count"] or 1), int(row["first_seen"] or now)
-        if status in ("resolved", "dismissed"):
+        reopen = status in ("resolved", "dismissed")
+        if reopen:
             status, first = "open", now      # 问题再次出现：重新打开，但保留原记录
         conn.execute("UPDATE aiops_findings SET kind=?, level=?, title=?, target=?, target_name=?, evidence=?, "
-                     "causes=?, actions=?, confidence=?, last_seen=?, seen_count=?, status=?, resolved_at=0 WHERE fp=?",
+                     "causes=?, actions=?, confidence=?, last_seen=?, seen_count=?, status=?, resolved_at=0"
+                     + (", ai_chat='', ai_at=0" if reopen else "") + " WHERE fp=?",
                      (f["kind"],) + payload + (now, count + 1, status, f["fp"]))
     else:
         conn.execute("INSERT INTO aiops_findings(fp, kind, level, title, target, target_name, evidence, causes, actions, "
@@ -632,6 +636,44 @@ def attach_ticket(conn, fid, ticket_no):
     ensure_schema(conn)
     conn.execute("UPDATE aiops_findings SET ticket_no=? WHERE id=?", (ticket_no, fid))
     conn.commit()
+
+
+def mark_ai(conn, ids, chat_id, now=None):
+    """2.47: remember that a finding was handed to the AI assistant (avoids re-batching it on the next scan)."""
+    ids = [int(x) for x in (ids or []) if str(x).isdigit()]
+    if not ids:
+        return 0
+    ensure_schema(conn)
+    now = int(now or time.time())
+    q = ",".join("?" * len(ids))
+    cur = conn.execute("UPDATE aiops_findings SET ai_chat=?, ai_at=? WHERE id IN (%s)" % q, [str(chat_id or ""), now] + ids)
+    conn.commit()
+    return cur.rowcount
+
+
+def handle_prompt(findings, lang="zh"):
+    """2.47: concise brief sent to the AI assistant for the findings selected on the AIOps page."""
+    items = []
+    for f in findings:
+        items.append({"id": f["id"], "level": f.get("level_label") or f.get("level"), "kind": f.get("kind_label") or f.get("kind"),
+                      "title": f.get("title"), "target": f.get("target_name") or f.get("target"),
+                      "evidence": (f.get("evidence") or [])[:4], "causes": (f.get("causes") or [])[:3],
+                      "actions": (f.get("actions") or [])[:4], "confidence": f.get("confidence")})
+    data = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    if lang == "en":
+        return ("Handle ONLY these selected AIOps findings (ids: %s). Do not touch any other finding.\n"
+                "For each: verify the current state with read-only tools first; if a fix is needed, submit it through "
+                "the normal tools (the platform asks for confirmation according to the approval policy; never resubmit "
+                "the same failing command); then call aiops_update with acked / resolved / dismissed and a one-sentence "
+                "note. Mark resolved only after verification shows the issue is gone. Keep the reply concise: one "
+                "sentence per finding plus remaining blockers; no long report.\nFindings JSON:\n%s"
+                % (",".join(str(f["id"]) for f in findings), data))
+    return ("请只处理以下选中的智能运维发现（id：%s），未列出的发现不要动。\n"
+            "逐条要求：先用只读工具核实当前状态；需要修复时通过常规工具提交修改（平台会按确认策略请求确认，"
+            "不要重复提交同一条失败命令）；核实后调用 aiops_update 标记 acked（已接手）/ resolved（已恢复）/ "
+            "dismissed（无需处理）并写一句 note；未验证修复前不要标记 resolved。\n"
+            "回复保持简短：每条最多一句话结论，最后列一句未解决项及原因，不要长篇报告。\n发现 JSON：\n%s"
+            % (",".join(str(f["id"]) for f in findings), data))
 
 
 def digest(conn, now=None, keep=None):
