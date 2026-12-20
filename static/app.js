@@ -36,7 +36,7 @@ const ROUTES = {
   overview:{title:'监控总览'}, servers:{title:'监控对象',admin:true,mgr:true}, groups:{title:'分组与权限',admin:true,mgr:true}, settings:{title:'告警与通知',admin:true},
   users:{title:'账号管理',admin:true}, audit:{title:'操作日志',admin:true}, account:{title:'个人设置'},
   sites:{title:'网站与证书',admin:true,mgr:true}, security:{title:'安全检查',admin:true}, history:{title:'告警历史与维护'},
-  ai:{title:'AI 助手'}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
+  ai:{title:'AI 助手'}, approvals:{title:'待审批',admin:true}, uploads:{title:'文件上传',admin:true}, agent:{title:'AI 接入',admin:true}, terminal:{title:'终端'}, templates:{title:'监控模板',admin:true},
   hostagent:{title:'监控 Agent',admin:true}, system:{title:'系统设置',admin:true}, screens:{title:'数字孪生 · 监控大屏'}, twin:{title:'数字孪生'}, tickets:{title:'工单与值班'}, analysis:{title:'运行分析'}, cloud:{title:'云资源'}, guide:{title:'使用说明'}, custom:{title:'定制服务'},
   aiops:{title:'智能运维'}, logs:{title:'日志检索'}, config:{title:'配置即代码',admin:true}, reports:{title:'自定义报表',admin:true},
   restore:{title:'恢复演练',admin:true}, ha:{title:'高可用',admin:true}, traces:{title:'调用链与 APM'}, tenants:{title:'租户管理',admin:true},

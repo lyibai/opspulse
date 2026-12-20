@@ -2073,6 +2073,133 @@ def delete_chat(conn, chat_id, username):
     return True
 
 
+MAINT_DEFAULT_MINUTES = 240
+
+
+def ensure_maint_schema(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS ai_maint (
+        chat_id TEXT NOT NULL, server_id TEXT NOT NULL, window_id INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT '', by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL,
+        PRIMARY KEY(chat_id, server_id))""")
+
+
+def _active_maint(conn, server_id, now):
+    row = conn.execute("SELECT id, target, start, end, reason FROM maintenance WHERE target IN (?, '*') AND end>? "
+                       "ORDER BY CASE WHEN target=? THEN 0 ELSE 1 END, end DESC LIMIT 1",
+                       (server_id, now, server_id)).fetchone()
+    return dict(row) if row else None
+
+
+def maint_entries(conn, chat, done_chat):
+    """2.48: 提醒进入/结束维护状态。AI 在某台服务器上提交或执行过修改命令时提示是否进入维护；
+    由本对话进入的维护窗口在 AI 任务结束后提醒恢复正常状态。"""
+    try:
+        ensure_maint_schema(conn)
+        touched = [r["server_id"] for r in conn.execute(
+            "SELECT DISTINCT server_id FROM ai_actions WHERE chat_id=? AND server_id<>'' "
+            "AND (kind='cmd' OR kind='' OR kind IS NULL) AND status IN ('pending','running','done','failed')",
+            (chat["id"],)).fetchall()]
+    except Exception:
+        return []
+    now = int(time.time())
+    out = []
+    for sid in touched:
+        try:
+            srv = mdb.get_server(conn, sid)
+        except Exception:
+            srv = None
+        if not srv:
+            continue
+        try:
+            st = conn.execute("SELECT * FROM ai_maint WHERE chat_id=? AND server_id=?", (chat["id"], sid)).fetchone()
+        except Exception:
+            st = None
+        state = st["state"] if st else ""
+        if state in ("dismissed", "ended"):
+            continue
+        win = _active_maint(conn, sid, now)
+        if state in ("active", "active_run"):
+            if not win:
+                try:
+                    conn.execute("UPDATE ai_maint SET state='ended', at=? WHERE chat_id=? AND server_id=?",
+                                 (now, chat["id"], sid))
+                    conn.commit()
+                except Exception:
+                    pass
+                continue
+            owned = int(st["window_id"] or 0) == int(win["id"])
+            finished = owned and state == "active_run" and done_chat
+            out.append({"server_id": sid, "server_name": srv["name"], "state": "end_prompt" if finished else "active",
+                        "active": True, "owned": owned, "single": win.get("target") == sid, "window_id": win["id"],
+                        "until": win["end"], "reason": win.get("reason") or "", "done": done_chat})
+        elif win:
+            out.append({"server_id": sid, "server_name": srv["name"], "state": "active", "active": True, "owned": False,
+                        "single": win.get("target") == sid, "window_id": win["id"], "until": win["end"],
+                        "reason": win.get("reason") or "", "done": done_chat})
+        else:
+            out.append({"server_id": sid, "server_name": srv["name"], "state": "suggest", "active": False,
+                        "owned": False, "single": True, "window_id": 0, "until": 0, "reason": "", "done": done_chat})
+    return out
+
+
+def maint_apply(chat_id, server_id, action, username, minutes=MAINT_DEFAULT_MINUTES):
+    """2.48: start / end / dismiss AI maintenance for one server in a chat."""
+    if action not in ("start", "end", "dismiss"):
+        raise mdb.ValidationError("未知的维护操作")
+    now = int(time.time())
+    conn = mdb.connect()
+    try:
+        ensure_maint_schema(conn)
+        chat = _load(conn, chat_id)
+        if not chat:
+            raise mdb.ValidationError("会话不存在")
+        srv = mdb.get_server(conn, server_id)
+        if not srv:
+            raise mdb.ValidationError("服务器不存在")
+        if action == "dismiss":
+            conn.execute("INSERT OR REPLACE INTO ai_maint(chat_id, server_id, window_id, state, by_user, at) "
+                         "VALUES(?,?,?,?,?,?)", (chat_id, server_id, 0, "dismissed", username, now))
+            conn.commit()
+            return {"ok": True, "state": "dismissed"}
+        if action == "start":
+            win = _active_maint(conn, server_id, now)
+            if win:
+                wid, until = int(win["id"]), int(win["end"])
+            else:
+                try:
+                    mins = max(30, min(int(minutes or MAINT_DEFAULT_MINUTES), 7 * 24 * 60))
+                except (TypeError, ValueError):
+                    mins = MAINT_DEFAULT_MINUTES
+                reason = ("AI 维护：%s" % (chat.get("title") or "维护任务"))[:200]
+                cur = conn.execute("INSERT INTO maintenance(target, start, end, reason, created_by, created_at) "
+                                   "VALUES(?,?,?,?,?,?)", (server_id, now, now + mins * 60, reason, username, now))
+                wid, until = int(cur.lastrowid), now + mins * 60
+            live = chat.get("status") in ("running", "waiting")
+            conn.execute("INSERT OR REPLACE INTO ai_maint(chat_id, server_id, window_id, state, by_user, at) "
+                         "VALUES(?,?,?,?,?,?)", (chat_id, server_id, wid, "active_run" if live else "active", username, now))
+            conn.commit()
+            return {"ok": True, "state": "active", "window_id": wid, "until": until, "reused": bool(win),
+                    "reason": (win or {}).get("reason") or ("AI 维护：%s" % (chat.get("title") or "维护任务"))[:200]}
+        st = conn.execute("SELECT * FROM ai_maint WHERE chat_id=? AND server_id=?", (chat_id, server_id)).fetchone()
+        if not st or st["state"] not in ("active", "active_run"):
+            raise mdb.ValidationError("该对话没有进入这台服务器的维护状态")
+        row = conn.execute("SELECT * FROM maintenance WHERE id=? AND target=? AND end>?",
+                           (int(st["window_id"] or 0), server_id, now)).fetchone()
+        if not row:
+            conn.execute("UPDATE ai_maint SET state='ended', at=? WHERE chat_id=? AND server_id=?",
+                         (now, chat_id, server_id))
+            conn.commit()
+            return {"ok": True, "state": "ended", "already": True}
+        conn.execute("UPDATE maintenance SET end=?, start=MIN(start, ?), ended_by=? WHERE id=?",
+                     (now, now, username, row["id"]))
+        conn.execute("UPDATE ai_maint SET state='ended', at=? WHERE chat_id=? AND server_id=?",
+                     (now, chat_id, server_id))
+        conn.commit()
+        return {"ok": True, "state": "ended", "window_id": int(row["id"]), "reason": row["reason"] or ""}
+    finally:
+        conn.close()
+
+
 def view(conn, chat):
     """Transcript → UI items (no reasoning, no injected page data)."""
     acts = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM ai_actions WHERE chat_id=?", (chat["id"],))}
@@ -2146,10 +2273,11 @@ def view(conn, chat):
         "elapsed": max(0, int(chat.get("updated_at") or 0) - int(chat.get("created_at") or 0)),
     }
     cfg = load_settings(conn)
+    done_chat = chat["status"] in ("idle", "error") and summary["pending"] == 0 and summary["running"] == 0
     return {"id": chat["id"], "title": chat["title"], "status": chat["status"], "error": chat.get("error") or "",
             "items": items, "usage": chat.get("usage_d") or {}, "secrets": len(chat_stash(conn, chat["id"])),
-            "plan": plan, "summary": summary, "created_at": chat.get("created_at") or 0,
-            "updated_at": chat.get("updated_at") or 0,
+            "plan": plan, "summary": summary, "maint": maint_entries(conn, chat, done_chat),
+            "created_at": chat.get("created_at") or 0, "updated_at": chat.get("updated_at") or 0,
             "approvers": approver_text(cfg, chat["username"]) if chat["status"] == "waiting" else "",
             "can_retry": chat["status"] in ("error", "idle") and _retry_point(chat["messages"]) is not None}
 

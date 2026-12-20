@@ -80,7 +80,7 @@ KEV_URLS = ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vuln
             "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"]
 SEV_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
 VULN_MAX = 2000
-STATES = ("plan", "accept", "fixed")
+STATES = ("plan", "accept", "ignore", "fixed")
 
 _heavy = threading.Lock()                   # one lynis / vuln job at a time inside this process
 
@@ -92,6 +92,10 @@ def ensure_schema(conn):
                     at INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(asset, key))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS sec_history(asset TEXT NOT NULL, day TEXT NOT NULL, score INTEGER NOT NULL,
                     crit INTEGER NOT NULL, warn INTEGER NOT NULL, PRIMARY KEY(asset, day))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sec_ignore_log(id INTEGER PRIMARY KEY AUTOINCREMENT, asset TEXT NOT NULL,
+                    key TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sec_ignore_log_at ON sec_ignore_log(at)")
 
 
 def load_settings(conn):
@@ -1536,16 +1540,19 @@ def asset_issues(conn, asset, server=None, exposure=None, kev_map=None):
     st = _states(conn, asset)
     for it in issues:
         s = st.get((asset, it["key"]))
-        it["state"] = s["state"] if s and s["state"] in ("plan", "accept") else ""
+        it["state"] = s["state"] if s and s["state"] in ("plan", "accept", "ignore") else ""
         if s and s["state"] == "accept":
-            it["state_note"], it["state_by"], it["state_until"] = s["note"], s["by_user"], s["until"]
+            it["state_note"], it["state_by"], it["state_until"], it["state_at"] = s["note"], s["by_user"], s["until"], s["at"]
+        elif s and s["state"] == "ignore":
+            it["state_note"], it["state_by"], it["state_at"] = s["note"], s["by_user"], s["at"]
         elif s and s["state"] == "plan":
             it["state_by"], it["state_at"] = s["by_user"], s["at"]
     return issues
 
 
 def score_of(issues):
-    open_ = [i for i in issues if i["lv"] in ("crit", "warn") and i.get("state") != "accept"]
+    # 忽略（ignore）与接受风险一样不参与评分；一旦恢复（删除记录）重新计入
+    open_ = [i for i in issues if i["lv"] in ("crit", "warn") and i.get("state") not in ("accept", "ignore")]
     crit = sum(1 for i in open_ if i["lv"] == "crit")
     warn = sum(1 for i in open_ if i["lv"] == "warn")
     return max(0, 100 - 20 * crit - 6 * min(warn, 10) - max(0, warn - 10)), crit, warn
@@ -1580,21 +1587,32 @@ def _covered(conn, asset, key):
     return bool(_meta_json(conn, "exposure"))
 
 
+def _ignore_log(conn, asset, key, action, note, title, user, now=None):
+    conn.execute("INSERT INTO sec_ignore_log(asset, key, title, action, note, by_user, at) VALUES(?,?,?,?,?,?,?)",
+                 (asset, key, str(title or key)[:200], action, str(note or "")[:500], user, int(now or time.time())))
+
+
 def set_state(asset, key, state, note, user, title="", days=0):
-    if state not in ("", "plan", "accept"):
+    if state not in ("", "plan", "accept", "ignore"):
         raise mdb.ValidationError("未知的处置状态")
     note = str(note or "").strip()[:500]
     if state == "accept" and len(note) < 4:
         raise mdb.ValidationError("接受风险须填写理由（至少 4 个字）")
+    now = int(time.time())
     conn = mdb.connect()
     try:
         ensure_schema(conn)
         if not state:
+            prev = conn.execute("SELECT * FROM sec_state WHERE asset=? AND key=?", (asset, key)).fetchone()
             conn.execute("DELETE FROM sec_state WHERE asset=? AND key=?", (asset, key))
+            if prev and prev["state"] == "ignore":                    # 恢复忽略：保留操作记录，重新参与评分
+                _ignore_log(conn, asset, key, "restore", prev["note"], prev["title"] or title, user, now)
         else:
-            until = int(time.time() + int(days) * DAY) if state == "accept" and days else 0
+            until = int(now + int(days) * DAY) if state == "accept" and days else 0
             conn.execute("INSERT OR REPLACE INTO sec_state(asset, key, state, note, title, by_user, at, until) "
-                         "VALUES(?,?,?,?,?,?,?,?)", (asset, key, state, note, str(title)[:200], user, int(time.time()), until))
+                         "VALUES(?,?,?,?,?,?,?,?)", (asset, key, state, note, str(title)[:200], user, now, until))
+            if state == "ignore":
+                _ignore_log(conn, asset, key, "ignore", note, title, user, now)
         conn.commit()
     finally:
         conn.close()
@@ -1618,6 +1636,7 @@ def assets(conn):
                     "score": sc, "crit": crit, "warn": warn,
                     "plan": sum(1 for i in issues if i.get("state") == "plan"),
                     "accepted": sum(1 for i in issues if i.get("state") == "accept"),
+                    "ignored": sum(1 for i in issues if i.get("state") == "ignore"),
                     "baseline": {"ts": b.get("ts"), "ok": b.get("ok"), "error": b.get("error", "")} if b else None,
                     "lynis": {"ts": ly.get("ts"), "ok": ly.get("ok"), "error": ly.get("error", ""), "index": ly.get("index"),
                               "warnings": len(ly.get("warnings") or [])} if ly else None,
@@ -1630,7 +1649,8 @@ def assets(conn):
         out.append({"id": aid, "name": r["name"], "kind": "site", "url": r["url"], "group_id": r["group_id"],
                     "score": sc, "crit": crit, "warn": warn,
                     "plan": sum(1 for i in issues if i.get("state") == "plan"),
-                    "accepted": sum(1 for i in issues if i.get("state") == "accept")})
+                    "accepted": sum(1 for i in issues if i.get("state") == "accept"),
+                    "ignored": sum(1 for i in issues if i.get("state") == "ignore")})
     return out
 
 
@@ -1655,11 +1675,25 @@ def decisions(conn):
             if not (r["state"] == "accept" and r["until"] and r["until"] < now)]
 
 
+def ignored(conn, asset=None, limit=500):
+    ensure_schema(conn)
+    q = ("SELECT asset, key, title, note, by_user, at FROM sec_state WHERE state='ignore'"
+         + (" AND asset=?" if asset else "") + " ORDER BY at DESC LIMIT %d" % int(limit))
+    return [dict(r) for r in conn.execute(q, (asset,) if asset else ())]
+
+
+def ignore_log(conn, asset=None, limit=300):
+    ensure_schema(conn)
+    q = ("SELECT asset, key, title, action, note, by_user, at FROM sec_ignore_log"
+         + (" WHERE asset=?" if asset else "") + " ORDER BY id DESC LIMIT %d" % int(limit))
+    return [dict(r) for r in conn.execute(q, (asset,) if asset else ())]
+
+
 def detail(conn, asset):
     ensure_schema(conn)
     exp = _meta_json(conn, "exposure") or {}
     d = {"id": asset, "issues": asset_issues(conn, asset, exposure=exp), "history": history(conn, asset),
-         "fixed": fixed_log(conn, asset, 20)}
+         "fixed": fixed_log(conn, asset, 20), "ignore_log": ignore_log(conn, asset, 50)}
     if not asset.startswith("site:"):
         d["baseline"] = baseline.last(conn, asset)
         d["lynis"] = _meta_json(conn, "lynis:" + asset)
