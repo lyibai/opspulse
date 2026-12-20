@@ -2,10 +2,13 @@
 Runs the real web server in-process and the real agent as a subprocess (no mocks).
 The local test MySQL on 127.0.0.1:23306 is used when it is up; otherwise that check is skipped.
 Run: python3 -W ignore tests/v223_agent_test.py"""
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -131,6 +134,43 @@ check("趋势字段已写入", bool(snap and snap["m"]), snap["m"] if snap else 
 code, raw = http("POST", BASE + "/api/agent/report", {"data": {"cpu_pct": 1}},
                  {"Authorization": "Bearer %s.wrongsecretwrongsecretwrong" % cfg.get("agent_id", "")})
 check("错误密钥上报被拒绝（401）", code == 401, code)
+
+
+# MySQL 握手包版本解析：即使需要登录也应能免密读到服务端版本。
+class _HandshakeSocket(object):
+    def __init__(self, data):
+        self.data = data
+
+    def settimeout(self, *a):
+        pass
+
+    def recv(self, n):
+        out, self.data = self.data[:n], self.data[n:]
+        return out
+
+    def close(self):
+        pass
+
+
+_loader = importlib.machinery.SourceFileLoader("monitor_agent_probe_test", agent_py)
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+_agent_mod = importlib.util.module_from_spec(_spec)
+_loader.exec_module(_agent_mod)
+_payload = b"\x0a8.0.99-test\x00" + b"\x00" * 24
+_packet = struct.pack("<I", len(_payload))[:3] + b"\x00" + _payload
+_orig_connect, _orig_which, _orig_run = (
+    _agent_mod.socket.create_connection, _agent_mod.which, _agent_mod.run)
+try:
+    _agent_mod.socket.create_connection = lambda *a, **k: _HandshakeSocket(_packet)
+    _agent_mod.which = lambda name: "/usr/bin/mysql"
+    _agent_mod.run = lambda *a, **k: (1, "", "ERROR 1045 (28000): Access denied")
+    _entry = {}
+    _agent_mod._probe_mysql("127.0.0.1", 33060, _entry, [])
+finally:
+    _agent_mod.socket.create_connection, _agent_mod.which, _agent_mod.run = (
+        _orig_connect, _orig_which, _orig_run)
+check("MySQL 握手包可免密读到版本", _entry.get("version") == "8.0.99-test"
+      and _entry.get("auth") == "required", _entry)
 
 # 本机 MySQL 23306：协议探测能读到版本
 mydb = [d for d in data.get("databases") or [] if d.get("engine") == "mysql"]

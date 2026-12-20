@@ -1039,8 +1039,13 @@ def _probe_mysql(host, port, entry, cfg_dbs):
     try:
         s = socket.create_connection((host, port), 3)
         s.settimeout(3)
-        head = s.recv(5)
-        if len(head) >= 5:
+        head = b""
+        while len(head) < 4:
+            chunk = s.recv(4 - len(head))
+            if not chunk:
+                break
+            head += chunk
+        if len(head) == 4:
             n = struct.unpack("<I", head[:3] + b"\x00")[0]
             body = b""
             while len(body) < min(n, 4096):
