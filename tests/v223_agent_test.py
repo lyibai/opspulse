@@ -2,6 +2,7 @@
 Runs the real web server in-process and the real agent as a subprocess (no mocks).
 The local test MySQL on 127.0.0.1:23306 is used when it is up; otherwise that check is skipped.
 Run: python3 -W ignore tests/v223_agent_test.py"""
+import io
 import json
 import os
 import socket
@@ -213,7 +214,13 @@ for name, needle in (("install.sh", b"--server"), ("monitor_agent.py", b"VERSION
     code, raw = http("GET", BASE + "/agent/" + name)
     check("下载 /agent/%s" % name, code == 200 and needle in raw, (code, raw[:80]))
 code, raw = http("GET", BASE + "/agent/offline.tar.gz")
-check("下载离线包", code == 200 and raw[:2] == b"\x1f\x8b", (code, raw[:20]))
+names = []
+if code == 200 and raw[:2] == b"\x1f\x8b":
+    import tarfile as _tarfile
+    with _tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as _tf:
+        names = _tf.getnames()
+check("下载离线包（含中文安装说明）", code == 200 and raw[:2] == b"\x1f\x8b"
+      and "monitor-agent/安装说明.txt" in names, (code, raw[:20], names))
 conn = mdb.connect()
 view = hostagent.overview(conn, BASE)
 conn.close()

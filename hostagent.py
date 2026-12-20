@@ -680,7 +680,7 @@ def offline_package(base_url):
     files = [("monitor_agent.py", "monitor_agent.py"), ("install.sh", "agent-install.sh"),
              ("install.ps1", "agent-install.ps1")]
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, encoding="utf-8") as tar:
         for src, dst in files:
             data = agent_file(src)
             if data is None:
