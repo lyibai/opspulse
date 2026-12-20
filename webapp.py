@@ -36,6 +36,7 @@ import apiadmin
 import licensing
 import ai
 import aiops
+import autoai
 import alerts
 import baseline
 import branding
@@ -79,6 +80,7 @@ import restorecheck
 import scim
 import ha
 import traces
+import tuning
 import tenants
 import monitor_db as mdb
 import netcli
@@ -107,6 +109,15 @@ def enforce_tenant_admin(user, path, method):
 
 STATIC_DIR = os.path.join(mdb.BASE_DIR, "static")
 STATIC_CACHE = {}                       # path -> ((mtime, size), bytes, gzip bytes, etag)
+# 2.50: /api/latest 短缓存（按可见范围分别缓存）+ ETag。任何修改类请求都会清空；多副本部署时最多晚 LATEST_TTL 秒。
+LATEST_CACHE = {}                       # scope key -> (expires, body bytes, etag)
+LATEST_TTL = 10
+LATEST_LOCK = threading.Lock()
+
+
+def latest_cache_clear():
+    with LATEST_LOCK:
+        LATEST_CACHE.clear()
 GZIP_MIN = 1024
 GZIP_TYPES = ("application/json", "text/html", "text/css", "application/javascript", "text/javascript", "image/svg+xml",
               "text/plain")
@@ -383,6 +394,7 @@ def get_latest(scope=None):
                 if row and row["data"]:
                     last_ok[sid] = row
         cfg, _ = alerts.load_settings(conn)
+        streaks, active = alerts.load_rule_state(conn)
     finally:
         conn.close()
     now = time.time()
@@ -399,7 +411,8 @@ def get_latest(scope=None):
             item["last_ok"] = {"ts": last_ok[s["id"]]["ts"], "data": json.loads(last_ok[s["id"]]["data"])}
         thr = alerts.thresholds_for(cfg, s["id"])
         item["thr"] = {k: thr[k] for k in alerts.METRIC_KEYS}
-        item["alerts"] = alerts.evaluate(s, item if r else None, thr, now)
+        item["alerts"] = alerts.apply_rules(alerts.evaluate(s, item if r else None, thr, now), item if r else None, thr,
+                                            streaks.get(s["id"]), active.get(s["id"]))
         item["watch"] = mdb.watch_of(s)
         item["maint"] = maint.get(s["id"]) or maint.get("*")
         out[s["id"]] = item
@@ -455,12 +468,41 @@ def _sample_series(series, limit):
     return out
 
 
+def _history_buckets(conn, ids, since, now, res):
+    """2.50: overview history per time bucket with the average and the peak of every field (rollup accumulators).
+    Buckets of an hour or more read the hourly summaries (plus the not yet summarised edges); shorter ones read raw."""
+    out = {}
+    for (sid, ts), a in sorted(rollup._collect(conn, "s", ids, since, now + 1, res).items(), key=lambda x: (x[0][0], x[0][1])):
+        vals = a.values()
+        p = {"ts": ts, "ok": 1 if a.ok else 0, "av": round(100.0 * a.ok / a.n, 1) if a.n else None, "mx": {}}
+        for k, (avg, peak) in vals.items():
+            p[k] = avg
+            p["mx"][k] = peak
+        p.setdefault("mem_pct", 0)
+        p.setdefault("load1", 0)
+        p.setdefault("disk_pct", "?")
+        out.setdefault(sid, []).append(p)
+    return out
+
+
 def get_history(hours=72, server_id=None, scope=None, max_points=0):
     hours = max(1, min(int(hours), 24 * storage.snapshot_days()))
-    since = int(time.time()) - hours * 3600
+    now = int(time.time())
+    since = now - hours * 3600
     conn = mdb.connect()
     try:
         enabled = {s["id"] for s in mdb.list_servers(conn, enabled_only=True) if scope is None or scope.sees(s)}
+        tune = tuning.load(conn)
+        mp = int(max_points or 0)
+        if mp >= 2 and tune["history_peak"]:
+            ids = sorted(i for i in enabled if not server_id or i == server_id)
+            res = max(60, int(tune["collect_interval"]), -(-hours * 3600 // mp))
+            res = -(-res // 60) * 60
+            if tune["history_fast"] and hours > 24:
+                res = max(res, 3600)
+            if res > 3600:
+                res = -(-res // 3600) * 3600
+            return _history_buckets(conn, ids, since, now, res)
         cols = "server_id, ts, ok, m, CASE WHEN m IS NULL THEN data END AS data"   # old rows: full JSON
         if server_id:
             rows = conn.execute("SELECT %s FROM snapshots WHERE server_id=? AND ts>=? ORDER BY ts" % cols,
@@ -774,6 +816,33 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def send_latest(self, u, sc):
+        """2.50: overview data with a short per-scope cache and ETag (switch: 运行与智能 → 概览接口缓存)."""
+        scope_arg = None if sc.platform_admin else sc
+        if not tuning.cached().get("api_cache"):
+            return self.send(200, get_latest(scope_arg))
+        key = "*" if sc.platform_admin else u["username"] + "|" + json.dumps(sc.summary(), sort_keys=True, default=str)
+        now = time.time()
+        with LATEST_LOCK:
+            ent = LATEST_CACHE.get(key)
+        if not ent or ent[0] < now:
+            body = json.dumps(get_latest(scope_arg), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ent = (now + LATEST_TTL, body, '"%s"' % hashlib.sha1(body).hexdigest()[:20])
+            with LATEST_LOCK:
+                if len(LATEST_CACHE) > 500:
+                    LATEST_CACHE.clear()
+                LATEST_CACHE[key] = ent
+        _, body, etag = ent
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "private, no-cache")
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        return self.send(200, body, headers={"ETag": etag}, cache="private, no-cache")
+
     def current_user(self):
         cookies = {}
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -868,7 +937,9 @@ class Handler(BaseHTTPRequestHandler):
                 ai_ready = bool(u["role"] == "admin" and ai.available_for(ai_cfg, u["role"]))
             except Exception:
                 ai_ready = False
+            invs = autoai.list_investigations(conn, keep=keep, limit=30)
             return self.send(200, {"findings": items, "digest": aiops.digest(conn, keep=keep), "ai_ready": ai_ready,
+                                   "investigations": invs, "auto": tuning.public(tuning.load(conn)) if u["role"] == "admin" else None,
                                    "kinds": [{"id": k, "name": v} for k, v in aiops.KIND_LABEL.items()],
                                    "levels": [{"id": k, "name": v} for k, v in aiops.LEVEL_LABEL.items()],
                                    "statuses": [{"id": k, "name": v} for k, v in aiops.STATUS_LABEL.items()]})
@@ -1459,6 +1530,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(500, {"error": "服务器内部错误：%s" % type(e).__name__})
 
     def do_POST(self):
+        latest_cache_clear()                    # 2.50: any change may affect the overview
         if self.path.startswith("/scim/"):
             return self.scim_request("POST")
         try:
@@ -1652,6 +1724,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/session", "/api/login"):
             u = self.current_user()
             term, ai_on, sc, lic, brand, trend_view = "", False, None, None, None, None
+            tune = tuning.DEFAULTS
             if u:
                 conn = mdb.connect()
                 try:
@@ -1667,10 +1740,12 @@ class Handler(BaseHTTPRequestHandler):
                     if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or st.get("grace_days_left") or 0 <= st.get("days_left", 99) <= 30):
                         lic["warn"] = st["error"] or st.get("warn") or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
                                                       if st["over"] else "许可证将在 %d 天后到期" % st["days_left"])
+                    tune = tuning.load(conn)
                 finally:
                     conn.close()
                 sc = self.scope(u).summary()
             return self.send(200, {"auth": bool(u), "version": mdb.VERSION, "terminal": term, "ai": ai_on, "branding": brand, "license": lic,
+                                   "collect_interval": int(tune["collect_interval"]), "ai_stream": bool(tune["ai_stream"]),
                                    "user": {"username": u["username"], "role": u["role"], "mfa": bool(u["totp_enabled"] or u["passkeys"]),
                                             "totp": bool(u["totp_enabled"]), "passkeys": u["passkeys"],
                                             "mfa_policy": u["mfa_policy"], "lang": u.get("lang") or "", "theme": u.get("ui_theme") or "",
@@ -1705,7 +1780,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"available": sso.public(cfg), "bound": [{k: b[k] for k in ("provider", "email", "name",
                                    "created_at", "last_used")} for b in bound], "auth_source": src})
         if path == "/api/latest":
-            return self.send(200, get_latest(None if sc.platform_admin else sc))
+            return self.send_latest(u, sc)
         if path == "/api/screens" or path.startswith("/api/screens/"):
             return self.screens_get(u, sc, path, q)
         if path in ("/api/tickets", "/api/oncall") or path.startswith("/api/tickets/"):
@@ -2062,6 +2137,12 @@ class Handler(BaseHTTPRequestHandler):
                 r["groups"] = sorted(mem.get(r["username"], []), key=lambda x: x["path"])
                 r["all_groups"] = 1 if r["role"] == "admin" else allg.get(r["username"], 1)
             return self.send(200, {"users": rows, "me": u["username"], "tenants": tenant_opts})
+        if path == "/api/admin/tuning":                    # 2.50: 运行与智能设置
+            conn = mdb.connect()
+            try:
+                return self.send(200, tuning.public(tuning.load(conn)))
+            finally:
+                conn.close()
         if path == "/api/admin/settings":
             conn = mdb.connect()
             try:
@@ -2586,6 +2667,23 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
             self.audit(u, "collect_now")
             return self.send(200, {"ok": True, "message": "已通知采集器，约 10 秒内开始采集"})
+        if path == "/api/admin/tuning":
+            conn = mdb.connect()
+            try:
+                cur = tuning.load(conn)
+                try:
+                    new = tuning.clean(cur, data)
+                except mdb.ValidationError as e:
+                    raise HttpError(400, str(e))
+                if new["aiops_auto"]["ai_handle"] or new["ai_investigate"]["enabled"]:
+                    new["run_as"] = u["username"]      # 2.50: automatic AI chats run as the administrator who enabled them
+                tuning.save(conn, new)
+                conn.commit()
+            finally:
+                conn.close()
+            changed = sorted(k for k in new if new[k] != cur.get(k))
+            self.audit(u, "tuning_save", "", "、".join(changed) or "无变化")
+            return self.send(200, {"ok": True, "tuning": tuning.public(new)})
         if path == "/api/admin/settings":
             return self.save_settings(u, data)
         if path.startswith("/api/admin/templates"):
@@ -4693,7 +4791,7 @@ class Handler(BaseHTTPRequestHandler):
             now = int(time.time())
             for r in conn.execute("SELECT server_id, id, os, arch, agent_version, mode, last_seen, revoked FROM agents"):
                 a = dict(r)
-                a["online"] = bool(a["last_seen"] and now - a["last_seen"] <= hostagent.STALE_AFTER and not a["revoked"])
+                a["online"] = bool(a["last_seen"] and now - a["last_seen"] <= hostagent.stale_after() and not a["revoked"])
                 a["ago"] = (now - a["last_seen"]) if a["last_seen"] else None
                 agents[a["server_id"]] = a
             tenant_opts = tenants.options(conn) if sc.platform_admin else []
@@ -5471,7 +5569,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if "alerts" in data:
                     a = data["alerts"] or {}
-                    defaults = alerts.clean_alert_block(a.get("defaults") or {})
+                    defaults = alerts.clean_alert_block(a.get("defaults") or {}, cur=cfg["defaults"])
                     overrides = {}
                     known = {s["id"] for s in mdb.list_servers(conn)}
                     for sid, o in (a.get("overrides") or {}).items():
@@ -6971,6 +7069,7 @@ def watchdog():
             alerts.watchdog_check()
         except Exception as e:
             print("watchdog error:", e, flush=True)
+        autoai.tick()                                         # 2.50: 定时巡检、告警自动调查、合并通知补发（内部不抛异常）
         try:                                                  # 2.34: 日志保留清理与关键字规则
             conn = mdb.connect()
             try:

@@ -1071,7 +1071,7 @@ function agentDialog(s){
     <div class="row2">
       <div class="field"><label>上报方式</label><div class="radio-row">
         <label><input type="radio" name="ag_mode" value="push" checked> 主动推送（服务器能访问平台，推荐）</label>
-        <label><input type="radio" name="ag_mode" value="pull"> 平台拉取（服务器不能外连，平台每 5 分钟来取）</label></div></div>
+        <label><input type="radio" name="ag_mode" value="pull"> 平台拉取（服务器不能外连，平台每个采集周期来取）</label></div></div>
       <div class="field"><label for="ag_port">拉取端口</label><input class="input" id="ag_port" type="number" min="1024" max="65535" value="9100">
         <span class="hint">仅“平台拉取”方式使用，需允许平台访问这个端口</span></div>
     </div>
@@ -1370,7 +1370,16 @@ function render(){
         <div class="thr-grid">${THR_ITEMS.map(it=>`<div class="thr-item"><label>${it.label}</label>${pair('d_'+it.k, d[it.k], it)}</div>`).join('')}
           <div class="thr-item"><label>离线判定</label><div class="thr-pair"><span>连续失败</span><input class="input" type="number" min="1" max="12" id="d_off" value="${d.offline_after}"><span>次才发离线通知</span></div></div>
         </div>
-        <p class="muted" style="font-size:12px;margin-top:10px">页面显示与通知使用同一套阈值。离线在页面上立即显示，通知要等连续失败达到次数，避免网络抖动误报。</p>
+        ${(()=>{ const ps = d.persist || {enabled:true,cpu:2,mem:2,load:2,disk:1,swap:1}, hy = d.hysteresis || {enabled:true,pct:5,load:0.2};
+          const pin = (k, lab) => `<span style="display:inline-flex;align-items:center;gap:4px"><span>${lab}</span><input class="input sm" type="number" min="1" max="30" id="d_ps_${k}" value="${ps[k]||1}" style="width:52px"></span>`;
+          return `<div class="thr-grid tu-grid" style="margin-top:12px">
+          <div class="thr-item"><label><input type="checkbox" id="d_ps_on" ${ps.enabled ? 'checked' : ''}> 持续超限才告警</label>
+            <div class="thr-pair">${pin('cpu','CPU')}${pin('mem','内存')}${pin('load','负载')}${pin('disk','磁盘')}${pin('swap','Swap')}<span>次</span></div></div>
+          <div class="thr-item"><label><input type="checkbox" id="d_hy_on" ${hy.enabled ? 'checked' : ''}> 恢复回差</label>
+            <div class="thr-pair"><span>低于警告值</span><input class="input sm" type="number" min="0" max="50" step="0.5" id="d_hy_pct" value="${hy.pct}"><span>个百分点 · 负载</span>
+            <input class="input sm" type="number" min="0" max="5" step="0.1" id="d_hy_load" value="${hy.load}"><span>倍才算恢复</span></div></div></div>`; })()}
+        <p class="muted" style="font-size:12px;margin-top:10px">页面显示与通知使用同一套阈值。离线在页面上立即显示，通知要等连续失败达到次数，避免网络抖动误报。
+          “持续超限”按采集次数计（1 = 一次超限就告警），未达到次数时页面显示“观察中”；“恢复回差”让已发生的告警在指标回落到阈值以下一定幅度后才恢复，避免在阈值附近反复告警、恢复。</p>
       </div></div>
     <div class="section"><div class="section-head"><h2>按服务器覆盖</h2><span class="muted" style="font-size:12px">留空 = 使用全局默认（灰色数字）</span></div>
       <div class="panel table-wrap"><table class="tbl stack"><thead><tr><th>服务器</th>${THR_ITEMS.slice(0,4).map(it=>`<th>${it.label.replace(/（.*）/,'')}（警告 / 严重）</th>`).join('')}<th>通知</th></tr></thead>
@@ -1428,7 +1437,7 @@ function render(){
           <label class="check"><input type="checkbox" id="n_esc_oncall" ${es.include_oncall ? 'checked' : ''}> 同时通知当前值班人员联系方式中的邮箱</label>
           <p class="hint">每条告警只升级一次；在“告警历史”确认后停止重复与升级提醒，级别变化会重新要求确认。需先启用邮件或 Webhook。</p>
         </div>
-        <p class="muted" style="font-size:12px">保存后才生效；“发送测试”使用已保存的设置。通知由采集器每 5 分钟判断一次；采集器本身停止超过 15 分钟时，由 Web 服务发送“采集服务可能已停止”。每次发送结果记录在操作日志中。</p>
+        <p class="muted" style="font-size:12px">保存后才生效；“发送测试”使用已保存的设置。通知由采集器每个采集周期判断一次；采集器本身停止超过 15 分钟时，由 Web 服务发送“采集服务可能已停止”。每次发送结果记录在操作日志中。</p>
       </div></div>
     <div class="section"><div class="section-head"><h2>可用性周报</h2></div>
       <div class="panel panel-pad">
@@ -1463,6 +1472,11 @@ function collectSettings(){
   const defaults = {};
   THR_ITEMS.forEach(it=>{ defaults[it.k] = [num(q('#d_'+it.k+'_w').value), num(q('#d_'+it.k+'_c').value)]; });
   defaults.offline_after = num(q('#d_off').value);
+  if(q('#d_ps_on')){
+    defaults.persist = {enabled: q('#d_ps_on').checked};
+    ['cpu','mem','load','disk','swap'].forEach(k=>{ defaults.persist[k] = num(q('#d_ps_'+k).value); });
+    defaults.hysteresis = {enabled: q('#d_hy_on').checked, pct: num(q('#d_hy_pct').value), load: num(q('#d_hy_load').value)};
+  }
   const overrides = {};
   T.el.querySelectorAll('input[data-ov]').forEach(inp=>{
     const sid = inp.dataset.ov, k = inp.dataset.k, i = +inp.dataset.i;
@@ -1512,7 +1526,7 @@ M.views.sites = {
       el.__init = true;
       el.innerHTML = `<div class="section-head"><h2>网站与证书检查</h2><span class="badge muted" id="siteCount"></span>
           <div class="tools"><button class="btn primary" type="button" id="addSite">＋ 添加网站</button></div></div>
-        <div class="callout">由监控服务器每 5 分钟访问一次：检查能否打开（状态码 &lt; 400，可选页面关键字）、响应时间，以及 HTTPS 证书是否有效、还剩多少天到期。
+        <div class="callout">由监控服务器每个采集周期访问一次：检查能否打开（状态码 &lt; 400，可选页面关键字）、响应时间，以及 HTTPS 证书是否有效、还剩多少天到期。
           网站异常要连续失败达到“离线判定”次数（告警与通知页）才通知；证书按下方天数提醒。结果显示在监控总览，并计入周报。</div>
         <div class="panel table-wrap" id="siteTable"></div>`;
       el.querySelector('#addSite').addEventListener('click', ()=>siteForm(null));
@@ -1939,7 +1953,12 @@ M.views.aiops = {
             <span class="muted" style="font-size:12px">平台按规则持续巡检并给出证据、根因候选和建议动作；管理员可勾选部分发现交给 AI 处理，立即巡检后也会自动处理新发现</span>
           </div>
           <div id="aoAiBanner"></div>
+          <div class="muted" id="aoAutoLine" style="font-size:12px;margin:0 0 8px"></div>
           <div id="aoList"></div></div>
+        <div class="section" id="aoInvSec" hidden>
+          <div class="section-head"><h2>告警自动调查</h2>
+            <span class="muted" style="font-size:12px">告警触发后由 AI 用只读工具查看现场给出的结论，同时作为通知发出</span></div>
+          <div class="panel table-wrap" id="aoInv"></div></div>
         <div class="section">
           <div class="section-head"><h2>SLO 与错误预算</h2>
             <span class="muted" style="font-size:12px">按窗口统计可用率；预算用尽表示这个周期已不能再按目标坏下去</span>
@@ -2010,6 +2029,21 @@ async function loadAiops(){
     ['严重', (f.by_level || {}).crit || 0], ['注意', (f.by_level || {}).warn || 0],
     ['待处理', f.live || 0], ['活动告警', al.active || 0], ['未确认', al.unacked || 0]
   ].map(x=>`<div class="stat"><b>${x[1]}</b><span>${x[0]}</span></div>`).join('');
+  const au = r.auto;
+  AO.el.querySelector('#aoAutoLine').innerHTML = au ? (au.aiops_auto.enabled
+    ? `<span>自动巡检：每 ${au.aiops_auto.minutes} 分钟一次</span>${au.aiops_auto.notify ? '<span>新的严重问题会发通知</span>' : ''}${au.aiops_auto.ai_handle ? '<span>新发现交给 AI 分析</span>' : ''}`.replace(/<\/span><span>/g, '</span> · <span>')
+    : '<span>自动巡检已关闭</span>') + ' · <a href="#/tuning">在“运行与智能”中调整</a>' : '';
+  const inv = r.investigations || [];
+  AO.el.querySelector('#aoInvSec').hidden = !inv.length && !(au && au.ai_investigate.enabled);
+  const INV_ST = {running:['info','调查中'], done:['ok','已完成'], failed:['warn','未完成']};
+  AO.el.querySelector('#aoInv').innerHTML = inv.length ? `<table class="tbl"><thead><tr><th>时间</th><th>告警</th><th>状态</th><th>结论</th></tr></thead><tbody>${
+    inv.map(x=>{ const st = INV_ST[x.status] || ['muted', x.status];
+      return `<tr><td data-l="时间" class="nowrap">${esc(M.fmtFull(x.ts))}</td>
+        <td data-l="告警"><b>${esc(x.server_name || x.server_id)}</b><span class="sub">${esc(x.message)}</span></td>
+        <td data-l="状态"><span class="badge ${st[0]}">${esc(st[1])}</span></td>
+        <td data-l="结论"><div style="white-space:pre-wrap;max-width:560px">${esc(x.summary || '')}</div>
+          ${x.chat_id && x.owner === M.ME.username ? `<a class="link-btn" href="#/ai?c=${esc(x.chat_id)}">查看过程</a>` : ''}</td></tr>`; }).join('')
+  }</tbody></table>` : '<div class="panel-pad muted">暂无调查记录。开启后，新触发的告警会自动交给 AI 调查。</div>';
   const items = r.findings || [];
   AO.items = items;
   AO.aiReady = !!(r.ai_ready && M.isAdmin());
@@ -2882,7 +2916,7 @@ function haRender(){
         <details class="dev-more"><summary>离线安装（服务器不能访问外网）</summary>
           <pre class="mono db-example">${esc((HAU.install.offline || '').replace(/__TOKEN__/g, '<令牌>'))}</pre></details>
         <div class="callout" style="margin-top:10px">Agent 只读采集，不需要给平台开 SSH 账号或数据库只读账号；采集结果用 HTTPS 上报（失败时本地暂存、恢复后补发）。
-          拉取模式由平台每 5 分钟来取一次，请只在可信网络 / VPN 内使用，并在防火墙上限制来源地址。</div>
+          拉取模式由平台每个采集周期来取一次，请只在可信网络 / VPN 内使用，并在防火墙上限制来源地址。</div>
       </div></div>
     <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
       <div class="panel table-wrap"><table class="tbl stack">
@@ -4344,6 +4378,77 @@ function editReport(def){
   };
   dlg.body.querySelector('#rp_freq').addEventListener('change', sync);
   sync();
+}
+
+/* ============================== 运行与智能（2.50） ============================== */
+const TUN = {el:null, cfg:null};
+function fmtSec(n){ return n < 60 ? n + ' 秒' : n % 3600 === 0 ? (n / 3600) + ' 小时' : (n / 60) + ' 分钟'; }
+M.views.tuning = {
+  async enter(el){
+    TUN.el = el;
+    const r = await guard(()=>M.api('/api/admin/tuning'));
+    if(!r) return;
+    TUN.cfg = r;
+    renderTuning();
+  }
+};
+function renderTuning(){
+  const c = TUN.cfg, o = c.options || {intervals:[c.collect_interval], aiops_minutes:[c.aiops_auto.minutes]};
+  const sw = (id, on, label) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+  const opt = (list, cur) => list.map(n=>`<option value="${n}" ${n === cur ? 'selected' : ''}>${fmtSec(n)}</option>`).join('');
+  const optMin = (list, cur) => list.map(n=>`<option value="${n}" ${n === cur ? 'selected' : ''}>${fmtSec(n * 60)}</option>`).join('');
+  const num = (id, v, min, max, step) => `<input class="input sm" type="number" id="${id}" min="${min}" max="${max}" step="${step || 1}" value="${v}">`;
+  const row = (title, body, note) => `<div class="thr-item"><label>${title}</label><div class="thr-pair">${body}</div>${note ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${note}</p>` : ''}</div>`;
+  const ai = c.ai_investigate, ag = c.aiops_auto, ng = c.notify_group;
+  TUN.el.innerHTML = `
+    <div class="section"><div class="section-head"><h2>采集</h2></div><div class="panel panel-pad"><div class="thr-grid tu-grid">
+      ${row('采集周期', `<select class="input sm" id="tu_iv">${opt(o.intervals, c.collect_interval)}</select>`,
+        '采集服务约 30 秒内按新周期运行。周期越短，数据越及时，被监控主机和数据库的负担也越大。')}
+      ${row('CPU 口径', `<select class="input sm" id="tu_cpu"><option value="avg" ${c.cpu_mode === 'avg' ? 'selected' : ''}>两次采集之间的平均值</option>
+        <option value="instant" ${c.cpu_mode === 'instant' ? 'selected' : ''}>采集瞬间 1 秒的值</option></select>`,
+        '平均值反映整个采集周期内的实际占用，不会漏掉两次采集之间的高峰，也不会被瞬时尖峰误报。')}
+      ${row('SSH 连接复用', `${sw('tu_ssh', c.ssh_reuse, '启用')}<span>空闲保留</span>${num('tu_sshp', c.ssh_persist, 30, 3600)}<span>秒</span>`,
+        '复用已建立的 SSH 连接，省去每轮握手，适合采集周期较短、对象较多的场景。')}
+    </div></div></div>
+    <div class="section"><div class="section-head"><h2>页面与接口</h2></div><div class="panel panel-pad"><div class="thr-grid tu-grid">
+      ${row('历史曲线保留峰值', sw('tu_peak', c.history_peak, '启用'), '长时间范围的曲线按时间段取平均值，同时保留该段的峰值，缩小后不会丢失尖峰。')}
+      ${row('长时间范围快速加载', sw('tu_fast', c.history_fast, '启用'), '超过 24 小时的历史直接读取小时汇总，加载更快。')}
+      ${row('概览接口缓存', sw('tu_cache', c.api_cache, '启用'), '数据没有变化时浏览器直接使用本地副本，减少流量和等待。')}
+      ${row('AI 回答逐字显示', sw('tu_stream', c.ai_stream, '启用'), '边生成边显示；模型服务商不支持时自动改为整段显示。')}
+    </div></div></div>
+    <div class="section"><div class="section-head"><h2>智能分析</h2></div><div class="panel panel-pad"><div class="thr-grid tu-grid">
+      ${row('磁盘容量预测', `${sw('tu_fc', c.forecast.enabled, '启用')}<span>预计</span>${num('tu_fcd', c.forecast.days, 1, 90)}<span>天内写满时提醒</span>`,
+        '按近 7 天磁盘使用的增长趋势估算写满时间，不到 2 天为严重。')}
+      ${row('偏离基线检测', `${sw('tu_an', c.anomaly.enabled, '启用')}<span>超出同时段均值</span>${num('tu_ans', c.anomaly.sigma, 1.5, 10, 0.5)}<span>倍标准差，且至少</span>${num('tu_and', c.anomaly.min_delta, 1, 100)}<span>个百分点</span>`,
+        '与过去 7 天同一小时比较 CPU 和内存，未到告警阈值也能发现异常升高。')}
+      ${row('AI 自动巡检', `${sw('tu_ag', ag.enabled, '启用')}<span>每</span><select class="input sm" id="tu_agm">${optMin(o.aiops_minutes, ag.minutes)}</select>
+        ${sw('tu_agn', ag.notify, '发现严重问题时通知')}${sw('tu_agh', ag.ai_handle, '交给 AI 分析')}`,
+        '按周期自动执行智能运维扫描（与“立即扫描”相同）；交给 AI 分析会消耗模型调用额度。')}
+      ${row('告警自动调查', `${sw('tu_ai', ai.enabled, '启用')}${sw('tu_ai_crit', ai.levels.indexOf('crit') >= 0, '严重')}${sw('tu_ai_warn', ai.levels.indexOf('warn') >= 0, '警告')}
+        <span>每天最多</span>${num('tu_ail', ai.daily_limit, 1, 500)}<span>次</span>`,
+        '告警发生时由 AI 用只读工具查看现场，结论记录在“智能运维 → 告警自动调查”并作为通知发出。需要先在系统设置里配置 AI。' +
+        (c.run_as ? '<br>自动 AI 对话的运行账号：' + esc(c.run_as) + '（最近一次开启相关开关的管理员）' : '<br>保存后，自动 AI 对话以你的身份运行。'))}
+      ${row('通知合并', `${sw('tu_ng', ng.enabled, '启用')}<span>等待</span>${num('tu_ngm', ng.minutes, 1, 30)}<span>分钟合并发送</span>${sw('tu_ngc', ng.crit_now, '严重告警立即发送')}`,
+        '短时间内的多条告警合并成一条通知，减少打扰。')}
+    </div></div></div>
+    <div class="tools" style="margin:12px 0"><button class="btn primary" type="button" id="tu_save">保存</button></div>`;
+  TUN.el.querySelector('#tu_save').addEventListener('click', e=>saveTuning(e.target));
+}
+async function saveTuning(btn){
+  const q = id => TUN.el.querySelector('#' + id), on = id => q(id).checked, n = id => Number(q(id).value);
+  const levels = []; if(on('tu_ai_crit')) levels.push('crit'); if(on('tu_ai_warn')) levels.push('warn');
+  const body = {collect_interval:n('tu_iv'), cpu_mode:q('tu_cpu').value, ssh_reuse:on('tu_ssh'), ssh_persist:n('tu_sshp'),
+    history_peak:on('tu_peak'), history_fast:on('tu_fast'), api_cache:on('tu_cache'), ai_stream:on('tu_stream'),
+    forecast:{enabled:on('tu_fc'), days:n('tu_fcd')}, anomaly:{enabled:on('tu_an'), sigma:n('tu_ans'), min_delta:n('tu_and')},
+    aiops_auto:{enabled:on('tu_ag'), minutes:n('tu_agm'), notify:on('tu_agn'), ai_handle:on('tu_agh')},
+    ai_investigate:{enabled:on('tu_ai'), levels:levels.length ? levels : ['crit'], daily_limit:n('tu_ail')},
+    notify_group:{enabled:on('tu_ng'), minutes:n('tu_ngm'), crit_now:on('tu_ngc')}};
+  const r = await guard(()=>M.api('/api/admin/tuning', body), btn);
+  if(!r) return;
+  TUN.cfg = r.tuning; renderTuning();
+  if(M.setCollectInterval) M.setCollectInterval(r.tuning.collect_interval);
+  if(M.refresh) M.refresh();
+  M.toast('已保存');
 }
 
 })();

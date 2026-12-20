@@ -34,6 +34,7 @@ from email.utils import formataddr
 import branding
 import monitor_db as mdb
 import tenants
+import tuning
 
 STALE_AFTER = 15 * 60
 LEVELS = ("crit", "warn", "info")
@@ -47,7 +48,12 @@ DEFAULT_ALERTS = {
     "load": [1.0, 2.0],       # × CPU cores
     "swap": [50, 80],         # % (only when swap exists)
     "offline_after": 2,       # consecutive failed collections before an offline notification
+    # 2.50: an over-threshold value must last this many consecutive collections before it alerts (1 = at once)
+    "persist": {"enabled": True, "cpu": 2, "mem": 2, "load": 2, "disk": 1, "swap": 1},
+    # 2.50: an active alert clears only once the value is this far below the warning threshold (stops flapping)
+    "hysteresis": {"enabled": True, "pct": 5, "load": 0.2},
 }
+PERSIST_KEYS = ("cpu", "mem", "load", "disk", "swap")
 DEFAULT_NOTIFY = {
     "enabled": False,
     "levels": ["crit"],             # which levels send notifications
@@ -98,8 +104,45 @@ def _pair(v, lo, hi, name):
     return [round(w, 2), round(c, 2)]
 
 
-def clean_alert_block(d, partial=False):
-    """Validate a thresholds dict. partial=True for per-server overrides (only given keys)."""
+def _clean_persist(d, cur):
+    out = copy.deepcopy(cur or DEFAULT_ALERTS["persist"])
+    if not isinstance(d, dict):
+        return out
+    if "enabled" in d:
+        out["enabled"] = bool(d["enabled"])
+    for k in PERSIST_KEYS:
+        if k in d and d[k] not in (None, ""):
+            try:
+                n = int(d[k])
+            except (TypeError, ValueError):
+                n = 0
+            if not 1 <= n <= 30:
+                raise mdb.ValidationError("持续次数需在 1~30 之间")
+            out[k] = n
+    return out
+
+
+def _clean_hyst(d, cur):
+    out = copy.deepcopy(cur or DEFAULT_ALERTS["hysteresis"])
+    if not isinstance(d, dict):
+        return out
+    if "enabled" in d:
+        out["enabled"] = bool(d["enabled"])
+    for k, hi, name in (("pct", 50, "恢复回差"), ("load", 5, "负载恢复回差")):
+        if k in d and d[k] not in (None, ""):
+            try:
+                v = float(d[k])
+            except (TypeError, ValueError):
+                v = -1
+            if not 0 <= v <= hi:
+                raise mdb.ValidationError("%s需在 0~%g 之间" % (name, hi))
+            out[k] = round(v, 2)
+    return out
+
+
+def clean_alert_block(d, partial=False, cur=None):
+    """Validate a thresholds dict. partial=True for per-server overrides (only given keys).
+    cur: the stored defaults; persist / hysteresis keep their stored values when the form does not send them."""
     names = {"cpu": "CPU", "mem": "内存", "disk": "磁盘", "load": "负载倍数", "swap": "Swap"}
     out = {}
     for k in METRIC_KEYS:
@@ -118,8 +161,11 @@ def clean_alert_block(d, partial=False):
             raise mdb.ValidationError("离线判定次数需在 1~12 之间")
         out["offline_after"] = n
     if not partial:
+        cur = cur or {}
+        out["persist"] = _clean_persist(d.get("persist"), cur.get("persist"))
+        out["hysteresis"] = _clean_hyst(d.get("hysteresis"), cur.get("hysteresis"))
         for k, v in DEFAULT_ALERTS.items():
-            out.setdefault(k, v)
+            out.setdefault(k, copy.deepcopy(v))
     return out
 
 
@@ -263,7 +309,7 @@ def evaluate(server, snap, thr, now=None):
     if not snap or not snap.get("ts"):
         return [{"key": "pending", "lv": "info", "t": "已加入监控，等待首次采集"}]
     d = snap.get("data") or {}
-    if now - snap["ts"] > STALE_AFTER:
+    if now - snap["ts"] > tuning.stale_after():
         out.append({"key": "stale", "lv": "warn", "t": "已 %d 分钟没有新数据，采集服务可能停止" % ((now - snap["ts"]) // 60)})
     if not snap.get("ok"):
         out.append({"key": "offline", "lv": "crit", "t": "采集失败：" + (snap.get("error") or "未知错误")})
@@ -386,6 +432,108 @@ def device_alerts(d):
     return out
 
 
+# ------------------------------------------------------------------ 2.50: persistence and hysteresis
+def metric_base(key):
+    """'cpu' / 'mem' / 'load' / 'swap' / 'disk' for threshold alerts, None for every other alert key."""
+    if key in ("cpu", "mem", "load", "swap"):
+        return key
+    if key.startswith("disk:"):
+        return "disk"
+    return None
+
+
+def metric_value(data, key):
+    """The value a threshold alert compares (for the hysteresis check)."""
+    d = data or {}
+    base = metric_base(key)
+    if base == "cpu":
+        return _pct(d.get("cpu_pct"))
+    if base == "mem":
+        return _pct(d.get("mem_pct"))
+    if base == "swap":
+        return _pct(d.get("swap_pct")) if d.get("swap_total") else None
+    if base == "load":
+        try:
+            return float(d.get("load1") or 0) / max(1, int(d.get("cpus") or 1))
+        except (TypeError, ValueError):
+            return None
+    if base == "disk":
+        mount = key[5:]
+        disks = d.get("disks") or ([{"mount": "/", "pct": d.get("disk_pct")}] if d.get("disk_pct") else [])
+        for dk in disks:
+            if str(dk.get("mount")) == mount:
+                return _pct(dk.get("pct"))
+    return None
+
+
+def load_rule_state(conn, sids=None):
+    """(streaks, active): streaks {sid: {key: n}}, active {sid: {key: (level, message)}} in two queries."""
+    streaks, active = {}, {}
+    for r in conn.execute("SELECT server_id, key, n FROM alert_streak"):
+        streaks.setdefault(r["server_id"], {})[r["key"]] = int(r["n"])
+    for r in conn.execute("SELECT server_id, key, level, message FROM alert_state"):
+        active.setdefault(r["server_id"], {})[r["key"]] = (r["level"], r["message"] or "")
+    if sids is not None:
+        streaks = {k: v for k, v in streaks.items() if k in sids}
+        active = {k: v for k, v in active.items() if k in sids}
+    return streaks, active
+
+
+def update_streaks(conn, sid, snap, evaluated):
+    """Count consecutive collections per threshold alert. A snapshot is counted once, however often this runs."""
+    if not snap or not snap.get("ts") or not snap.get("ok"):
+        return
+    ts = int(snap["ts"])
+    rows = {r["key"]: (int(r["n"]), int(r["ts"])) for r in
+            conn.execute("SELECT key, n, ts FROM alert_streak WHERE server_id=?", (sid,))}
+    over = {a["key"] for a in evaluated if metric_base(a["key"]) and a["lv"] in ("warn", "crit")}
+    for key in over:
+        n, last = rows.get(key, (0, 0))
+        if ts > last:
+            conn.execute("INSERT OR REPLACE INTO alert_streak(server_id, key, n, ts) VALUES(?,?,?,?)",
+                         (sid, key, n + 1, ts))
+    for key, (_n, last) in rows.items():
+        if key not in over and ts > last:
+            conn.execute("DELETE FROM alert_streak WHERE server_id=? AND key=?", (sid, key))
+
+
+def apply_rules(evaluated, snap, thr, streak=None, active=None):
+    """Turn raw threshold results into effective alerts.
+    - persistence: an alert that has not lasted `persist[metric]` collections becomes info 「观察中 n/N」;
+    - hysteresis: an active alert whose value dropped below the threshold but not yet by the margin stays active."""
+    streak, active = streak or {}, active or {}
+    per = thr.get("persist") or {}
+    hy = thr.get("hysteresis") or {}
+    out, seen = [], set()
+    for a in evaluated:
+        base = metric_base(a["key"])
+        seen.add(a["key"])
+        if base and per.get("enabled") and a["lv"] in ("warn", "crit") and a["key"] not in active:
+            need = max(1, int(per.get(base) or 1))
+            n = int(streak.get(a["key"]) or 0)
+            if n < need:
+                a = dict(a, lv="info", t="%s（观察中 %d/%d 次）" % (a["t"], n, need), pending=[n, need], raw_lv=a["lv"])
+        out.append(a)
+    if hy.get("enabled") and snap and snap.get("ok"):
+        data = snap.get("data") or {}
+        for key, (level, message) in active.items():
+            base = metric_base(key)
+            if not base or key in seen or level not in ("warn", "crit"):
+                continue
+            if base in (thr.get("off") or []):
+                continue
+            v = metric_value(data, key)
+            try:
+                warn = float((thr.get(base) or [None])[0])
+            except (TypeError, ValueError):
+                continue
+            margin = float(hy.get("load" if base == "load" else "pct") or 0)
+            if v is not None and margin > 0 and v > warn - margin:
+                msg = message if "（恢复回差内）" in message else message + "（恢复回差内）"
+                out.append({"key": key, "lv": level, "t": msg, "held": True})
+    return out
+
+
 # ------------------------------------------------------------------ notification engine
 def _consecutive_failures(conn, sid, n):
     rows = conn.execute("SELECT ok FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT ?", (sid, n)).fetchall()
@@ -474,11 +622,19 @@ def run_notifications(now=None):
         latest = _latest(conn)
         state = {(r["server_id"], r["key"]): dict(r) for r in conn.execute("SELECT * FROM alert_state")}
         current = {}
+        active_by_sid = {}
+        for (sid0, key0), st0 in state.items():
+            active_by_sid.setdefault(sid0, {})[key0] = (st0["level"], st0["message"] or "")
         for sid, s in servers.items():
+            thr = thresholds_for(alerts_cfg, sid)
+            snap = latest.get(sid)
+            raw = evaluate(s, snap, thr, now)
+            update_streaks(conn, sid, snap, raw)
             if not s.get("notify", 1):
                 continue
-            thr = thresholds_for(alerts_cfg, sid)
-            for a in evaluate(s, latest.get(sid), thr, now):
+            streak = {r["key"]: int(r["n"]) for r in
+                      conn.execute("SELECT key, n FROM alert_streak WHERE server_id=?", (sid,))}
+            for a in apply_rules(raw, snap, thr, streak, active_by_sid.get(sid)):
                 if a["lv"] == "info" or a["key"] == "stale":          # stale is handled by the watchdog
                     continue
                 if a["key"] == "offline" and _consecutive_failures(conn, sid, thr["offline_after"]) < thr["offline_after"]:
@@ -591,11 +747,78 @@ def run_notifications(now=None):
             tickets.from_alerts(fired, resolved, {k: v.get("name", k) for k, v in servers.items()})
         except Exception as e:                     # a ticket problem must never stop alerting
             print("tickets from alerts:", type(e).__name__, e, flush=True)
-    if events and ncfg["enabled"]:
-        send_event_batch(ncfg, events, servers, now)
+    if ncfg["enabled"]:
+        grp_cfg = tuning.load().get("notify_group") or {}
+        if grp_cfg.get("enabled"):
+            group_events(events, servers, now, grp_cfg, ncfg)
+        elif events:
+            send_event_batch(ncfg, events, servers, now)
     if escalations and ncfg["enabled"]:
         send_event_batch(esc_cfg, escalations, servers, now)
     return events + escalations
+
+
+# ------------------------------------------------------------------ 2.50 notification merge window
+def group_events(events, servers, now, grp_cfg, ncfg):
+    """Hold notifications for grp_cfg["minutes"] and send them as one message. A critical alert goes out at once
+    (with everything held) when crit_now is set. An alert that fires and recovers inside the window is dropped."""
+    conn = mdb.connect()
+    try:
+        for kind, sid, a in events:
+            s = servers.get(sid) or {}
+            conn.execute("INSERT INTO notify_queue(ts, kind, server_id, alert, server) VALUES(?,?,?,?,?)",
+                         (now, kind, sid, json.dumps(a, ensure_ascii=False),
+                          json.dumps({"name": s.get("name") or sid, "tenant_id": int(s.get("tenant_id") or 0)},
+                                     ensure_ascii=False)))
+        conn.commit()
+    finally:
+        conn.close()
+    urgent = bool(grp_cfg.get("crit_now", True)) and any(e[0] != "resolve" and e[2].get("lv") == "crit" for e in events)
+    return flush_notify_queue(now, grp_cfg, ncfg, force=urgent)
+
+
+def flush_notify_queue(now=None, grp_cfg=None, ncfg=None, force=False):
+    """Send what has waited long enough (or everything when force / the window was switched off). Safe to call from
+    the collector and the web process: rows are claimed in one transaction."""
+    now = int(now or time.time())
+    conn = mdb.connect()
+    try:
+        if grp_cfg is None:
+            grp_cfg = tuning.load(conn).get("notify_group") or {}
+        if ncfg is None:
+            _, ncfg = load_settings(conn)
+        wait = int(grp_cfg.get("minutes") or 2) * 60
+        first = conn.execute("SELECT MIN(ts) FROM notify_queue").fetchone()[0]
+        if first is None or not (force or not grp_cfg.get("enabled") or now - int(first) >= wait):
+            return []
+        rows = [dict(r) for r in conn.execute("SELECT * FROM notify_queue ORDER BY id")]
+        cur = conn.execute("DELETE FROM notify_queue WHERE id<=?", (rows[-1]["id"],))
+        conn.commit()
+        if cur.rowcount != len(rows):           # another process took (some of) them first and sends them
+            return []
+    finally:
+        conn.close()
+    if not ncfg.get("enabled"):
+        return []
+    events, servers = [], {}
+    for r in rows:
+        try:
+            a = json.loads(r["alert"])
+            servers[r["server_id"]] = json.loads(r["server"] or "{}")
+        except ValueError:
+            continue
+        events.append((r["kind"], r["server_id"], a))
+    fired = {(sid, a.get("key")) for kind, sid, a in events if kind == "fire"}
+    gone = {(sid, a.get("key")) for kind, sid, a in events if kind == "resolve"} & fired
+    events = [e for e in events if (e[1], e[2].get("key")) not in gone]
+    if not events:
+        return []
+    title, lines, stamp = format_events(events, servers, ncfg, now)
+    if gone:
+        lines.append("另有 %d 条告警在 %d 分钟合并窗口内已恢复，未单独通知" % (len(gone), max(1, wait // 60)))
+    if {int((v or {}).get("tenant_id") or 0) for v in servers.values()} == {0}:
+        return send(ncfg, title, lines, stamp)
+    return send_event_batch(ncfg, events, servers, now)
 
 
 def send_event_batch(ncfg, events, servers, now):
@@ -665,7 +888,7 @@ def watchdog_check(now=None):
         flagged = mdb.get_meta(conn, "collector_down_since")
         if not last:
             return None
-        down = now - last > STALE_AFTER
+        down = now - last > tuning.stale_after()
         if down and not flagged:
             mdb.set_meta(conn, "collector_down_since", str(now))
             conn.commit()

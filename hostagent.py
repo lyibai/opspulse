@@ -36,13 +36,23 @@ import urllib.request
 
 import monitor_db as mdb
 import logstore
+import tuning
 import vault
 
 AGENT_DIR = os.path.join(mdb.BASE_DIR, "agent")
-AGENT_VERSION = "2.47.1"
-DEFAULT_INTERVAL = 300                  # 与采集器一致：5 分钟
-MIN_STORE_GAP = 120                     # 同一台机器两次上报间隔更短时只保留一条快照
+AGENT_VERSION = "2.50.0"
+DEFAULT_INTERVAL = 300                  # 旧版默认值；2.50 起上报间隔跟随采集周期，见 interval()
+MIN_STORE_GAP = 50                      # 同一台机器两次上报间隔更短时只保留一条快照（Agent 最短 60 秒一次）
 STALE_AFTER = 2 * DEFAULT_INTERVAL + 60
+
+
+def interval():
+    return tuning.agent_interval()
+
+
+def stale_after():
+    """Agent 超过 2 个上报周期加 60 秒没有联系算离线，至少 11 分钟（与旧版一致）。"""
+    return max(STALE_AFTER, 2 * interval() + 60)
 MAX_REPORT_COMPRESSED = 2 * 1024 * 1024
 MAX_REPORT_JSON = 1200 * 1024
 MAX_BODY_READ = 2000 * 1024
@@ -303,7 +313,7 @@ def enroll(conn, token, payload, ip):
                   _hash(secret), sealed, now))
     conn.commit()
     return {"agent_id": agent_id, "secret": secret, "server_id": sid, "name": name, "mode": mode,
-            "interval": DEFAULT_INTERVAL, "pull_port": pull_port, "version": AGENT_VERSION,
+            "interval": interval(), "pull_port": pull_port, "version": AGENT_VERSION,
             "watch": {"services": [], "containers": []}, "log_targets": logstore.targets_for_server(conn, sid)}
 
 
@@ -413,7 +423,7 @@ def report(conn, agent, server, payload, ip):
             conn.execute("UPDATE servers SET host=?, updated_at=? WHERE id=?", (ip, now, server["id"]))
     conn.commit()
     return {"ok": True, "stored": stored, "server_id": server["id"], "name": server["name"],
-            "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server), "version": AGENT_VERSION,
+            "interval": interval(), "watch": mdb.watch_of(server), "version": AGENT_VERSION,
             "log_targets": _enabled_log_targets(conn, server["id"]),
             "logs_accepted": log_result["accepted"], "logs_skipped": log_result["skipped"]}
 
@@ -422,7 +432,7 @@ def pull_config(agent, server, conn=None):
     own = conn is None
     conn = conn or mdb.connect()
     try:
-        return {"ok": True, "interval": DEFAULT_INTERVAL, "watch": mdb.watch_of(server),
+        return {"ok": True, "interval": interval(), "watch": mdb.watch_of(server),
                 "server_id": server["id"], "name": server["name"], "version": AGENT_VERSION,
                 "mode": agent.get("mode") or "push", "log_targets": _enabled_log_targets(conn, server["id"])}
     finally:
@@ -495,17 +505,17 @@ def maybe_mark_offline(c, server, now):
     """推送模式的 Agent 由它自己写快照；超过 2 个周期没有上报时补一条失败快照，离线告警照常工作。"""
     last = c.execute("SELECT ts, ok, error FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
                      (server["id"],)).fetchone()
-    if last and now - last["ts"] < DEFAULT_INTERVAL - 30:
+    if last and now - last["ts"] < interval() - 30:
         return None                                   # 一个周期内只判断一次
     last_ok = c.execute("SELECT ts FROM snapshots WHERE server_id=? AND ok=1 ORDER BY ts DESC LIMIT 1",
                         (server["id"],)).fetchone()
     if last_ok:
-        if now - last_ok["ts"] <= STALE_AFTER:
+        if now - last_ok["ts"] <= stale_after():
             return None
         msg = "Agent 未上报（最近一次 %d 分钟前）" % int((now - last_ok["ts"]) / 60)
     else:
         created = server.get("created_at") or now
-        if now - created <= STALE_AFTER:
+        if now - created <= stale_after():
             return None
         msg = "Agent 已接入，但还没有上报任何数据"
     if last and not last["ok"] and "Agent 未上报" not in (last["error"] or ""):
@@ -533,7 +543,7 @@ def agent_status(server):
     ago = now - (a.get("last_seen") or 0)
     if not a.get("last_seen"):
         return False, "Agent 已注册，还没有上报过数据"
-    if ago > STALE_AFTER:
+    if ago > stale_after():
         return False, "Agent 已 %d 分钟没有上报（上次 %s）" % (ago // 60, time.strftime(
             "%m-%d %H:%M", time.localtime(a["last_seen"])))
     ver = a.get("agent_version") or "?"
@@ -550,11 +560,11 @@ def overview(conn, base_url):
     for a in _agent_rows(conn):
         a.pop("secret_hash", None)
         a.pop("secret_enc", None)
-        a["online"] = bool(a.get("last_seen") and now - a["last_seen"] <= STALE_AFTER and not a.get("revoked"))
+        a["online"] = bool(a.get("last_seen") and now - a["last_seen"] <= stale_after() and not a.get("revoked"))
         a["ago"] = (now - a["last_seen"]) if a.get("last_seen") else None
         agents.append(a)
     return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url),
-            "interval": DEFAULT_INTERVAL, "stale_after": STALE_AFTER, "version": AGENT_VERSION,
+            "interval": interval(), "stale_after": stale_after(), "version": AGENT_VERSION,
             "downloads": {"script": (base_url or "") + "/agent/monitor_agent.py",
                           "linux": (base_url or "") + "/agent/install.sh",
                           "windows": (base_url or "") + "/agent/install.ps1",

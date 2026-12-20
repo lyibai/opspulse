@@ -32,9 +32,10 @@ DB_PATH = os.environ.get("MONITOR_DB", os.path.join(BASE_DIR, "monitor.db"))
 KEY_PATH = os.environ.get("MONITOR_KEY", "/root/.ssh/opspulse_ed25519")
 KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
+SSH_CTL_DIR = os.environ.get("MONITOR_SSH_CTL") or os.path.join(os.path.dirname(KNOWN_HOSTS) or "/tmp", "monitor-cm")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.47.1"
+VERSION = "2.50.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -128,6 +129,18 @@ def init_db():
         since INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, ack_at INTEGER NOT NULL DEFAULT 0,
         ack_by TEXT NOT NULL DEFAULT '', ack_note TEXT NOT NULL DEFAULT '', escalated_at INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (server_id, key))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS alert_streak (
+        server_id TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (server_id, key))""")                     # 2.50: consecutive over-threshold collections
+    c.execute("""CREATE TABLE IF NOT EXISTS notify_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, server_id TEXT NOT NULL,
+        alert TEXT NOT NULL, server TEXT NOT NULL DEFAULT '{}')""")   # 2.50: notifications held for the merge window
+    c.execute("""CREATE TABLE IF NOT EXISTS ai_investigations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, server_id TEXT NOT NULL, key TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '',
+        owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running', summary TEXT NOT NULL DEFAULT '',
+        done_at INTEGER NOT NULL DEFAULT 0, tenant_id INTEGER NOT NULL DEFAULT 0)""")   # 2.50: alert → AI investigation
+    c.execute("CREATE INDEX IF NOT EXISTS idx_ai_inv_ts ON ai_investigations(ts)")
     acols = [r[1] for r in c.execute("PRAGMA table_info(alert_state)").fetchall()]
     for col, definition in (("ack_at", "INTEGER NOT NULL DEFAULT 0"), ("ack_by", "TEXT NOT NULL DEFAULT ''"),
                             ("ack_note", "TEXT NOT NULL DEFAULT ''"), ("escalated_at", "INTEGER NOT NULL DEFAULT 0")):
@@ -1264,15 +1277,35 @@ def _jump_parts(jump):
     return m.group(1), m.group(2), int(m.group(3) or 22)
 
 
-def ssh_cmd(server, remote_cmd, use_key=True, strict=True, timeout=15):
+def _ssh_ctl_dir():
+    """2.50: directory for SSH control sockets (0700); None when it cannot be used, then no reuse."""
+    try:
+        os.makedirs(SSH_CTL_DIR, mode=0o700, exist_ok=True)
+        st = os.stat(SSH_CTL_DIR)
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            os.chmod(SSH_CTL_DIR, 0o700)
+        return SSH_CTL_DIR if os.access(SSH_CTL_DIR, os.W_OK) else None
+    except OSError:
+        return None
+
+
+def ssh_cmd(server, remote_cmd, use_key=True, strict=True, timeout=15, reuse=0):
     """Build an ssh argv. The jump host (if any) is reached with the monitor key via ProxyCommand,
-    so no ~/.ssh/config entry is needed."""
+    so no ~/.ssh/config entry is needed.
+    reuse (2.50): keep the connection open for that many idle seconds and share it between commands
+    (ControlMaster/ControlPersist, OpenSSH 5.6+). Only for key logins without a jump host: a ProxyCommand
+    started by a persistent master would keep the caller's stderr pipe open."""
     hk = "yes" if strict else "no"
     argv = [SSH_BIN, "-o", "ConnectTimeout=%d" % timeout, "-o", "ServerAliveInterval=5",
             "-o", "StrictHostKeyChecking=" + hk, "-o", "UserKnownHostsFile=" + KNOWN_HOSTS,
             "-p", str(server["port"])]
     if use_key:
         argv += ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", KEY_PATH]
+    if reuse and use_key and strict and not server.get("jump"):
+        ctl = _ssh_ctl_dir()
+        if ctl:
+            argv += ["-o", "ControlMaster=auto", "-o", "ControlPath=" + os.path.join(ctl, "%C"),
+                     "-o", "ControlPersist=%d" % max(30, min(int(reuse), 3600))]
     if server.get("jump"):
         ju, jh, jp = _jump_parts(server["jump"])
         proxy = " ".join([shlex.quote(SSH_BIN), "-i", shlex.quote(KEY_PATH), "-o", "IdentitiesOnly=yes",
@@ -1425,8 +1458,21 @@ def host_fingerprint(server):
     return ""
 
 
+def ssh_ctl_reset():
+    """2.50: drop the shared SSH connections (sockets only; an idle master exits after ControlPersist)."""
+    try:
+        for name in os.listdir(SSH_CTL_DIR):
+            try:
+                os.unlink(os.path.join(SSH_CTL_DIR, name))
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def trust_host_key(server):
     """Forget the stored host key and accept the one the server presents now (trust on first use)."""
+    ssh_ctl_reset()                                   # a host key change must not ride on an old connection
     for name in _kh_names(server):
         run([SSH_KEYGEN, "-R", name, "-f", KNOWN_HOSTS], timeout=10)
     rc, out, err = run(ssh_cmd(server, "echo MONITOR_OK", strict=False), timeout=40)

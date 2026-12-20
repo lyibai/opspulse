@@ -46,6 +46,8 @@ KIND_LABEL = {
     "availability": "可用性",
     "cert": "证书到期",
     "security": "安全风险",
+    "forecast": "容量预测",
+    "anomaly": "偏离基线",
 }
 
 MAX_FINDINGS = 200               # 单次巡检最多产出（超出按严重级别与时间截断）
@@ -68,6 +70,11 @@ CERT_WARN_DAYS = 14
 SEC_SCORE_LOW = 70
 SEC_SCORE_DROP = 10
 ACTIVE_ALERT_WINDOW = 86400
+FORECAST_MIN_PCT = 40.0          # 2.50: 磁盘低于它不做写满预测
+FORECAST_MIN_HOURS = 24          # 至少 24 个小时汇总点、跨度 2 天以上才拟合
+FORECAST_MIN_SLOPE = 0.05        # 每天增长低于 0.05 个百分点视为不增长
+ANOMALY_FIELDS = (("cpu_pct", "CPU"), ("mem_pct", "内存"))
+ANOMALY_MIN_SAMPLES = 4
 
 
 def ensure_schema(conn):
@@ -180,8 +187,8 @@ def _detect_collector(conn, now):
     out = []
     stale = 0
     try:
-        import alerts
-        stale = int(getattr(alerts, "STALE_AFTER", 15 * 60))
+        import tuning
+        stale = int(tuning.stale_after())
     except Exception:
         stale = 15 * 60
     try:
@@ -517,6 +524,129 @@ def _detect_security(conn, now):
 
 
 # ------------------------------------------------------------------ scan / persistence
+def _tuning(conn):
+    try:
+        import tuning
+        return tuning.load(conn)
+    except Exception:
+        return {"forecast": {"enabled": False, "days": 7}, "anomaly": {"enabled": False, "sigma": 3.0, "min_delta": 15}}
+
+
+def linear_fit(points):
+    """Least squares y = a + b·x over [(x, y)]; returns (a, b) or None."""
+    n = len(points)
+    if n < 2:
+        return None
+    sx = sum(p[0] for p in points)
+    sy = sum(p[1] for p in points)
+    sxx = sum(p[0] * p[0] for p in points)
+    sxy = sum(p[0] * p[1] for p in points)
+    den = n * sxx - sx * sx
+    if not den:
+        return None
+    b = (n * sxy - sx * sy) / den
+    return (sy - b * sx) / n, b
+
+
+def _detect_forecast(conn, now, servers, latest, cfg):
+    """2.50: 磁盘写满预测。用 7 天小时汇总的最高分区使用率做线性拟合，预计少于 N 天写满时提醒。"""
+    if not cfg.get("enabled"):
+        return []
+    days_warn = int(cfg.get("days") or 7)
+    out = []
+    for sid, snap in latest.items():
+        if not snap.get("ok"):
+            continue
+        d = snap.get("data") or {}
+        cur = None
+        for dk in d.get("disks") or []:
+            v = _num(dk.get("pct"))
+            if v is not None and (cur is None or v > cur):
+                cur = v
+        if cur is None:
+            cur = _num(d.get("disk_pct"))
+        if cur is None or cur < FORECAST_MIN_PCT or cur >= 100:
+            continue
+        pts = []
+        for r in conn.execute("SELECT ts, v FROM rollups WHERE kind='s' AND res=3600 AND obj=? AND ts>=? ORDER BY ts",
+                              (sid, now - 7 * 86400)):
+            pair = _json(r["v"], {}).get("disk_max") or _json(r["v"], {}).get("disk_pct")
+            try:
+                pts.append(((int(r["ts"]) - now) / 86400.0, float(pair[0])))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if len(pts) < FORECAST_MIN_HOURS or pts[-1][0] - pts[0][0] < 2:
+            continue
+        fit = linear_fit(pts)
+        if not fit or fit[1] < FORECAST_MIN_SLOPE:
+            continue
+        slope = fit[1]
+        left = (100.0 - cur) / slope
+        if left >= days_warn:
+            continue
+        name = (servers.get(sid) or {}).get("name") or sid
+        out.append(_finding("forecast", "%s|disk" % sid, "「%s」磁盘预计 %.1f 天后写满" % (name, left),
+                            "crit" if left < 2 else "warn",
+                            evidence=["当前最高分区使用率 %.1f%%" % cur,
+                                      "近 %.0f 天平均每天增长 %.2f 个百分点（%d 个小时汇总点线性拟合）"
+                                      % (pts[-1][0] - pts[0][0], slope, len(pts)),
+                                      "提醒条件：预计少于 %d 天写满" % days_warn],
+                            causes=["日志、备份或临时文件持续增长且未清理", "业务数据真实增长", "数据库或容器卷膨胀"],
+                            actions=["查找增长最快的目录（du -xh --max-depth=2）", "配置日志轮转与备份保留",
+                                     "按需扩容"],
+                            confidence=0.7, target_name=name))
+    return out
+
+
+def _detect_anomaly(conn, now, servers, latest, cfg):
+    """2.50: 偏离基线。当前值比过去 7 天同一小时的均值高出 sigma 倍标准差、且至少高 min_delta 个百分点。
+    不要求先超过繁忙阈值，所以 5% → 60% 这类低负载区间的异常也能发现；超过繁忙阈值的由容量检查负责。"""
+    if not cfg.get("enabled"):
+        return []
+    sigma = float(cfg.get("sigma") or 3.0)
+    min_delta = float(cfg.get("min_delta") or 15)
+    hour0 = int(now) - int(now) % 3600
+    slots = [hour0 - k * 86400 for k in range(1, 8)]
+    base = {}
+    q = "SELECT obj, v FROM rollups WHERE kind='s' AND res=3600 AND ts IN (%s)" % ",".join("?" * len(slots))
+    try:
+        rows = conn.execute(q, slots).fetchall()
+    except Exception:
+        return []
+    for r in rows:
+        v = _json(r["v"], {})
+        for field, _label in ANOMALY_FIELDS:
+            pair = v.get(field)
+            try:
+                base.setdefault((r["obj"], field), []).append(float(pair[0]))
+            except (TypeError, ValueError, IndexError):
+                continue
+    out = []
+    for sid, snap in latest.items():
+        if not snap.get("ok"):
+            continue
+        d = snap.get("data") or {}
+        name = (servers.get(sid) or {}).get("name") or sid
+        for field, label in ANOMALY_FIELDS:
+            cur = _num(d.get(field))
+            vals = base.get((sid, field)) or []
+            if cur is None or len(vals) < ANOMALY_MIN_SAMPLES or cur >= BUSY_PCT:
+                continue
+            mean = sum(vals) / len(vals)
+            std = (sum((x - mean) ** 2 for x in vals) / len(vals)) ** 0.5
+            delta = cur - mean
+            if delta < min_delta or delta < sigma * std:
+                continue
+            out.append(_finding("anomaly", "%s|%s" % (sid, field),
+                                "「%s」%s 明显高于平时（%.0f%% → 平时 %.0f%%）" % (name, label, cur, mean), "warn",
+                                evidence=["当前 %.1f%%，过去 %d 天同一小时均值 %.1f%%、标准差 %.1f" % (cur, len(vals), mean, std),
+                                          "判断标准：高出 %.1f 倍标准差且至少 %.0f 个百分点" % (sigma, min_delta)],
+                                causes=["新上线或异常的进程", "定时任务、备份或扫描", "访问量突增或被攻击"],
+                                actions=["查看进程排行，确认占用来源", "对照最近的变更与定时任务"],
+                                confidence=0.65, target_name=name))
+    return out
+
+
 def scan(conn, now=None, full=True):
     """跑一轮巡检并落库。返回本轮产出的发现（含数据库中的最新状态）。"""
     now = int(now or time.time())
@@ -524,6 +654,7 @@ def scan(conn, now=None, full=True):
     servers = _server_rows(conn)
     gnames = _group_names(conn)
     latest = _latest(conn, servers)
+    tune = _tuning(conn)
     found = []
     for fn in (lambda: _detect_collector(conn, now),
                lambda: _detect_storm(conn, now, servers, gnames),
@@ -532,7 +663,9 @@ def scan(conn, now=None, full=True):
                lambda: _detect_capacity(conn, now, servers, latest),
                lambda: _detect_availability(conn, now, servers),
                lambda: _detect_collect_failures(conn, now, servers),
-               lambda: _detect_security(conn, now)):
+               lambda: _detect_security(conn, now),
+               lambda: _detect_forecast(conn, now, servers, latest, tune.get("forecast") or {}),
+               lambda: _detect_anomaly(conn, now, servers, latest, tune.get("anomaly") or {})):
         try:
             found.extend(fn())
         except Exception as e:                      # 单项失败不能拖垮整轮巡检

@@ -120,7 +120,7 @@ window.APP_DESC = [
   {n:'Gitea', c:'ops', k:['gitea'], d:'轻量的自建 Git 代码托管服务。'},
 
   /* ---------- 监控 ---------- */
-  {n:'本监控平台 · 采集器', c:'mon', k:['opspulse-collector'], d:'本监控平台的采集器（collector.py）：每 5 分钟经 SSH 采集各服务器状态并写入 SQLite。'},
+  {n:'本监控平台 · 采集器', c:'mon', k:['opspulse-collector'], d:'本监控平台的采集器（collector.py）：按设置的采集周期（默认 120 秒）经 SSH 采集各服务器状态并写入 SQLite。'},
   {n:'本监控平台 · Web 服务', c:'mon', k:['opspulse-webapp'], d:'本监控平台的 Web 服务（webapp.py）：提供登录与 /api 接口，由 Nginx 反向代理。'},
   {n:'Prometheus', c:'mon', k:['prometheus'], d:'指标采集与告警系统。'},
   {n:'Alertmanager', c:'mon', k:['alertmanager','prometheus-alertmanager'], d:'Prometheus 的告警路由与通知组件。'},

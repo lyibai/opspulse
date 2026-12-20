@@ -234,6 +234,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px}
 .sp-base{stroke:#263040;stroke-width:1;vector-effect:non-scaling-stroke}
 .sp-ref{stroke:var(--err);stroke-width:1;stroke-dasharray:4 4;opacity:.45;vector-effect:non-scaling-stroke}
 .sp-line{fill:none;stroke-width:1.8;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.sp-peak{stroke-width:1;stroke-dasharray:3 3;opacity:.45}
 .sp-off{fill:rgba(248,81,73,.6)}
 
 /* ---------- 抽屉：服务器详情 ---------- */
@@ -349,6 +350,9 @@ button.app-name.link:hover,button.app-name.link:focus-visible{color:var(--accent
 .thr-pair{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
 .thr-pair span{white-space:nowrap}
 .thr-pair .input{padding:5px 7px;font-size:13px;width:64px;flex-shrink:0}
+.tu-grid .thr-pair{flex-wrap:wrap;row-gap:6px}
+.tu-grid .thr-pair .check{white-space:nowrap}
+.tu-grid .thr-pair select.input{width:auto}
 .tbl .input.sm{padding:4px 6px;font-size:12.5px;width:64px}
 .chan{border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:14px;background:var(--bg2)}
 .chan-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
