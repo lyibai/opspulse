@@ -198,7 +198,7 @@ async def main():
             await mp.tap("#navMask", position={"x": 370, "y": 400})
             await mp.wait_for_timeout(300)
             over = []
-            for r in ("overview", "history", "servers", "templates", "sites", "groups", "security", "uploads", "settings", "users", "audit", "account", "terminal", "ai"):
+            for r in ("overview", "history", "servers", "templates", "sites", "groups", "security", "uploads", "settings", "users", "audit", "account", "terminal", "ai", "analysis", "cloud", "hostagent", "agent", "system", "tickets", "twin", "guide"):
                 await mp.goto(BASE + "/#/" + r)
                 await mp.wait_for_timeout(900)
                 sw = await mp.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")

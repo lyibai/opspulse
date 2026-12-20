@@ -318,7 +318,8 @@ button.app-name.link:hover,button.app-name.link:focus-visible{color:var(--accent
 .tc-brush{fill:rgba(76,157,255,.16);stroke:var(--accent);stroke-width:1}
 .tc-peak{stroke-width:1.2;stroke-dasharray:4 3;opacity:.6}
 /* 1.5.0 时间范围选择器与区间汇总 */
-.period{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.period{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:100%;min-width:0}
+.period>.seg{min-width:0;max-width:100%}
 .period .input.sm{width:auto;padding:5px 8px;font-size:12.5px;min-height:30px}
 .period-extra{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 .period-label{font-size:12px}

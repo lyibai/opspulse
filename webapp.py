@@ -638,13 +638,16 @@ class Handler(BaseHTTPRequestHandler):
                                           u["username"])
                 self.audit(u, "agent_token_create", r["id"], "%s，可用 %d 次" % (r["name"], r["uses"]))
                 return self.send(200, {"ok": True, "token": r, "install": hostagent.install_commands(self.agent_base_url())})
-            m = re.match(r"^/api/admin/hostagent/tokens/([0-9a-f]{12})/revoke$", path)
+            m = re.match(r"^/api/admin/hostagent/tokens/([0-9a-f]{12})/(revoke|delete)$", path)
             if m:
                 try:
-                    hostagent.revoke_token(conn, m.group(1))
+                    if m.group(2) == "revoke":
+                        hostagent.revoke_token(conn, m.group(1))
+                    else:
+                        hostagent.delete_token(conn, m.group(1))
                 except hostagent.AgentError as e:
                     raise HttpError(e.code, e.message)
-                self.audit(u, "agent_token_revoke", m.group(1))
+                self.audit(u, "agent_token_" + m.group(2), m.group(1))
                 return self.send(200, {"ok": True})
             m = re.match(r"^/api/admin/hostagent/agents/([0-9a-f]{16})/(revoke|delete)$", path)
             if m:

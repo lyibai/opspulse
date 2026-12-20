@@ -2038,7 +2038,7 @@ function resetDialog(u){
 const ACTIONS = {
   branding_update:'修改品牌与外观',
   license_install:'导入许可证', license_remove:'移除许可证', license_release:'释放许可证', license_revocations:'导入吊销清单', config_import:'导入监控配置', agent_config_import:'AI 导入监控配置', agent_config_export:'AI 导出监控配置',
-  agent_token_create:'新建 AI 访问令牌', agent_token_revoke:'吊销 AI 访问令牌', agent_fix_request:'AI 提交修复申请', agent_ops_request:'AI 提交运维申请',
+  agent_token_create:'新建 AI 访问令牌', agent_token_revoke:'吊销 AI 访问令牌', agent_token_delete:'删除 Agent 接入令牌', agent_delete:'删除 Agent 接入记录', agent_fix_request:'AI 提交修复申请', agent_ops_request:'AI 提交运维申请',
   agent_fix_approve:'确认 AI 变更申请', agent_fix_reject:'拒绝 AI 变更申请', agent_fix_cancel:'AI 撤回变更申请', agent_fix_done:'AI 变更执行完成',
   agent_fix_confirm_fail:'对话中确认变更失败', agent_add_maintenance:'AI 安排维护窗口', agent_end_maintenance:'AI 结束维护窗口',
   agent_update_server:'AI 修改监控对象', agent_security_scan:'AI 运行安全扫描', agent_security_state:'AI 记录安全问题处置',
@@ -2350,7 +2350,7 @@ function haRender(){
       <td data-l="创建">${M.fmtFull(t.created_at)}<span class="sub">${esc(t.created_by || '')}</span></td>
       <td data-l="有效期至">${t.expires ? M.fmtFull(t.expires) : '长期'}</td>
       <td data-l="已用">${t.used} / ${t.uses}</td>
-      <td class="actions">${t.active ? `<button class="btn sm danger" type="button" data-tok="${esc(t.id)}">吊销</button>` : ''}</td></tr>`;
+      <td class="actions">${t.active ? `<button class="btn sm danger" type="button" data-tok="${esc(t.id)}">吊销</button>` : `<button class="btn sm ghost danger" type="button" data-tok-del="${esc(t.id)}">删除</button>`}</td></tr>`;
   }).join('');
   const agentRows = (r.agents || []).map(a=>`<tr>
     <td data-l="状态">${haState(a)} ${a.mode === 'pull' ? '<span class="badge">拉取</span>' : ''}</td>
@@ -2362,7 +2362,7 @@ function haRender(){
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
       <button class="btn sm" type="button" data-open="${esc(a.server_id)}">监控对象</button>
       ${a.server_enabled === 0 ? '<span class="badge muted">已停用</span>' : ''}
-      ${a.revoked ? '' : `<button class="btn sm danger" type="button" data-agent="${esc(a.id)}">吊销密钥</button>`}
+      ${a.revoked ? `<button class="btn sm ghost danger" type="button" data-agent-del="${esc(a.id)}">删除</button>` : `<button class="btn sm danger" type="button" data-agent="${esc(a.id)}">吊销密钥</button>`}
     </div></td></tr>`).join('');
   HA.el.innerHTML = `
     <div class="section"><div class="section-head"><h2>接入令牌</h2>
@@ -2400,9 +2400,17 @@ function haRender(){
     if(!await M.confirmDlg('吊销接入令牌', '吊销后不能再用于安装新 Agent；已经安装的 Agent 不受影响。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tok + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
+  HA.el.querySelectorAll('[data-tok-del]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('删除接入令牌', '删除后该已失效令牌记录将从列表中移除，不影响已安装的 Agent。确定删除？', '删除', true)) return;
+    if(await guard(()=>M.api('/api/admin/hostagent/tokens/' + b.dataset.tokDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
+  }));
   HA.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；需要重新生成接入令牌、重新安装 Agent 才能恢复。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
+  }));
+  HA.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
+    if(!await M.confirmDlg('删除 Agent 记录', '删除后该 Agent 接入记录将被移除，不影响监控对象和历史数据；需要重新接入时请生成新令牌并重新安装。', '删除', true)) return;
+    if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agentDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
   HA.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
     location.hash = '#/servers?edit=' + encodeURIComponent(b.dataset.open);

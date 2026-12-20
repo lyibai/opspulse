@@ -38,7 +38,7 @@ import monitor_db as mdb
 import vault
 
 AGENT_DIR = os.path.join(mdb.BASE_DIR, "agent")
-AGENT_VERSION = "2.31.1"
+AGENT_VERSION = "2.31.2"
 DEFAULT_INTERVAL = 300                  # 与采集器一致：5 分钟
 MIN_STORE_GAP = 120                     # 同一台机器两次上报间隔更短时只保留一条快照
 STALE_AFTER = 2 * DEFAULT_INTERVAL + 60
@@ -215,6 +215,22 @@ def revoke_token(conn, tid):
     conn.commit()
     if not n:
         raise AgentError(404, "令牌不存在或已吊销")
+    return True
+
+
+def delete_token(conn, tid):
+    """删除已吊销、已过期或已用完的接入令牌；仍可用的令牌必须先吊销。"""
+    if not RE_TID.match(str(tid or "")):
+        raise AgentError(404, "令牌不存在")
+    row = conn.execute("SELECT * FROM agent_tokens WHERE id=?", (tid,)).fetchone()
+    if not row:
+        raise AgentError(404, "令牌不存在")
+    now = int(time.time())
+    inactive = bool(row["revoked"] or (row["expires"] and row["expires"] < now) or row["used"] >= row["uses"])
+    if not inactive:
+        raise AgentError(400, "只能删除已吊销、已过期或用完的令牌")
+    conn.execute("DELETE FROM agent_tokens WHERE id=?", (tid,))
+    conn.commit()
     return True
 
 
@@ -492,9 +508,14 @@ def revoke_agent(conn, aid):
 
 
 def delete_agent(conn, aid):
-    """只在“移除记录”时使用：Agent 记录删掉，监控对象（servers）由控制台单独删除。"""
+    """删除已吊销的 Agent 记录；监控对象（servers）和历史数据由控制台单独处理。"""
     if not RE_AGENT_ID.match(str(aid or "")):
         raise AgentError(404, "Agent 不存在")
+    row = conn.execute("SELECT revoked FROM agents WHERE id=?", (aid,)).fetchone()
+    if not row:
+        raise AgentError(404, "Agent 不存在")
+    if not row["revoked"]:
+        raise AgentError(400, "只能删除已吊销的 Agent")
     conn.execute("DELETE FROM agents WHERE id=?", (aid,))
     conn.commit()
     return True
