@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.50.1 — 21/12/2026
+
+- The floating “✦ AI” assistant on every page now has the same abilities as the AI chat page: attachments (button, pasted screenshots, drag and drop; pictures, PDF, Word, Excel, logs; 10 MB each, 5 at a time), voice input, a read-aloud button on every reply and auto-read (one switch shared with the chat page). Attachments sent from the drawer appear in the message. Both use one shared implementation, `static/aikit.js`.
+  每页右下角“✦ AI”悬浮助手与 AI 对话页能力一致：附件（按钮、粘贴截图、拖入；图片、PDF、Word、Excel、日志等，单个 10 MB、一次 5 个）、语音输入、每条回复可朗读、自动朗读（开关与对话页共用），已发送消息显示附件；两边共用 `static/aikit.js`。
+- Fixed: auto-read on the AI chat page only worked when the reply arrived immediately; it now reads the reply once it is finished. Fixed: “customise screens and digital twins” did not show the platform-configuration approval card on the AI chat page.
+  修复 AI 对话页自动朗读只在回复很快时生效的问题，改为回复完成后朗读；修复“定制大屏与数字孪生”操作在对话页不显示平台配置确认卡片。
+- Front-end only; no database or configuration change. Added `tests/v2501_aid_test.py`.
+  仅前端改动，无数据库与配置变更；新增 `tests/v2501_aid_test.py`。
+
 ## 2.50.0 — 20/12/2026
 
 - Released on all three maintained lines (`main`, `scale-1000`, `scale-5000`) through file-level three-way merges; licence limits, OpsPulse branding, demo restrictions and the scale lines' scheduling, API caching, read workers and collector nodes are preserved.

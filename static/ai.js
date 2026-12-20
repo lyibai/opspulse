@@ -319,7 +319,7 @@ function build(el){
 async function loadList(){
   try{
     const r = await M.api('/api/ai/chats');
-    A.chats = r.chats; A.enabled = r.enabled; A.model = r.model; A.write = r.write; A.vision = !!r.vision; A.accept = r.accept || '';
+    A.chats = r.chats; A.enabled = r.enabled; A.model = r.model; A.write = r.write; A.vision = !!r.vision; A.accept = r.accept || ''; K.setMeta(r);
     M.setAi(r.enabled);
   }catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } M.toast(e.message, 'err'); }
   renderList();
@@ -424,6 +424,7 @@ async function refreshChat(scroll){
   }
   renderMain(scroll);
   markSpeakUI();
+  K.autoSpeak(A, A.data);
   if(A.data.status === 'running') schedule((A.data.items || []).some(x=>x.partial) ? 500 : 1200);   // 2.50: answer being written
   else if(A.data.status === 'waiting') schedule(4000);     // 1.6.8: approved elsewhere (pending list, another approver)
   { const c = A.chats.find(x=>x.id === A.cur); if(c && c.status !== A.data.status){ c.status = A.data.status; renderList(); } }
@@ -438,153 +439,20 @@ const STOP_SVG = '<svg viewBox="0 0 20 20" width="16" height="16"><rect x="5" y=
 const LIST_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8"/></svg>';
 const EXPORT_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9M6.5 9l3.5 3.5L13.5 9M4 15.5h12"/></svg>';
 const NEW_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>';
-/* ---------------- 语音：语音输入 + 朗读（Web Speech API，零依赖，不采集不上传音频） ---------------- */
-const MIC_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="6" height="11" rx="3"/><path d="M4.5 9.2a5.5 5.5 0 0 0 11 0M10 14.7V18m-3 0h6"/></svg>';
-const SPK_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 7.5a3.6 3.6 0 0 1 0 5"/></svg>';
-const SPK_OFF_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4h3l4 3V5L7 8H4z"/><path d="M14 8l4 4m0-4l-4 4"/></svg>';
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const V = {rec:null, recording:false, stt:!!SR,
-  tts:'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window,
-  auto:(function(){ try{ return localStorage.getItem('mon_ai_autospeak') === '1'; }catch(e){ return false; } })(),
-  speaking:false, speakKey:'', lastAuto:''};
-function voiceLang(){ return L() === 'en' ? 'en-AU' : 'zh-CN'; }
-function plainText(t){
-  return String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^\s*#{1,6}\s+/gm, '').replace(/^\s*[*-+•]\s+/gm, '')
-    .replace(/\|/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
-}
-function clearSpeakUI(){
-  V.speaking = false; V.speakKey = '';
-  document.querySelectorAll('.ai-speak.on').forEach(b=>{ b.classList.remove('on');
-    b.setAttribute('aria-label', tt('朗读', 'Read aloud')); b.title = tt('朗读', 'Read aloud'); });
-}
-function stopSpeak(){ V.speakGen = (V.speakGen || 0) + 1; if(V.tts) try{ window.speechSynthesis.cancel(); }catch(e){} clearSpeakUI(); }
-function markSpeakUI(){
-  if(!V.speaking) return;
-  document.querySelectorAll('.ai-speak').forEach(b=>{
-    const node = b.closest('.ai-msg'), t = node && (node.querySelector('.ai-long-full') || node.querySelector('.ai-md'));
-    if(t && plainText(t.textContent).slice(0,120) === V.speakKey){ b.classList.add('on');
-      b.setAttribute('aria-label', tt('停止朗读', 'Stop reading')); b.title = tt('停止朗读', 'Stop reading'); }
-  });
-}
-function pickVoice(lang){
-  try{
-    const vs = window.speechSynthesis.getVoices() || [], pre = String(lang || '').slice(0, 2).toLowerCase();
-    return vs.find(v=>v.lang === lang) || vs.find(v=>String(v.lang || '').toLowerCase().slice(0, 2) === pre) || null;
-  }catch(e){ return null; }
-}
-function speechChunks(text){
-  const s = String(text || '').replace(/\s+/g, ' ').trim(); if(!s) return [];
-  const out = []; let buf = '';
-  for(const ch of s){
-    buf += ch;
-    if(buf.length >= 220 || /[。！？；.!?;]/.test(ch)){ if(buf.trim()) out.push(buf.trim()); buf = ''; }
-  }
-  if(buf.trim()) out.push(buf.trim());
-  return out;
-}
-function lastAnswer(){
-  const items = (A.data && A.data.items) || [];
-  for(let i = items.length - 1; i >= 0; i--) if(items[i].t === 'ai' && items[i].text) return items[i].text;
-  return '';
-}
-function speakText(text){
-  if(!V.tts){ M.toast(tt('当前浏览器不支持语音朗读', 'Speech playback is not supported in this browser'), 'err'); return; }
-  const txt = plainText(text).slice(0, 12000); if(!txt) return;
-  const parts = speechChunks(txt); if(!parts.length) return;
-  stopSpeak();
-  const gen = V.speakGen = (V.speakGen || 0) + 1;
-  V.speaking = true; V.speakKey = txt.slice(0, 120);
-  let i = 0, started = false;
-  const next = ()=>{
-    if(!V.speaking || gen !== V.speakGen) return;
-    if(i >= parts.length){ clearSpeakUI(); return; }
-    try{
-      const u = new SpeechSynthesisUtterance(parts[i++]);
-      u.lang = voiceLang(); u.rate = 1; u.pitch = 1;
-      const v = pickVoice(u.lang); if(v) u.voice = v;
-      u.onstart = ()=>{ if(gen === V.speakGen) started = true; };
-      u.onend = ()=>{ if(gen === V.speakGen) next(); };
-      u.onerror = ev=>{ if(gen !== V.speakGen || (ev && (ev.error === 'canceled' || ev.error === 'interrupted'))) return; clearSpeakUI(); };
-      window.speechSynthesis.speak(u);
-    }catch(e){ clearSpeakUI(); M.toast(e.message, 'err'); }
-  };
-  const start = ()=>{
-    try{ window.speechSynthesis.resume(); }catch(e){}
-    next(); markSpeakUI();
-    setTimeout(()=>{ if(V.speaking && !started && !window.speechSynthesis.speaking && !window.speechSynthesis.pending){
-      clearSpeakUI(); M.toast(tt('浏览器没有开始朗读，请检查系统语音和静音设置', 'The browser did not start reading; check the system voice and silent mode'), 'err');
-    } }, 1500);
-  };
-  if(!(window.speechSynthesis.getVoices() || []).length && 'onvoiceschanged' in window.speechSynthesis){
-    let fired = false;
-    const h = ()=>{ if(fired) return; fired = true; try{ window.speechSynthesis.onvoiceschanged = null; }catch(e){} start(); };
-    try{ window.speechSynthesis.onvoiceschanged = h; }catch(e){}
-    setTimeout(h, 600);
-  }else start();
-}
-function speakButtonClick(btn){
-  if(V.speaking && btn.classList.contains('on')){ stopSpeak(); return; }
-  const node = btn.closest('.ai-msg'), t = node && (node.querySelector('.ai-long-full') || node.querySelector('.ai-md'));
-  speakText(t ? t.textContent : '');
-}
-function autoSpeakIfNew(){
-  if(!V.auto || !V.tts || !A.data || A.data.status !== 'idle') return;
-  const items = A.data.items || []; let last = '';
-  for(const it of items) if(it.t === 'ai' && it.text) last = it.text;
-  if(!last) return;
-  const key = plainText(last).slice(0, 120);
-  if(V.lastAuto === key) return;
-  V.lastAuto = key; speakText(last);
-}
-function toggleAuto(){
-  V.auto = !V.auto;
-  try{ localStorage.setItem('mon_ai_autospeak', V.auto ? '1' : '0'); }catch(e){}
-  updateVoiceButtons();
-  if(V.auto){
-    const last = lastAnswer();
-    if(last){ V.lastAuto = plainText(last).slice(0, 120); speakText(last); }
-    else M.toast(tt('已开启：新回复自动朗读', 'On: new replies are read aloud'));
-  }else{
-    stopSpeak();
-    M.toast(tt('已关闭自动朗读', 'Auto-read off'));
-  }
-}
-function stopRecording(){
-  if(V.rec){ try{ V.rec.stop(); }catch(e){} }
-  V.recording = false; updateVoiceButtons();
-}
-function toggleRecording(){
-  if(!V.stt){ M.toast(tt('当前浏览器不支持语音输入，请用 Chrome / Edge 并通过 HTTPS 打开', 'Speech input needs Chrome / Edge over HTTPS'), 'err'); return; }
-  if(V.recording){ stopRecording(); return; }
-  const ta = $('aiText'); if(!ta || ta.disabled) return;
-  try{
-    const r = new SR(); V.rec = r;
-    r.lang = voiceLang(); r.continuous = false; r.interimResults = true; r.maxAlternatives = 1;
-    let final = '', interim = '';
-    r.onstart = ()=>{ V.recording = true; updateVoiceButtons(); };
-    r.onresult = ev=>{
-      final = ''; interim = '';
-      for(let i = 0; i < ev.results.length; i++){ const x = ev.results[i]; if(x.isFinal) final += x[0].transcript; else interim += x[0].transcript; }
-      ta.value = (final + interim).trim();
-      if(typeof autoGrow === 'function') autoGrow(ta);
-      ta.dispatchEvent(new Event('input', {bubbles:true}));
-    };
-    r.onerror = ev=>{
-      if(ev.error === 'not-allowed' || ev.error === 'service-not-allowed') M.toast(tt('麦克风权限被拒绝，请在浏览器地址栏允许麦克风', 'Microphone permission denied; allow it in the address bar'), 'err');
-      else if(ev.error !== 'aborted') M.toast(tt('语音识别失败：', 'Speech recognition failed: ') + ev.error, 'err');
-    };
-    r.onend = ()=>{ V.recording = false; V.rec = null; updateVoiceButtons(); };
-    r.start();
-  }catch(e){ V.recording = false; V.rec = null; M.toast(e.message, 'err'); }
-}
+/* ---------------- 语音：语音输入 + 朗读（Web Speech API；2.50.1 起与“✦ AI”抽屉共用 aikit.js） ---------------- */
+const K = M.aiKit;
+const MIC_SVG = K.SVG.mic, SPK_SVG = K.SVG.spk, SPK_OFF_SVG = K.SVG.spkOff;
+const V = K.voice;
+const stopSpeak = K.stopSpeak, markSpeakUI = K.markSpeakUI, speakButtonClick = K.speakButton;
+function toggleAuto(){ K.setAuto(!V.auto, K.lastAnswer(A.data)); }
+function stopRecording(){ K.stopListening(); }
+function toggleRecording(){ K.listen($('aiText'), $('aiMic'), updateVoiceButtons); }
 function updateVoiceButtons(){
-  const mic = $('aiMic'); if(mic){ mic.classList.toggle('rec', V.recording);
-    mic.setAttribute('aria-label', V.recording ? tt('停止录音', 'Stop listening') : tt('语音输入', 'Voice input')); mic.title = mic.getAttribute('aria-label'); }
-  const tg = $('aiAutoToggle'); if(tg){ tg.classList.toggle('on', V.auto); tg.innerHTML = V.auto ? SPK_SVG : SPK_OFF_SVG;
-    tg.setAttribute('aria-label', V.auto ? tt('自动朗读：开', 'Auto-read on') : tt('自动朗读：关', 'Auto-read off')); tg.title = tg.getAttribute('aria-label'); }
+  const mic = $('aiMic'); if(mic) K.micButton(mic);
+  const tg = $('aiAutoToggle'); if(tg) K.autoButton(tg);
   if(A.el){ A.el.classList.toggle('voice-stt', V.stt); A.el.classList.toggle('voice-tts', V.tts); }
 }
+V.autoFns.push(updateVoiceButtons);
 const TOUCH = window.matchMedia && matchMedia('(hover: none) and (pointer: coarse)').matches;
 function autoGrow(ta){ ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; }
 function syncPh(){ const ta = $('aiText'), ph = $('aiPh'); if(ta && ph) ph.hidden = !!ta.value.trim(); }
@@ -635,8 +503,8 @@ function chatShell(){
   $('aiAttach').addEventListener('click', ()=>{ const inp = $('aiFileInput'); inp.accept = A.accept || ''; inp.click(); });
   $('aiFileInput').addEventListener('change', e=>{ addFiles([...e.target.files]); e.target.value = ''; });
   ta.addEventListener('paste', e=>{
-    const fs = [...(e.clipboardData && e.clipboardData.files || [])];
-    if(fs.length){ e.preventDefault(); addFiles(fs.map((f, i)=>f.name && f.name !== 'image.png' ? f : new File([f], `截图-${Date.now()}${i ? '-' + i : ''}.png`, {type: f.type}))); }
+    const fs = K.pasted(e);
+    if(fs.length){ e.preventDefault(); addFiles(fs); }
   });
   main.addEventListener('dragover', e=>{ if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); main.classList.add('ai-drop'); } });
   main.addEventListener('dragleave', e=>{ if(e.target === main || !main.contains(e.relatedTarget)) main.classList.remove('ai-drop'); });
@@ -704,7 +572,7 @@ const STATE = {
   auto:['ok','只读 · 已执行'], done:['ok','已执行'], pending:['warn','待确认'], running:['info','执行中…'], rejected:['muted','已拒绝'],
   denied:['err','不允许'], failed:['err','执行失败'], error:['err','出错'],
 };
-const CONFIG_TOOLS = {save_screen:'保存大屏布局', create_ticket:'新建工单', update_ticket:'修改工单', save_twin:'保存数字孪生站点', generate_twins:'按分组生成数字孪生', save_cloud_template:'保存云管理模板', configure_cloud_account:'配置云账号', cloud_action:'云服务器操作', add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
+const CONFIG_TOOLS = {save_screen:'保存大屏布局', apply_customization:'定制大屏与数字孪生', create_ticket:'新建工单', update_ticket:'修改工单', save_twin:'保存数字孪生站点', generate_twins:'按分组生成数字孪生', save_cloud_template:'保存云管理模板', configure_cloud_account:'配置云账号', cloud_action:'云服务器操作', add_server:'添加监控对象', update_server:'修改监控对象', delete_server:'删除监控对象', set_watch:'设置监控项',
   add_maintenance:'安排维护窗口', end_maintenance:'结束维护窗口', add_site:'添加网站检查', delete_site:'删除网站检查', set_thresholds:'修改告警阈值',
   save_template:'保存监控模板', delete_template:'删除监控模板', configure_login_provider:'配置第三方 / SAML 登录',
   configure_ldap:'配置 AD / LDAP 登录', configure_radius:'配置 RADIUS 登录', set_login_policy:'修改登录规则', set_user_login:'修改账号登录方式',
@@ -982,67 +850,16 @@ function itemHtml(it){
 }
 
 /* ---------------- v2.17.2 附件 ---------------- */
-const MAX_FILES = 5, MAX_SIZE = 10 * 1024 * 1024, PIECE = 600 * 1024, IMG_MAX = 1600;
-const CLIP_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13.5 7.5l-5.6 5.6a3.3 3.3 0 01-4.7-4.7l5.9-5.9a2.2 2.2 0 013.1 3.1L6.4 11.4a1.1 1.1 0 01-1.6-1.6l5.3-5.3"/></svg>';
+/* v2.17.2 附件（2.50.1 起与“✦ AI”抽屉共用 aikit.js） */
+const CLIP_SVG = K.SVG.clip, fmtSize = K.fmtSize;
 A.files = [];
-function fmtSize(n){ return n < 1024 ? n + ' B' : n < 1048576 ? Math.round(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
 function renderFiles(){
   const box = $('aiFiles'); if(!box) return;
   box.hidden = !A.files.length;
-  box.innerHTML = A.files.map(f=>`<span class="ai-fchip ${f.err ? 'err' : f.id ? '' : 'busy'}" title="${esc(f.err || f.note || '')}">
-      ${f.thumb ? `<img src="${f.thumb}" alt="">` : `<i class="ai-fic">${esc((f.name.split('.').pop() || 'file').slice(0, 4).toUpperCase())}</i>`}
-      <span class="ai-fname" data-i18n-skip>${esc(f.name)}</span>
-      <span class="ai-fmeta">${f.err ? esc(f.err) : f.id ? fmtSize(f.size) + (f.note ? ' · ⚠' : '') : (f.pct || 0) + '%'}</span>
-      <button type="button" data-rmfile="${f.key}" aria-label="移除" title="移除">×</button></span>`).join('') +
-    (A.files.some(f=>f.kind === 'image') && !A.vision ? `<span class="ai-fwarn">${esc(tt('当前模型不能看图片：管理员可在 AI 助手设置里改用支持图片的模型', 'The current model cannot view pictures; an administrator can switch to a vision model in the AI assistant settings'))}</span>` : '');
+  box.innerHTML = K.filesHtml(A.files);
   const send = $('aiSend'); if(send) send.classList.toggle('ready', !!(($('aiText') || {}).value || '').trim() || A.files.some(f=>f.id));
 }
-function readAs(file, how){
-  return new Promise((ok, no)=>{ const r = new FileReader(); r.onload = ()=>ok(r.result); r.onerror = ()=>no(new Error(tt('读取文件失败', 'Could not read the file'))); r[how](file); });
-}
-async function shrinkImage(file){
-  if(!/^image\/(png|jpeg|webp)$/.test(file.type)) return file;
-  const url = await readAs(file, 'readAsDataURL');
-  const img = await new Promise((ok, no)=>{ const i = new Image(); i.onload = ()=>ok(i); i.onerror = no; i.src = url; });
-  const k = Math.min(1, IMG_MAX / Math.max(img.naturalWidth, img.naturalHeight));
-  if(k >= 1 && file.size <= 1.5 * 1048576) return file;
-  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-  const blob = await new Promise(ok=>c.toBlob(ok, 'image/jpeg', 0.85));
-  return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', {type: 'image/jpeg'}) : file;
-}
-function b64(buf){
-  let s = ''; const a = new Uint8Array(buf);
-  for(let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-async function addFiles(list){
-  for(const raw of list){
-    if(A.files.length >= MAX_FILES){ M.toast(tt(`一次最多 ${MAX_FILES} 个附件`, `At most ${MAX_FILES} attachments`), 'err'); break; }
-    const f = {key: Math.random().toString(36).slice(2), name: raw.name || 'file', size: raw.size, pct: 0,
-               kind: /^image\//.test(raw.type) ? 'image' : 'doc'};
-    A.files.push(f); renderFiles();
-    try{
-      if(raw.size > MAX_SIZE) throw new Error(tt('文件不能超过 10 MB', 'Files cannot exceed 10 MB'));
-      const file = f.kind === 'image' ? await shrinkImage(raw) : raw;
-      if(f.kind === 'image') f.thumb = await readAs(file, 'readAsDataURL');
-      f.name = file.name; f.size = file.size;
-      const buf = await readAs(file, 'readAsArrayBuffer');
-      let id = '', res = null;
-      for(let off = 0; off < buf.byteLength || off === 0; off += PIECE){
-        res = await M.api('/api/ai/files', {id, name: file.name, size: buf.byteLength, offset: off, data: b64(buf.slice(off, off + PIECE)), lang: L()});
-        id = res.id; f.pct = Math.min(99, Math.round((off + PIECE) / buf.byteLength * 100)); renderFiles();
-        if(res.done) break;
-      }
-      Object.assign(f, {id: res.id, kind: res.kind, size: res.size, note: res.note || ''});
-      if(f.note) M.toast(f.name + '：' + f.note);
-    }catch(e){
-      if(e instanceof M.AuthError){ M.handleError(e); return; }
-      f.err = e.message;
-    }
-    renderFiles();
-  }
-}
+function addFiles(list){ return K.addFiles(list, A.files, renderFiles); }
 async function send(){
   const ta = $('aiText'); if(!ta) return;
   const text = ta.value.trim();
@@ -1073,9 +890,9 @@ async function ask(text, ctx, skip){
     A.files = []; renderFiles();
     if(ta){ ta.value = ''; autoGrow(ta); syncPh(); $('aiSend').classList.remove('ready'); }
     history.replaceState(null, '', '#/ai?c=' + r.chat_id);
+    K.arm(A, r.chat_id);                                   // 2.50.1: read the reply aloud when it is finished
     if(isNew) await loadList();
     await refreshChat(true);
-    if(V.auto) autoSpeakIfNew();
     renderList();
   }catch(e){
     if(e instanceof M.AuthError){ M.handleError(e); return; }

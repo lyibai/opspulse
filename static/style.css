@@ -1413,3 +1413,13 @@ body[data-page="ai"] .content{padding-bottom:16px}
   .ap-item{gap:8px;padding:9px}
   .sec-acts{flex-wrap:wrap}
 }
+
+/* ---------------- 2.50.1 “✦ AI”抽屉：附件、语音输入、朗读（与 AI 对话页一致） ---------------- */
+.aid-compose{flex-direction:column;gap:6px}
+.aid-row{display:flex;gap:6px;align-items:flex-end}
+.aid-row textarea{flex:1;resize:none;min-height:44px}
+.aid-compose .ai-files{margin:0}
+.aid-head .ai-voice-toggle{width:30px;height:30px;border-radius:8px;align-items:center;justify-content:center}
+.voice-tts .aid-msg.ai{position:relative;padding-right:42px}
+.aid .ai-msg-files{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
+.aid.ai-drop{outline:2px dashed var(--accent);outline-offset:-6px}
