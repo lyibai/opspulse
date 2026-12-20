@@ -58,15 +58,17 @@ function kpis(){
   const crit = a.reduce((x, y)=>x + y.crit, 0), warn = a.reduce((x, y)=>x + y.warn, 0);
   const kev = S.data.vulns.filter(v=>v.kev).length;
   const plan = S.data.decisions.filter(d=>d.state === 'plan').length, acc = S.data.decisions.filter(d=>d.state === 'accept').length;
+  const ign = (S.data.ignored || []).length;
   const k = (label, val, sub, cls) => `<div class="kpi${cls === 'err' && val ? ' crit' : ''}"><div class="label">${label}</div>
     <div class="value sec-v ${cls || ''}">${val}</div><div class="sub">${sub}</div></div>`;
   M_setHtml(S.el.querySelector('#secKpis'), [
     k('平均安全评分', a.length ? avg : '--', `${a.length} 个对象`, a.length ? scoreCls(avg) : ''),
-    k('严重问题', crit, '未处理，不含已接受风险', crit ? 'err' : 'ok'),
-    k('警告', warn, '未处理', warn ? 'warn' : 'ok'),
+    k('严重问题', crit, '未处理，不含已接受/已忽略', crit ? 'err' : 'ok'),
+    k('警告', warn, '未处理，不含已接受/已忽略', warn ? 'warn' : 'ok'),
     k('已被利用的漏洞', kev, 'CISA KEV 清单', kev ? 'err' : 'ok'),
     k('计划修复', plan, '等待修复或复查', ''),
     k('接受风险', acc, '已记录理由', ''),
+    k('已忽略', ign, '不参与评分，可恢复', ''),
   ].join(''));
 }
 function M_setHtml(el, html){ el.innerHTML = html; }
@@ -105,7 +107,7 @@ function renderAssets(body, run){
         <td data-l="对象"><b>${esc(x.name)}</b><span class="sub">${KIND[x.kind] || x.kind}${x.group_id ? ' · ' + esc(M.groupPath(x.group_id)) : ''}</span></td>
         <td data-l="评分"><span class="sec-score ${scoreCls(x.score)}">${x.score}</span></td>
         <td data-l="严重 / 警告">${x.crit ? `<span class="badge err">${x.crit}</span>` : '<span class="dim">0</span>'} / ${x.warn ? `<span class="badge warn">${x.warn}</span>` : '<span class="dim">0</span>'}
-          ${x.plan ? `<span class="badge info">计划修复 ${x.plan}</span>` : ''}${x.accepted ? `<span class="badge muted">已接受 ${x.accepted}</span>` : ''}</td>
+          ${x.plan ? `<span class="badge info">计划修复 ${x.plan}</span>` : ''}${x.accepted ? `<span class="badge muted">已接受 ${x.accepted}</span>` : ''}${x.ignored ? `<span class="badge muted">已忽略 ${x.ignored}</span>` : ''}</td>
         <td data-l="深度审计">${lc}</td><td data-l="漏洞">${vc}</td>
         <td data-l="最近检查">${busy(x.id) ? '<span class="badge info">检查中…</span>' : esc(x.kind === 'site' ? ago(S.data.exposure.ts) : ago(b && b.ts))}${b && b.ok === 0 ? `<span class="sub err-t">${esc(b.error)}</span>` : ''}</td>
         <td><button class="btn sm" type="button" data-open="${esc(x.id)}">详情</button></td></tr>`;
@@ -134,25 +136,29 @@ function spark(h){
 function issueRow(it){
   const lv = LV[it.lv] || LV.info, st = it.state;
   const actions = it.lv === 'crit' || it.lv === 'warn' ? `<div class="sec-acts">
-      ${M.ME.ai ? `<button class="btn sm primary" type="button" data-ai="${esc(it.key)}">✦ AI 分析与修复</button>` : ''}
-      ${st ? `<button class="btn sm" type="button" data-state="" data-key="${esc(it.key)}">撤销决定</button>`
-           : `<button class="btn sm" type="button" data-state="plan" data-key="${esc(it.key)}">计划修复</button>
-              <button class="btn sm" type="button" data-state="accept" data-key="${esc(it.key)}">接受风险</button>`}</div>` : '';
+      ${M.ME.ai && st !== 'ignore' ? `<button class="btn sm primary" type="button" data-ai="${esc(it.key)}">✦ AI 分析与修复</button>` : ''}
+      ${st === 'ignore' ? `<button class="btn sm" type="button" data-state="" data-key="${esc(it.key)}">恢复评分</button>`
+        : st ? `<button class="btn sm" type="button" data-state="" data-key="${esc(it.key)}">撤销决定</button>`
+        : `<button class="btn sm" type="button" data-state="plan" data-key="${esc(it.key)}">计划修复</button>
+           <button class="btn sm" type="button" data-state="accept" data-key="${esc(it.key)}">接受风险</button>
+           <button class="btn sm" type="button" data-state="ignore" data-key="${esc(it.key)}">忽略此项</button>`}</div>` : '';
   const stTag = st === 'plan' ? `<span class="badge info">计划修复 · ${esc(it.state_by || '')}</span>`
-    : st === 'accept' ? `<span class="badge muted" title="${esc(it.state_note || '')}">已接受风险 · ${esc(it.state_by || '')}${it.state_until ? ' · 至 ' + esc(M.fmtDate(it.state_until)) : ''}</span>` : '';
+    : st === 'accept' ? `<span class="badge muted" title="${esc(it.state_note || '')}">已接受风险 · ${esc(it.state_by || '')}${it.state_until ? ' · 至 ' + esc(M.fmtDate(it.state_until)) : ''}</span>`
+    : st === 'ignore' ? `<span class="badge muted" title="${esc(it.state_note || '')}">已忽略 · ${esc(it.state_by || '')}${it.state_at ? ' · ' + esc(M.fmtDate(it.state_at)) : ''}</span>` : '';
   const en = it.src === 'lynis';
-  const pick = M.ME.ai && (it.lv === 'crit' || it.lv === 'warn') && st !== 'accept';
-  return `<div class="find sec-find${st === 'accept' ? ' accepted' : ''}${S.sel.has(it.key) ? ' picked' : ''}">
+  const pick = M.ME.ai && (it.lv === 'crit' || it.lv === 'warn') && st !== 'accept' && st !== 'ignore';
+  return `<div class="find sec-find${st === 'accept' ? ' accepted' : ''}${st === 'ignore' ? ' ignored' : ''}${S.sel.has(it.key) ? ' picked' : ''}">
     <span class="sec-lv">${pick ? `<input type="checkbox" class="sec-pick" data-pick="${esc(it.key)}" aria-label="选择此问题" ${S.sel.has(it.key) ? 'checked' : ''}>` : ''}<span class="badge ${lv[0]}">${lv[1]}</span></span>
     <div><div class="t"><span class="sec-src">${SRC[it.src] || ''}</span> <span${en ? ' data-i18n-skip' : ''}>${esc(it.title)}</span> ${stTag}</div>
       <div class="d"${en ? ' data-i18n-skip' : ''}>${esc(it.detail || '')}</div>
-      ${st === 'accept' && it.state_note ? `<div class="d">理由：<span data-i18n-skip>${esc(it.state_note)}</span></div>` : ''}</div>
-    ${it.advice && it.lv !== 'ok' ? `<div class="a"><span>建议：</span><span${en ? ' data-i18n-skip' : ''}>${esc(it.advice)}</span></div>` : ''}${actions}</div>`;
+      ${(st === 'accept' || st === 'ignore') && it.state_note ? `<div class="d">理由：<span data-i18n-skip>${esc(it.state_note)}</span></div>` : ''}</div>
+    ${it.advice && it.lv !== 'ok' && st !== 'ignore' ? `<div class="a"><span>建议：</span><span${en ? ' data-i18n-skip' : ''}>${esc(it.advice)}</span></div>` : ''}${actions}</div>`;
 }
 function drawDetail(){
   const {d, a} = S.detail, host = S.dlg.body.querySelector('#secDetail');
   const iss = d.issues, open = iss.filter(i=>(i.lv === 'crit' || i.lv === 'warn') && !i.state), plan = iss.filter(i=>i.state === 'plan'),
-        acc = iss.filter(i=>i.state === 'accept'), info = iss.filter(i=>i.lv === 'info'), ok = iss.filter(i=>i.lv === 'ok');
+        acc = iss.filter(i=>i.state === 'accept'), ign = iss.filter(i=>i.state === 'ignore'),
+        info = iss.filter(i=>i.lv === 'info'), ok = iss.filter(i=>i.lv === 'ok');
   const order = {crit:0, warn:1};
   open.sort((x, y)=>order[x.lv] - order[y.lv]);
   const run = S.data.running, busy = k => run.includes(k + ':' + a.id) || (k === 'exposure' && run.includes('exposure'));
@@ -176,6 +182,7 @@ function drawDetail(){
     ${sec('待处理', open, '没有待处理的严重 / 警告问题')}
     ${plan.length ? sec('计划修复（修复后复查会自动关闭）', plan, '') : ''}
     ${acc.length ? sec('已接受风险', acc, '') : ''}
+    ${ign.length ? sec('已忽略（不参与评分，可恢复评分）', ign, '') : ''}
     ${linux(a.kind) ? `<div class="sec-group"><h3>深度审计（Lynis）</h3>${ly ? ly.ok ? `${ly.error ? `<div class="callout danger">最近一次审计未完成（${esc(M.fmtDate(ly.failed_ts))}）：${esc(ly.error)}。下面是上次成功审计的结果。</div>` : ''}<div class="sec-line">加固评分 <b class="mono">${ly.index}</b> / 100 · 警告 ${ly.warnings.length} · 建议 ${ly.suggestions.length} · Lynis ${esc(ly.version || '')} · ${esc(M.fmtDate(ly.ts))}</div>
         <details><summary>查看 ${ly.suggestions.length} 条加固建议（英文原文）</summary><div class="sec-sugg">${ly.suggestions.map(s=>`<div><span class="mono">${esc(s.id)}</span> <span data-i18n-skip>${esc(s.text)}${s.details ? ' — ' + esc(s.details) : ''}</span></div>`).join('')}</div></details>`
         : `<div class="callout danger">未完成：${esc(ly.error)}</div>` : '<div class="dim sec-none">尚未执行</div>'}</div>
@@ -257,8 +264,24 @@ async function onDetailClick(e){
   if(t.dataset.state !== undefined){
     const it = d.issues.find(x=>x.key === t.dataset.key) || {};
     if(t.dataset.state === 'accept') return acceptDlg(it);
-    if(await guard(()=>M.api('/api/admin/security/state', {asset:id, key:it.key, state:t.dataset.state, title:it.title}), t)) refreshDetail();
+    if(t.dataset.state === 'ignore') return ignoreDlg(it);
+    if(await guard(()=>M.api('/api/admin/security/state', {asset:id, key:it.key, state:t.dataset.state, title:it.title}), t)){
+      if(!t.dataset.state) M.toast('已恢复，重新计入评分');
+      refreshDetail();
+    }
   }
+}
+function ignoreDlg(it){
+  const {id} = S.detail, a = S.detail.a;
+  M.dialog({title:'忽略此项', html:`<div class="callout">${esc(a.name)}：<b>${esc(it.title)}</b></div>
+    <p class="dim" style="margin:0 0 8px">忽略后该问题不参与安全评分（例如已确认的 SSH 密码登录策略）；如果只有这一条影响评分，忽略后即为满分。操作人和时间会记入忽略记录，可随时恢复评分。</p>
+    <div class="form-row"><label for="ignNote">说明（可选，会记入忽略记录）</label><textarea class="input" id="ignNote" rows="2" placeholder="例如：业务需要，仅内网使用密钥登录"></textarea></div>`,
+    buttons:[{label:'取消', onClick:dd=>{ dd.close(true); openDetail(id); }}, {label:'忽略此项', cls:'primary', onClick:async (dd, b)=>{
+      const note = dd.body.querySelector('#ignNote').value.trim();
+      if(await guard(()=>M.api('/api/admin/security/state', {asset:id, key:it.key, state:'ignore', note, title:it.title}), b)){
+        dd.close(true); await load(); openDetail(id);
+      }
+    }}]});
 }
 function acceptDlg(it){
   const {id} = S.detail, a = S.detail.a;
@@ -317,13 +340,26 @@ function renderExposure(body){
 /* ---------------- 处置记录 ---------------- */
 function renderDecisions(body){
   const name = id => (S.data.assets.find(a=>a.id === id) || {name:id}).name;
-  const ds = S.data.decisions, fx = S.data.fixed;
+  const ds = S.data.decisions, fx = S.data.fixed, ig = S.data.ignored || [], il = S.data.ignore_log || [];
   body.innerHTML = `<div class="section"><div class="section-head"><h2>计划修复与接受风险</h2></div><div class="panel table-wrap">${ds.length ? `<table class="tbl stack"><thead><tr><th>对象</th><th>问题</th><th>决定</th><th>理由</th><th>决定人 / 时间</th></tr></thead><tbody>${
       ds.map(x=>`<tr><td data-l="对象"><button class="linkbtn" type="button" data-open="${esc(x.asset)}">${esc(name(x.asset))}</button></td>
         <td data-l="问题">${esc(x.title || x.key)}</td>
         <td data-l="决定">${x.state === 'plan' ? '<span class="badge info">计划修复</span>' : `<span class="badge muted">接受风险</span>${x.until ? `<span class="sub">至 ${esc(M.fmtDate(x.until))}</span>` : '<span class="sub">长期</span>'}`}</td>
         <td data-l="理由" data-i18n-skip>${esc(x.note || '')}</td><td data-l="决定人 / 时间">${esc(x.by_user)}<span class="sub">${esc(M.fmtDate(x.at))}</span></td></tr>`).join('')}</tbody></table>`
       : '<div class="empty">还没有记录。在对象详情里对问题选择“计划修复”或“接受风险”。</div>'}</div></div>
+    <div class="section"><div class="section-head"><h2>已忽略（不参与评分）</h2><span class="dim sec-note">恢复后该问题重新计入评分</span></div><div class="panel table-wrap">${ig.length ? `<table class="tbl stack"><thead><tr><th>对象</th><th>问题</th><th>说明</th><th>操作人 / 时间</th><th></th></tr></thead><tbody>${
+      ig.map(x=>`<tr><td data-l="对象"><button class="linkbtn" type="button" data-open="${esc(x.asset)}">${esc(name(x.asset))}</button></td>
+        <td data-l="问题">${esc(x.title || x.key)}</td><td data-l="说明" data-i18n-skip>${esc(x.note || '')}</td>
+        <td data-l="操作人 / 时间">${esc(x.by_user)}<span class="sub">${esc(M.fmtDate(x.at))}</span></td>
+        <td><button class="btn sm" type="button" data-restore-asset="${esc(x.asset)}" data-restore-key="${esc(x.key)}">恢复评分</button></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">没有被忽略的问题</div>'}</div></div>
+    <div class="section"><div class="section-head"><h2>忽略 / 恢复记录</h2></div><div class="panel table-wrap">${il.length ? `<table class="tbl stack"><thead><tr><th>对象</th><th>问题</th><th>操作</th><th>说明</th><th>操作人 / 时间</th></tr></thead><tbody>${
+      il.map(x=>`<tr><td data-l="对象"><button class="linkbtn" type="button" data-open="${esc(x.asset)}">${esc(name(x.asset))}</button></td>
+        <td data-l="问题">${esc(x.title || x.key)}</td>
+        <td data-l="操作">${x.action === 'ignore' ? '<span class="badge muted">忽略</span>' : '<span class="badge ok">恢复评分</span>'}</td>
+        <td data-l="说明" data-i18n-skip>${esc(x.note || '')}</td>
+        <td data-l="操作人 / 时间">${esc(x.by_user)}<span class="sub">${esc(M.fmtDate(x.at))}</span></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">暂无忽略记录</div>'}</div></div>
     <div class="section"><div class="section-head"><h2>已修复（复查确认）</h2></div><div class="panel table-wrap">${fx.length ? `<table class="tbl stack"><thead><tr><th>对象</th><th>问题</th><th>确认时间</th></tr></thead><tbody>${
       fx.map(x=>`<tr><td data-l="对象">${esc(name(x.asset))}</td><td data-l="问题">${esc(x.title || x.key)}</td><td data-l="确认时间">${esc(M.fmtDate(x.at))}</td></tr>`).join('')}</tbody></table>`
       : '<div class="empty">暂无</div>'}</div></div>`;
@@ -518,6 +554,13 @@ async function onClick(e){
   const t = e.target.closest('button, tr[data-asset]'); if(!t || !S.el.contains(t)) return;
   if(t.closest('#secTabs') && t.dataset.tab){ S.tab = t.dataset.tab; S.el.querySelector('#secBody').innerHTML = ''; return render(); }
   if(t.dataset.open || (t.tagName === 'TR' && !e.target.closest('button'))) return openDetail(t.dataset.open || t.dataset.asset);
+  if(t.dataset.restoreAsset){
+    const found = (S.data.ignored || []).find(x=>x.asset === t.dataset.restoreAsset && x.key === t.dataset.restoreKey) || {};
+    if(await guard(()=>M.api('/api/admin/security/state', {asset:t.dataset.restoreAsset, key:t.dataset.restoreKey, state:'', title:found.title || ''}), t)){
+      M.toast('已恢复，重新计入评分'); load();
+    }
+    return;
+  }
   const act = t.dataset.act;
   if(act === 'black-add'){ S.el.querySelector('#blackList').insertAdjacentHTML('beforeend', blackRow({from:'', to:'', note:''})); return; }
   if(act === 'black-del'){ t.closest('.sec-brow').remove(); return; }

@@ -98,6 +98,191 @@ M.views.ai = {
     else openChat(A.cur);
   }
 };
+/* ---------------- 2.48 待审批中心：集中收集 AI 助手与外部 AI 的所有待确认变更 ---------------- */
+const AP = {el:null, data:null, timer:null, sel:new Set()};
+M.views.approvals = {
+  async enter(el){
+    AP.el = el; AP.sel = new Set();
+    if(!el.__init){
+      el.__init = true;
+      el.innerHTML = `<div class="section-head"><h2>待审批</h2>
+          <div class="tools"><span class="dim" id="apSummary"></span>
+            <button class="btn sm" type="button" data-ap-refresh>刷新</button></div></div>
+        <div class="callout">集中收集 AI 助手（所有对话）与外部 AI 智能体等待确认的变更。确认前请核对服务器、命令或配置；涉及修改的命令按审批策略逐项执行并写入操作日志，需要输入密码 / 团体字的项目请在原对话中单独确认。</div>
+        <div class="ap-bar" id="apBar"></div>
+        <div class="ap-list" id="apList"><div class="empty">加载中…</div></div>`;
+      el.addEventListener('click', apClick);
+      el.addEventListener('change', apChange);
+    }
+    await loadApprovals();
+  },
+  leave(){ clearTimeout(AP.timer); AP.timer = null; }
+};
+async function loadApprovals(){
+  if(!AP.el) return;
+  let r;
+  try{ r = await M.api('/api/ai/pending'); }
+  catch(e){
+    if(e instanceof M.AuthError){ M.handleError(e); return; }
+    const box = AP.el.querySelector('#apList'); if(box) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    return;
+  }
+  AP.data = r;
+  const valid = new Set([...(r.items || []).map(x=>'a:' + x.id), ...(r.fixes || []).map(x=>'f:' + x.id)]);
+  AP.sel = new Set([...AP.sel].filter(k=>valid.has(k)));
+  renderApprovals();
+  clearTimeout(AP.timer);
+  if(location.hash.split('?')[0] === '#/approvals') AP.timer = setTimeout(loadApprovals, (r.items.length || r.fixes.length) ? 5000 : 12000);
+}
+function apSelected(){
+  const r = AP.data || {items:[], fixes:[]};
+  const keys = new Set(AP.sel);
+  const ids = [...keys].filter(k=>k[0] === 'a').map(k=>+k.slice(2));
+  const fixes = [...keys].filter(k=>k[0] === 'f').map(k=>k.slice(2));
+  return {keys, ids, fixes, items: (r.items || []).filter(x=>ids.includes(x.id))};
+}
+function renderApprovals(){
+  const box = AP.el && AP.el.querySelector('#apList'); if(!box) return;
+  const r = AP.data || {items:[], fixes:[]};
+  const sum = AP.el.querySelector('#apSummary');
+  if(sum) sum.textContent = tt(`AI 助手 ${(r.items || []).length} 项 · 外部 AI ${(r.fixes || []).length} 项`, `${(r.items || []).length} assistant · ${(r.fixes || []).length} agent`);
+  const act = AP.el.querySelector('#apBar');
+  const sel = apSelected();
+  const total = (r.items || []).length + (r.fixes || []).length;
+  if(act){
+    act.hidden = !total;
+    act.innerHTML = `<label class="check ap-all"><input type="checkbox" data-ap-all ${sel.keys.size && sel.keys.size === total ? 'checked' : ''}> ${esc(tt('全选', 'Select all'))}</label>
+      <span class="dim">${esc(tt(`已选 ${sel.keys.size} 项`, `${sel.keys.size} selected`))}</span>
+      <span class="ap-bar-acts">
+        <button type="button" class="btn sm primary" data-ap-approve ${sel.keys.size ? '' : 'disabled'}>${esc(tt(`确认所选（${sel.keys.size}）`, `Approve selected (${sel.keys.size})`))}</button>
+        <button type="button" class="btn sm danger" data-ap-reject-sel ${sel.keys.size ? '' : 'disabled'}>${esc(tt('拒绝所选', 'Reject selected'))}</button>
+      </span>`;
+  }
+  if(!total){ box.innerHTML = `<div class="panel panel-pad empty">${esc(tt('当前没有待审批的变更', 'Nothing is waiting for approval'))}</div>`; return; }
+  const aiRows = (r.items || []).map(it=>{
+    const a = it.args || {}, key = 'a:' + it.id;
+    const body = it.kind === 'cmd' ? `$ ${a.command || ''}` : JSON.stringify(a, null, 0);
+    const checked = AP.sel.has(key);
+    return `<div class="panel panel-pad ap-item${checked ? ' picked' : ''}">
+      <label class="ap-check"><input type="checkbox" data-ap-sel="${key}" ${checked ? 'checked' : ''} ${it.needs_input ? 'disabled' : ''} aria-label="${esc(tt('选择', 'Select'))}"></label>
+      <div class="ap-main">
+        <div class="ap-head"><span class="badge ${it.risk ? 'err' : 'warn'}">${it.risk ? '⚠ ' + esc(it.risk) : esc(it.kind === 'config' ? tt('平台配置', 'Platform config') : tt('命令', 'Command'))}</span>
+          <b>${esc(it.label)}</b> <span class="mono dim">${esc(it.server_name || it.server_id)}</span>
+          <span class="sub">${esc(it.owner || '')}${it.created_at ? ' · ' + esc((M.fmtFull || M.fmtDate)(it.created_at)) : ''}</span></div>
+        <pre class="ai-cmd" data-i18n-skip>${esc(body.slice(0, 1200))}</pre>
+        ${it.reason ? `<div class="why">理由：<span data-i18n-skip>${esc(it.reason)}</span></div>` : ''}
+        <div class="ap-acts">
+          <a class="btn sm" href="#/ai?c=${esc(it.chat_id)}">${esc(tt('打开对话', 'Open chat'))}${it.chat_title ? ' · ' + esc(it.chat_title.slice(0, 30)) : ''}</a>
+          ${it.needs_input ? `<span class="dim">${esc(tt('需要输入密码 / 团体字，请在对话中单独确认', 'Needs a password / community; confirm in the chat'))}</span>`
+            : `<button type="button" class="btn sm primary" data-ap-one="${key}">${esc(tt('确认', 'Approve'))}</button>`}
+          <button type="button" class="btn sm" data-ap-reject="${key}">${esc(tt('拒绝', 'Reject'))}</button>
+        </div>
+      </div></div>`;
+  }).join('');
+  const fixRows = (r.fixes || []).map(f=>{
+    const key = 'f:' + f.id, checked = AP.sel.has(key);
+    return `<div class="panel panel-pad ap-item fix${checked ? ' picked' : ''}">
+      <label class="ap-check"><input type="checkbox" data-ap-sel="${key}" ${checked ? 'checked' : ''} aria-label="${esc(tt('选择', 'Select'))}"></label>
+      <div class="ap-main">
+        <div class="ap-head"><span class="badge info">${esc(f.kind === 'ops' ? tt('外部 AI 运维申请', 'Agent ops request') : tt('外部 AI 修复申请', 'Agent fix request'))}</span>
+          <b>${esc(f.title || f.summary || f.id)}</b> <span class="mono dim">${esc(f.id)}</span>
+          <span class="sub">${esc(f.created_by || '')}${f.created_at ? ' · ' + esc((M.fmtFull || M.fmtDate)(f.created_at)) : ''}${f.servers ? ' · ' + f.servers + tt(' 台服务器', ' server(s)') : ''}</span></div>
+        ${f.summary && f.summary !== f.title ? `<div class="why" data-i18n-skip>${esc(f.summary)}</div>` : ''}
+        ${f.reason ? `<div class="why">理由：<span data-i18n-skip>${esc(f.reason)}</span></div>` : ''}
+        <div class="ap-acts">
+          <a class="btn sm" href="/api/admin/agent/fixes/${esc(f.id)}/report.md" target="_blank" rel="noopener">${esc(tt('查看方案', 'View plan'))}</a>
+          <button type="button" class="btn sm primary" data-ap-one="${key}">${esc(tt('确认', 'Approve'))}</button>
+          <button type="button" class="btn sm" data-ap-reject="${key}">${esc(tt('拒绝', 'Reject'))}</button>
+        </div>
+      </div></div>`;
+  }).join('');
+  box.innerHTML = (aiRows ? `<h3 class="ap-h">${esc(tt('AI 助手', 'AI assistant'))}</h3>${aiRows}` : '')
+    + (fixRows ? `<h3 class="ap-h">${esc(tt('外部 AI 智能体', 'External AI agents'))}</h3>${fixRows}` : '');
+}
+function apSyncSel(){
+  if(!AP.el) return;
+  const total = ((AP.data && AP.data.items) || []).length + ((AP.data && AP.data.fixes) || []).length;
+  AP.el.querySelectorAll('[data-ap-sel]').forEach(c=>{ c.closest('.ap-item').classList.toggle('picked', c.checked); });
+  const box = AP.el.querySelector('#apBar'); if(!box) return;
+  const sel = apSelected();
+  const all = box.querySelector('[data-ap-all]'); if(all) all.checked = !!total && sel.keys.size === total;
+  const lb = box.querySelector('.dim'); if(lb) lb.textContent = tt(`已选 ${sel.keys.size} 项`, `${sel.keys.size} selected`);
+  const ap = box.querySelector('[data-ap-approve]'); if(ap){ ap.disabled = !sel.keys.size; ap.textContent = tt(`确认所选（${sel.keys.size}）`, `Approve selected (${sel.keys.size})`); }
+  const rj = box.querySelector('[data-ap-reject-sel]'); if(rj) rj.disabled = !sel.keys.size;
+}
+function apChange(e){
+  const t = e.target;
+  if(t.matches('[data-ap-sel]')){ t.checked ? AP.sel.add(t.dataset.apSel) : AP.sel.delete(t.dataset.apSel); return apSyncSel(); }
+  if(t.matches('[data-ap-all]')){
+    AP.el.querySelectorAll('[data-ap-sel]:not(:disabled)').forEach(c=>{ c.checked = t.checked; t.checked ? AP.sel.add(c.dataset.apSel) : AP.sel.delete(c.dataset.apSel); });
+    return apSyncSel();
+  }
+}
+async function apApprove(keys){
+  const r = AP.data || {items:[], fixes:[]};
+  const ids = keys.filter(k=>k[0] === 'a').map(k=>+k.slice(2));
+  const fixes = keys.filter(k=>k[0] === 'f').map(k=>k.slice(2));
+  if(!ids.length && !fixes.length){ M.toast(tt('没有可确认的项目', 'Nothing selected')); return; }
+  const items = (r.items || []).filter(x=>ids.includes(x.id));
+  const pickTxt = [...items.map(it=>it.label + ' · ' + (it.server_name || it.server_id)),
+    ...(r.fixes || []).filter(f=>fixes.includes(f.id)).map(f=>(f.title || f.id))].slice(0, 12).map(esc).join('<br>');
+  const need = !r.stepup_ok || items.some(x=>x.fresh_verify && !x.needs_input);
+  const html = `<p>${esc(tt('确认后将依次执行所选变更，与逐条确认效果相同，全部记入操作日志。', 'Selected changes are approved together and run one by one; all are written to the audit log.'))}</p>
+    <div class="callout ai-bulk-pick" data-i18n-skip>${pickTxt}</div>
+    ${need ? (M.ME.mfa ? M.stepUpHtml() : `<div class="field"><label for="ap_pw">${esc(tt('请再次输入你的控制台登录密码', 'Enter your console password again'))}</label>
+      <input class="input" id="ap_pw" type="password" autocomplete="current-password"></div>`) : ''}
+    <div class="form-err" id="ap_err"></div>`;
+  const d = M.dialog({title: tt('确认所选审批', 'Approve selected'), wide:true, html, ai:false,
+    buttons:[{label: tt('取消', 'Cancel')}, {label: tt('确认执行', 'Approve & run'), cls:'danger', onClick:(dd, b)=>go(dd, b)}]});
+  if(need && M.ME.mfa) M.wireStepUp(d.body, ()=>go(d, null));
+  async function go(dd, b){
+    const err = dd.body.querySelector('#ap_err'), pw = dd.body.querySelector('#ap_pw'), code = dd.body.querySelector('#su_code');
+    const body = {lang: L(), ids, fix_ids: fixes};
+    if(need){
+      if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; }
+      else{ if(code && !code.value.trim() && !dd.body.__assertion){ code.focus(); return; } M.stepUpBody(dd.body, body); }
+    }
+    if(b) b.disabled = true; err.textContent = tt('正在执行…', 'Running…');
+    try{
+      const x = await M.api('/api/ai/approve-all', body);
+      dd.close(true);
+      keys.forEach(k=>AP.sel.delete(k));
+      const ok = x.approved.length + x.fixes.length;
+      M.toast(tt(`已确认 ${ok} 项`, `${ok} approved`)
+        + (x.failed.length ? tt('，失败 ' + x.failed.length + ' 项：', ', ' + x.failed.length + ' failed: ') + x.failed.map(f=>f.id + ' ' + f.why).join('；').slice(0, 300) : '')
+        + (x.skipped.length ? tt('，跳过 ' + x.skipped.length + ' 项（需在对话中单独确认）', ', ' + x.skipped.length + ' skipped') : ''), x.failed.length ? 'err' : '');
+      await loadApprovals();
+    }catch(e){
+      if(e instanceof M.AuthError){ dd.close(true); M.handleError(e); return; }
+      err.textContent = e.message; if(pw) pw.select(); else if(code){ code.value = ''; code.focus(); }
+    }finally{ if(b) b.disabled = false; }
+  }
+}
+async function apReject(keys){
+  if(!keys.length){ M.toast(tt('没有可拒绝的项目', 'Nothing selected')); return; }
+  if(!await M.confirmDlg(tt('拒绝所选审批', 'Reject selected'),
+    tt(`将拒绝所选 ${keys.length} 项变更，它们不会执行。继续？`, `Reject ${keys.length} change(s)? They will not run.`),
+    tt('拒绝', 'Reject'), true)) return;
+  let ok = 0, bad = [];
+  for(const k of keys){
+    try{
+      if(k[0] === 'a') await M.api(`/api/ai/actions/${+k.slice(2)}/reject`, {lang: L()});
+      else await M.api(`/api/admin/agent/fixes/${k.slice(2)}/reject`, {note: tt('在待审批页面拒绝', 'Rejected on approvals page')});
+      ok++; AP.sel.delete(k);
+    }catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } bad.push(e.message); }
+  }
+  M.toast(tt(`已拒绝 ${ok} 项`, `${ok} rejected`) + (bad.length ? '；' + bad.join('；').slice(0, 200) : ''), bad.length ? 'err' : '');
+  await loadApprovals();
+}
+async function apClick(e){
+  const t = e.target.closest('button'); if(!t || !AP.el || !AP.el.contains(t)) return;
+  if(t.matches('[data-ap-refresh]')) return loadApprovals();
+  if(t.matches('[data-ap-approve]')){ const s = apSelected(); return apApprove([...s.keys]); }
+  if(t.matches('[data-ap-reject-sel]')){ const s = apSelected(); return apReject([...s.keys]); }
+  if(t.dataset.apOne) return apApprove([t.dataset.apOne]);
+  if(t.dataset.apReject) return apReject([t.dataset.apReject]);
+}
+
 function ctxPrompt(ctx, params){
   if(ctx.startsWith('secfix:')){
     const n = (params && params.get('n')) || ctx.slice(7).split('|')[0], t = (params && params.get('t')) || '';
@@ -416,6 +601,7 @@ function chatShell(){
       <button type="button" class="ai-hbtn" data-export aria-label="导出对话" title="导出对话（Markdown）">${EXPORT_SVG}</button>
       <button type="button" class="ai-hbtn" data-new aria-label="新对话" title="新对话">${NEW_SVG}</button></div>
     <div class="ai-status" id="aiStatus" hidden></div>
+    <div class="ai-maint" id="aiMaint" hidden></div>
     <div class="ai-msgs" id="aiMsgs"></div>
     <form class="ai-composer" id="aiForm" autocomplete="off">
       <div class="ai-files" id="aiFiles" hidden></div>
@@ -500,6 +686,7 @@ function renderMain(scroll){
   $('aiTitle').textContent = cur ? cur.title || '…' : tt('新对话', 'New chat');
   $('aiModelChip').textContent = A.model || '';
   renderStatus(d);
+  renderMaint(d);
   const send = $('aiSend'), ta = $('aiText');
   if(d && d.status === 'running'){ send.dataset.stop = '1'; send.innerHTML = STOP_SVG; send.title = '停止'; send.setAttribute('aria-label', '停止'); send.classList.add('stop'); }
   else { delete send.dataset.stop; send.innerHTML = SEND_SVG; send.title = '发送'; send.setAttribute('aria-label', '发送'); send.classList.remove('stop'); }
@@ -704,6 +891,41 @@ function renderStatus(d){
     <span class="ai-status-time">${esc(fmtDur(s.elapsed))}</span>
     ${canDecide ? `<span class="ai-status-act"><button type="button" class="btn sm primary" data-approve-all-chat>${esc(tt('全部确认（' + s.pending + '）', 'Approve all (' + s.pending + ')'))}</button>
       <button type="button" class="btn sm" data-reject-all-chat>${esc(tt('全部拒绝', 'Reject all'))}</button></span>` : ''}`;
+}
+function renderMaint(d){
+  const box = $('aiMaint'); if(!box) return;
+  const list = (d && d.maint) || [];
+  if(!list.length){ box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = list.map(x=>{
+    const name = esc(x.server_name || x.server_id);
+    if(x.state === 'suggest'){
+      return `<div class="ai-maint-item"><span class="ai-maint-txt">AI 正在维护 <b>${name}</b>，是否将该服务器设为维护状态（维护期间告警只记录、不通知）？</span>
+        <span class="ai-maint-act"><button type="button" class="btn sm primary" data-maint-start="${esc(x.server_id)}">设为维护状态</button>
+        <button type="button" class="btn sm" data-maint-dismiss="${esc(x.server_id)}">暂不</button></span></div>`;
+    }
+    const until = x.until ? tt(' · 至 ', ' until ') + esc(M.fmtFull ? M.fmtFull(x.until) : M.fmtDate(x.until)) : '';
+    if(x.state === 'end_prompt'){
+      return `<div class="ai-maint-item warn"><span class="ai-maint-txt">AI 维护任务已结束，<b>${name}</b> 仍处于维护状态${until}。是否恢复正常状态？</span>
+        <span class="ai-maint-act"><button type="button" class="btn sm primary" data-maint-end="${esc(x.server_id)}">恢复正常状态</button></span></div>`;
+    }
+    if(x.owned){
+      return `<div class="ai-maint-item active"><span class="ai-maint-txt"><b>${name}</b> ${esc(tt('维护中（告警只记录、不通知）', 'in maintenance (alerts recorded, not notified)'))}${until}</span>
+        <span class="ai-maint-act"><button type="button" class="btn sm" data-maint-end="${esc(x.server_id)}">${esc(tt('结束维护', 'End maintenance'))}</button></span></div>`;
+    }
+    return `<div class="ai-maint-item"><span class="ai-maint-txt"><b>${name}</b> ${esc(tt('当前处于维护状态', 'is currently in maintenance'))}${until}${x.reason ? ' · ' + esc(x.reason) : ''}</span></div>`;
+  }).join('');
+}
+async function maintAct(serverId, action){
+  if(!A.cur) return;
+  try{
+    await M.api('/api/ai/maintenance', {chat_id: A.cur, server_id: serverId, action});
+    M.toast(action === 'start' ? tt('已进入维护状态', 'Maintenance started')
+      : action === 'end' ? tt('已恢复正常状态', 'Maintenance ended') : tt('已暂不进入维护状态', 'Dismissed'));
+    await refreshChat(true);
+  }catch(e){
+    if(e instanceof M.AuthError) M.handleError(e); else M.toast(e.message, 'err');
+  }
 }
 async function rejectPendingInChat(){
   const ids = ((A.data && A.data.items) || []).filter(x=>x.state === 'pending' && x.action).map(x=>x.action);
@@ -982,6 +1204,9 @@ async function onClick(e){
   if(t.closest('[data-pending]')){ setListOpen(false); approveAll(); return; }
   if(t.closest('[data-approve-all-chat]')){ approveAll(null, A.cur); return; }
   if(t.closest('[data-reject-all-chat]')){ rejectPendingInChat(); return; }
+  { const m = t.closest('[data-maint-start]'); if(m){ maintAct(m.dataset.maintStart, 'start'); return; } }
+  { const m = t.closest('[data-maint-end]'); if(m){ maintAct(m.dataset.maintEnd, 'end'); return; } }
+  { const m = t.closest('[data-maint-dismiss]'); if(m){ maintAct(m.dataset.maintDismiss, 'dismiss'); return; } }
   if(t.closest('[data-new]')){ setListOpen(false); newChat(); history.replaceState(null, '', '#/ai'); return; }
   if(t.closest('[data-rename]')){ renameAssistant(); return; }
   if((b = t.closest('[data-del]'))){

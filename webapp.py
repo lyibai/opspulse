@@ -2285,6 +2285,8 @@ class Handler(BaseHTTPRequestHandler):
                 exp = secscan._meta_json(conn, "exposure") or {}
                 fixed = secscan.fixed_log(conn, None, 30)
                 decided = secscan.decisions(conn)
+                ignored = secscan.ignored(conn)
+                ilog = secscan.ignore_log(conn, None, 200)
             finally:
                 conn.close()
             conn = mdb.connect()
@@ -2310,7 +2312,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "groups": [{"id": g["id"], "path": gpaths.get(g["id"], g["name"])} for g in gl],
                                    "tools": secscan.tool_status(), "running": sorted(j for j in SEC_JOBS if j != "storage"),
                                    "exposure": {"ts": exp.get("ts"), "hosts": exp.get("hosts") or [], "sites": exp.get("sites") or []},
-                                   "fixed": fixed, "decisions": decided})
+                                   "fixed": fixed, "decisions": decided, "ignored": ignored, "ignore_log": ilog})
         if path == "/api/admin/security/asset":
             aid = str(q.get("id") or "")
             conn = mdb.connect()
@@ -6226,6 +6228,23 @@ class Handler(BaseHTTPRequestHandler):
         data = self.body(AI_FILE_MAX_BODY if path == "/api/ai/files" else MAX_BODY)
         lang = "en" if data.get("lang") == "en" else "zh"
         audit = lambda action, target="", detail="": self.audit(u, action, target, detail)
+        if path == "/api/ai/maintenance":                    # 2.48: AI 维护期间的进入/结束/暂不提醒
+            self.require(admin=True)
+            chat_id, server_id = str(data.get("chat_id") or ""), str(data.get("server_id") or "")
+            action = str(data.get("action") or "")
+            if not re.match(r"^[0-9a-f]{16}$", chat_id) or not server_id:
+                raise HttpError(400, "参数不完整")
+            try:
+                res = ai.maint_apply(chat_id, server_id, action, u["username"], data.get("minutes"))
+            except mdb.ValidationError as e:
+                raise HttpError(400, str(e))
+            if action == "start" and not res.get("reused"):
+                audit("maint_create", server_id, "AI 维护（会话 %s）：%s" % (chat_id, res.get("reason") or ""))
+            elif action == "end" and not res.get("already"):
+                audit("maint_end", server_id, "AI 维护结束（会话 %s）" % chat_id)
+            elif action == "dismiss":
+                audit("ai_maint_dismiss", server_id, "暂不进入维护状态（会话 %s）" % chat_id)
+            return self.send(200, res)
         if path == "/api/ai/test":
             self.require(admin=True)
             conn = mdb.connect()
