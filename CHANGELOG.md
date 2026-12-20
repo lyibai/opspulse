@@ -11,6 +11,8 @@ Versions are released together for the three actively maintained product lines: 
   新增 AI 巡检 / SLO、结构化日志与 Agent 日志采集、配置即代码、自定义报表 / PDF、SNMPv3、恢复演练、SCIM、高可用、OTLP Trace / Metrics 与 APM、多租户、Trace 告警与 Tail sampling；包含手机端溢出修复和已吊销 Agent 令牌 / 记录删除。
 - Scale branches were not overwritten by this Standard-branch synchronisation.
   本次只同步标准版分支，未覆盖千台版和五千台版分支。
+- Fixed the monitoring Agent MySQL handshake version parsing and port selection (prefer classic 3306 over X Protocol 33060), one-click `deploy/get.sh` default Standard branch (`main` rather than legacy `release/1.6`), and `install.sh --db` runtime configuration (`db.json` + `MONITOR_DB_URL`). Added `deploy/README.md` and completed Chinese/English installation, upgrade and deployment documentation.
+  修复监控 Agent 的 MySQL 握手包版本解析与端口选择（优先经典 3306，忽略 X Protocol 33060）、一键脚本 `deploy/get.sh` 标准版默认分支（下载 `main` 而不是历史 `release/1.6`）、`install.sh --db` 运行时配置（`db.json` + `MONITOR_DB_URL`）；补充 `deploy/README.md` 并完善中英文安装、升级与部署文档。
 
 ## 2.31.1 — 19/12/2026
 

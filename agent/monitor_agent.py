@@ -1352,15 +1352,18 @@ def _probe_http_db(host, port, entry, engine):
 def discover_databases(procs, ports, cfg):
     cfg_dbs = cfg.get("databases") if isinstance(cfg.get("databases"), list) else []
     found = {}
-    port_of_proc = {}
+    ports_of_proc = {}
     for x in ports:
         name = (x.get("proc") or "").lower()
         if name.endswith(".exe"):
             name = name[:-4]
         try:
-            port_of_proc.setdefault(name, int(str(x.get("addr", "")).rsplit(":", 1)[1]))
+            p = int(str(x.get("addr", "")).rsplit(":", 1)[1])
         except (ValueError, IndexError):
             continue
+        ports_of_proc.setdefault(name, [])
+        if p not in ports_of_proc[name]:
+            ports_of_proc[name].append(p)
     for pr in procs:
         name = (pr.get("name") or "").lower()
         if name not in DB_PROC:
@@ -1369,7 +1372,9 @@ def discover_databases(procs, ports, cfg):
         cmd = pr.get("cmdline") or ""
         m = re.search(r"--port[= ](\d+)", cmd) or re.search(r"-p\s*(\d+)", cmd)
         cmd_port = int(m.group(1)) if m else 0
-        port = port_of_proc.get(name) or cmd_port or DB_PORT.get(engine, 0)
+        plist = [p for p in ports_of_proc.get(name, []) if not (engine == "mysql" and p == 33060)]
+        preferred = DB_PORT.get(engine, 0)
+        port = cmd_port or (preferred if preferred in plist else (plist[0] if plist else preferred))
         key = (engine, port)
         if key in found:
             continue

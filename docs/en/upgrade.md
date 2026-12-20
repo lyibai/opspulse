@@ -1,6 +1,6 @@
 # OpsPulse Upgrade, Backup and Recovery
 
-Applies to Standard 1.6, Scale 1000 (1.7) and Scale 5000 (2.0). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version.
+Applies to Standard (`main`, current 2.47.1), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch (1.6.x). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version. `deploy/get.sh --upgrade` upgrades Standard `main` by default.
 
 ## 1. Upgrade paths
 
@@ -10,19 +10,18 @@ Applies to Standard 1.6, Scale 1000 (1.7) and Scale 5000 (2.0). An upgrade keeps
 | Standard 1.6 | Scale 1000 · 1.7 | in place (add `--line 1000`) |
 | Scale 1000 · 1.7 | Scale 5000 · 2.0 | in place (add `--line 5000`), then collector nodes as needed ([installation](installation.md), section 6) |
 
-Minor versions of the same line (for example 1.6.7 → 1.6.8) upgrade directly.
+Minor versions of the same line upgrade directly; the current Standard `main` line uses one version number (2.47.1) and needs no `--line` when upgrading.
 
 ## 2. Before upgrading
 
 1. Back up the database and the master key (online and consistent; adjust the install folder):
 
    ```bash
-   python3 - <<'PY'
-   import sqlite3
-   src = sqlite3.connect("/opt/opspulse/monitor.db")
-   dst = sqlite3.connect("/root/opspulse-before-upgrade.db")
-   src.backup(dst); dst.close(); src.close(); print("ok")
-   PY
+   if command -v sqlite3 >/dev/null 2>&1; then
+     sqlite3 /opt/opspulse/monitor.db ".backup /root/opspulse-before-upgrade.db"
+   else
+     python3 -c 'import sqlite3; s=sqlite3.connect("/opt/opspulse/monitor.db"); d=sqlite3.connect("/root/opspulse-before-upgrade.db"); s.backup(d); d.close(); s.close(); print("ok")'   # requires Python 3.7+
+   fi
    cp -p /opt/opspulse/vault.key /root/opspulse-before-upgrade.vault.key
    chmod 600 /root/opspulse-before-upgrade.*
    ```
@@ -105,13 +104,11 @@ runs pre-checks, asks for the password / authenticator code again, then backs up
 and restarts the services. Status and log are shown on the same page; "code backups and rollback" restores the previous
 version (database backups in `backups/db-*.sqlite`). Online update checking is reserved and disabled by default.
 
-## Choosing a database (1.12+)
+## Choosing a database (installer 1.12+, runtime since 2.30)
 
 `deploy/install.sh --db sqlite|postgres|mysql` (with `--db-host`, `--db-name`, `--db-user`, `--db-pass` or `--db-url`)
-validates connectivity, creates the schema, records the connection in `/etc/monitor/db-target` (mode 600), and can copy
-existing SQLite data with `python3 dbstore.py migrate --url …` (row counts verified). Drivers: `pg8000` / `psycopg2` for
-PostgreSQL, `PyMySQL` / `mysqlclient` for MySQL.
-
-**Scope**: the runtime still uses SQLite in this version. The installer option, connection checks, schema creation, data
-mirroring and backups are delivered now; switching the runtime to an external database (rewriting every statement for the
-target dialect and full regression) is the next stage. The platform never switches silently and never claims otherwise.
+validates connectivity, creates the schema, copies existing SQLite data with `python3 dbstore.py migrate --url …`
+(row counts verified), and writes the runtime configuration to `/etc/opspulse/db.json` (mode 600) and
+`MONITOR_DB_URL` in `monitor.env`; restart Web / Collector to activate it. `--upgrade --db sqlite` removes `db.json`
+and `MONITOR_DB_URL` to switch back to `monitor.db` (data in the external database is kept). Drivers: `pg8000` /
+`psycopg2` for PostgreSQL, `PyMySQL` / `mysqlclient` for MySQL. Check `python3 dbstore.py status` for the active backend.

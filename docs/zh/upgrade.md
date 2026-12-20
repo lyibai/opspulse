@@ -1,28 +1,27 @@
 # OpsPulse 升级、备份与恢复
 
-适用于标准版 1.6、千台版 1.7、五千台版 2.0。升级保留数据库、账号、设置、密钥和许可证；数据库在新版本首次启动时自动扩展，不需要手动改库。
+适用于标准版（`main`，当前 2.47.1）、千台版（`scale-1000`）和五千台版（`scale-5000`）；`release/1.6` 为历史标准版分支（1.6.x）。升级保留数据库、账号、设置、密钥和许可证；数据库在新版本首次启动时自动扩展，不需要手动改库。`deploy/get.sh --upgrade` 默认升级标准版 `main`。
 
 ## 1. 升级路径
 
 | 从 | 到 | 方式 |
 |---|---|---|
-| 1.x（1.5 及更早） | 标准版 1.6 | 原地升级 |
-| 标准版 1.6 | 千台版 1.7 | 原地升级（加 `--line 1000`） |
-| 千台版 1.7 | 五千台版 2.0 | 原地升级（加 `--line 5000`），之后按需部署采集节点（[安装部署](installation.md) 第 6 节） |
+| 1.x（1.5 及更早） | 标准版 1.6（历史分支 `release/1.6`） | 原地升级 |
+| 标准版 1.6 | 千台版 1.7（`scale-1000`） | 原地升级（加 `--line 1000`） |
+| 千台版 1.7 | 五千台版 2.0（`scale-5000`） | 原地升级（加 `--line 5000`），之后按需部署采集节点（[安装部署](installation.md) 第 6 节） |
 
-同一产品线内的小版本（如 1.6.7 → 1.6.8）直接升级。
+同一产品线内的小版本直接升级；当前标准版 `main` 统一版本号（2.47.1），升级时不需要 `--line`。
 
 ## 2. 升级前
 
 1. 备份数据库和主密钥（在线、一致；路径按你的安装目录修改）：
 
    ```bash
-   python3 - <<'PY'
-   import sqlite3
-   src = sqlite3.connect("/opt/opspulse/monitor.db")
-   dst = sqlite3.connect("/root/opspulse-before-upgrade.db")
-   src.backup(dst); dst.close(); src.close(); print("ok")
-   PY
+   if command -v sqlite3 >/dev/null 2>&1; then
+     sqlite3 /opt/opspulse/monitor.db ".backup /root/opspulse-before-upgrade.db"
+   else
+     python3 -c 'import sqlite3; s=sqlite3.connect("/opt/opspulse/monitor.db"); d=sqlite3.connect("/root/opspulse-before-upgrade.db"); s.backup(d); d.close(); s.close(); print("ok")'   # requires Python 3.7+
+   fi
    cp -p /opt/opspulse/vault.key /root/opspulse-before-upgrade.vault.key
    chmod 600 /root/opspulse-before-upgrade.*
    ```
@@ -118,20 +117,19 @@ python3 tools/build_upgrade.py --version <版本> --key /secure/upgrade-signing-
 - 在线升级：打开并填好地址后，平台拉取 `<地址>/latest.json` 并用同一把公钥验签；发现新版本可一键“下载并校验”，安装仍需管理员确认。只允许 https，走系统代理环境变量。发布时用 `--feed --base-url` 生成 latest.json。
 - 升级期间服务重启，采集中断约 10~60 秒；建议先在“告警历史与维护”安排维护窗口。
 
-## 6. 选择数据库（1.12 起）
+## 6. 选择数据库（1.12 起，2.30 起运行时可用）
 
 ```bash
 sudo bash deploy/install.sh --domain <域名> --db postgres \
     --db-host 10.0.0.5 --db-name opspulse --db-user opspulse --db-pass '***'
 sudo bash deploy/install.sh --upgrade --db mysql --db-host 10.0.0.6 --db-user opspulse --db-pass '***'
-python3 dbstore.py status                     # 驱动、目标库与说明
+sudo bash deploy/install.sh --upgrade --db sqlite     # 切回 SQLite，外部库数据保留
+python3 dbstore.py status                     # 驱动、当前运行时后端与说明
 python3 dbstore.py test --url postgres://…    # 单独测试连接
 python3 dbstore.py migrate --url …            # 把现有 SQLite 数据复制过去并校验行数
 ```
 
-连接地址写入 `/etc/monitor/db-target`（600），`monitor.env` 只记录 `MONITOR_DB_BACKEND`。
+安装脚本在 `--db postgres|mysql` 时会校验连接、建表、迁移现有 SQLite 数据，并把运行时配置写入
+`/etc/opspulse/db.json`（600）和 `monitor.env` 的 `MONITOR_DB_URL`；重启 Web / Collector 后生效。
+`--upgrade --db sqlite` 会删除 `db.json` 并去掉 `MONITOR_DB_URL`（外部库中的数据不会被删除）。
 PostgreSQL 需要 `pg8000`（纯 Python）或 `psycopg2`，MySQL 需要 `PyMySQL` 或 `mysqlclient`。
-
-**范围说明**：本版本运行时仍以 SQLite 为系统库。`--db` 完成的是“部署时可选择、连接校验、建表、数据迁移与备份”；
-运行时切换需要把平台内全部 SQL 改写为对应方言并做完整回归，属于下一阶段。外部库可作为迁移目标与只读副本，
-平台不会静默切换，也不会对外声称已经使用外部库。

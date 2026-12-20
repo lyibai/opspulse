@@ -287,7 +287,8 @@ help_txt = subprocess.run(["bash", os.path.join(ROOT, "deploy", "install.sh"), "
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
 check("安装脚本提供 --db 选项", "--db TYPE" in help_txt and "--db-url" in help_txt, help_txt[:200])
 sh = open(os.path.join(ROOT, "deploy", "install.sh"), encoding="utf-8").read()
-check("安装脚本写入 db-target（600）", "db-target" in sh and "configure_db" in sh, "configure_db" in sh)
+check("安装脚本写入 db-target 与运行时 db.json", "db-target" in sh and "configure_db" in sh
+      and "db.json" in sh and "MONITOR_DB_URL=" in sh, "configure_db" in sh)
 
 # 2.31：系统设置分组与运维面板必须真正加载接口，不再只剩空标题。
 ops_js = open(os.path.join(ROOT, "static", "opsadmin.js"), encoding="utf-8").read()

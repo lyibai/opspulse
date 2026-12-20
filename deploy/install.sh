@@ -71,8 +71,8 @@ Options
   --cert F --key F    certificate files for --ssl existing
   --source PATH       code to install (default: the repository this script is in)
   --python PATH       Python 3.6+ interpreter (default: python3 from PATH)
-  --db TYPE           平台数据存储：sqlite（默认）| postgres | mysql。外部库会先校验连通性、
-                      建表并记录连接地址，可用 dbstore.py 迁移现有数据（运行时切换见部署文档）
+  --db TYPE           平台数据存储：sqlite（默认）| postgres | mysql。外部库会校验连通性、
+                      建表并写入运行时配置（/etc/opspulse/db.json 与 monitor.env，600），重启后生效
   --db-url URL        直接给连接地址：postgres://user:pass@host:5432/monitor
   --db-host H --db-port N --db-name DB --db-user U --db-pass P
                       分开填写连接参数（不写 --db-url 时用它们拼装）
@@ -372,11 +372,27 @@ cloud_dir() {                  # 1.6.2: credential files for cloud accounts (fil
   mkdir -p "$MON_ETC/cloud" && chmod 700 "$MON_ETC/cloud"
 }
 
-configure_db() {               # 1.12: 部署时选择平台数据库（SQLite 默认；外部库校验 + 迁移工具）
+configure_db() {               # 1.12: 部署时选择平台数据库；2.30 起写入运行时配置并真正切换外部库
   [ "$DB_SET" = 1 ] || [ "$DB_BACKEND" = "sqlite" ] || return 0
   step "数据存储"
   if [ "$DB_BACKEND" = "sqlite" ]; then
     info "使用 SQLite（默认单文件数据库）：$DIR/monitor.db"
+    if [ "$DB_SET" = 1 ] && [ "$DRY" != 1 ]; then
+      rm -f "$MON_ETC/db.json"                                   # 2.30: 明确切回 SQLite
+      if [ -f "$MON_ETC/monitor.env" ]; then
+        "$PYTHON" - "$MON_ETC/monitor.env" <<'PY'
+import sys
+p = sys.argv[1]
+try:
+    lines = open(p).read().splitlines()
+except OSError:
+    lines = []
+lines = [l for l in lines if not l.startswith("MONITOR_DB_URL=")]
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+      fi
+      ok "已切回 SQLite（外部库中的数据不会被删除）"
+    fi
     return 0
   fi
   case "$DB_BACKEND" in postgres|mysql) ;; *) die "--db 只能是 sqlite / postgres / mysql" ;; esac
@@ -389,7 +405,7 @@ configure_db() {               # 1.12: 部署时选择平台数据库（SQLite �
   if [ -z "$url" ]; then
     url="$DB_BACKEND://$DB_USER@$DB_HOST:$DB_PORT/$DB_NAME"
   fi
-  if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并记录到 $MON_ETC/db-target（600）"; return 0; fi
+  if [ "$DRY" = 1 ]; then info "[dry-run] 校验数据库连接并写入运行时配置 $MON_ETC/db.json（600）"; return 0; fi
   mkdir_p "$MON_ETC"
   printf '%s\n' "$url" | write_file "$MON_ETC/db-target" 600
   if MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" "$DIR/dbstore.py" test --url "$url"; then
@@ -408,7 +424,26 @@ configure_db() {               # 1.12: 部署时选择平台数据库（SQLite �
   else
     printf 'MONITOR_DB_BACKEND=%s\n' "$DB_BACKEND" >> "$MON_ETC/monitor.env"
   fi
-  warn "本版本运行时仍以 SQLite 为系统库：外部库已建表并完成数据镜像，运行时切换在下一阶段（见 docs/部署指南.md）"
+  # 2.30：写入运行时配置（db.json 600 + monitor.env），重启服务后真正使用外部库
+  ( cd "$DIR" && MONITOR_ETC="$MON_ETC" MONITOR_DB_PASSWORD="$DB_PASS" "$PYTHON" - "$url" <<'PY'
+import sys
+import dbstore
+print("运行时配置：%s" % dbstore.save_runtime(sys.argv[1]))
+PY
+  ) || die "写入运行时数据库配置失败"
+  "$PYTHON" - "$MON_ETC/monitor.env" "$url" <<'PY'
+import sys
+p, url = sys.argv[1], sys.argv[2]
+try:
+    lines = open(p).read().splitlines()
+except OSError:
+    lines = []
+lines = [l for l in lines if not l.startswith("MONITOR_DB_URL=")]
+lines.append("MONITOR_DB_URL=%s" % url)
+open(p, "w").write("\n".join(lines) + "\n")
+PY
+  chmod 600 "$MON_ETC/monitor.env" "$MON_ETC/db.json" 2>/dev/null
+  ok "运行时已配置为 $DB_BACKEND（重启服务后生效）"
 }
 
 write_admin_note() {

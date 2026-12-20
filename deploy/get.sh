@@ -13,8 +13,8 @@
 #  Preview / 预览:        add --dry-run
 #
 #  Options of this script / 本脚本参数:
-#    --line L        product line: standard (up to ~200 objects), 1000 (up to 1,000), 5000 (1,000-5,000, collector
-#                    nodes, standby). Default: the line of the branch this script came from.
+#    --line L        product line: standard (main, up to ~200 objects), 1000 (scale-1000, up to 1,000),
+#                    5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main).
 #    --ref R         a branch, tag or commit to install instead of the line's latest version
 #    --package F     install from a release package on this server (no download); checked with F.sha256 if present
 #    --url U         download the code from this address instead of GitHub (a mirror of the release package)
@@ -25,7 +25,8 @@
 # =====================================================================================================================
 set -Eeuo pipefail
 
-LINE="release/1.6"                  # product line of this branch: release/1.6 | scale-1000 | scale-5000
+LINE="release/1.6"                  # 产品线标识：release/1.6（标准版，main）| scale-1000 | scale-5000
+BRANCH="main"                       # 对应默认下载分支：标准版为 main；千台 / 五千台版为各自规模分支
 REPO="${OPSPULSE_REPO:-lyibai/opspulse}"
 REF=""
 PKG=""
@@ -43,9 +44,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --line)
       case "${2:-}" in
-        standard|1.6|release/1.6) LINE="release/1.6" ;;
-        1000|1.7|scale-1000) LINE="scale-1000" ;;
-        5000|2.0|scale-5000) LINE="scale-5000" ;;
+        standard|1.6|release/1.6) LINE="release/1.6"; BRANCH="main" ;;
+        1000|1.7|scale-1000) LINE="scale-1000"; BRANCH="scale-1000" ;;
+        5000|2.0|scale-5000) LINE="scale-5000"; BRANCH="scale-5000" ;;
         *) die "--line 取值 standard / 1000 / 5000" ;;
       esac; shift 2 ;;
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
@@ -65,7 +66,7 @@ while [ $# -gt 0 ]; do
     *) ARGS+=("$1"); shift ;;
   esac
 done
-REF="${REF:-$LINE}"
+REF="${REF:-$BRANCH}"
 echo "$KEEP" | grep -Eq '^[1-9][0-9]?$' || die "--keep 取值 1–99"
 
 # ---------------------------------------------------------------- checks before anything is downloaded / 预检查
@@ -146,6 +147,7 @@ if [ "$DRY" = 0 ]; then
 fi
 
 # ---------------------------------------------------------------- install / 安装
+rm -rf "$TMP"; trap - EXIT
 if [ "$NODE" = 1 ]; then
   [ -f "$DEST/deploy/install-node.sh" ] || die "采集节点只在五千台版（--line 5000）提供 / collector nodes need the 5000 line"
   exec bash "$DEST/deploy/install-node.sh" ${ARGS[@]+"${ARGS[@]}"}

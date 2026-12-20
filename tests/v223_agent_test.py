@@ -172,6 +172,18 @@ finally:
 check("MySQL 握手包可免密读到版本", _entry.get("version") == "8.0.99-test"
       and _entry.get("auth") == "required", _entry)
 
+# 同一 mysqld 同时监听 33060（X Protocol）和 3306 时，应优先探测经典端口。
+_orig_probe = _agent_mod._probe_mysql
+_probe_ports = []
+try:
+    _agent_mod._probe_mysql = lambda host, port, entry, cfg: _probe_ports.append(port)
+    _agent_mod.discover_databases(
+        [{"name": "mysqld", "cmdline": "/usr/sbin/mysqld", "pid": 1}],
+        [{"proc": "mysqld", "addr": "0.0.0.0:33060"}, {"proc": "mysqld", "addr": "0.0.0.0:3306"}], {})
+finally:
+    _agent_mod._probe_mysql = _orig_probe
+check("MySQL 进程优先探测经典端口 3306", _probe_ports == [3306], _probe_ports)
+
 # 本机 MySQL 23306：协议探测能读到版本
 mydb = [d for d in data.get("databases") or [] if d.get("engine") == "mysql"]
 if mydb:
