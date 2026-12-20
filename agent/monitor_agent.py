@@ -27,8 +27,10 @@
   monitor_agent.py version
 """
 import argparse
+import calendar
 import ctypes
 import gzip
+import hashlib
 import hmac
 import http.server
 import io
@@ -50,13 +52,17 @@ import time
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-VERSION = "2.32.0"
+VERSION = "2.47.1"
 IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"
 IS_BSD = "bsd" in sys.platform or IS_MAC
 MAX_REPORT = 8 * 1024 * 1024
 MIN_INTERVAL, MAX_INTERVAL = 60, 3600
+LOG_MAX_LINES = 1000
+LOG_MAX_BYTES = 512 * 1024
+LOG_FILE_MAX_BYTES = 256 * 1024
+LOG_DOCKER_SEEN = 1000
 SERVICE_NAME = "monitor-agent"
 
 PATH_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
@@ -1033,8 +1039,13 @@ def _probe_mysql(host, port, entry, cfg_dbs):
     try:
         s = socket.create_connection((host, port), 3)
         s.settimeout(3)
-        head = s.recv(5)
-        if len(head) >= 5:
+        head = b""
+        while len(head) < 4:
+            chunk = s.recv(4 - len(head))
+            if not chunk:
+                break
+            head += chunk
+        if len(head) == 4:
             n = struct.unpack("<I", head[:3] + b"\x00")[0]
             body = b""
             while len(body) < min(n, 4096):
@@ -1341,15 +1352,18 @@ def _probe_http_db(host, port, entry, engine):
 def discover_databases(procs, ports, cfg):
     cfg_dbs = cfg.get("databases") if isinstance(cfg.get("databases"), list) else []
     found = {}
-    port_of_proc = {}
+    ports_of_proc = {}
     for x in ports:
         name = (x.get("proc") or "").lower()
         if name.endswith(".exe"):
             name = name[:-4]
         try:
-            port_of_proc.setdefault(name, int(str(x.get("addr", "")).rsplit(":", 1)[1]))
+            p = int(str(x.get("addr", "")).rsplit(":", 1)[1])
         except (ValueError, IndexError):
             continue
+        ports_of_proc.setdefault(name, [])
+        if p not in ports_of_proc[name]:
+            ports_of_proc[name].append(p)
     for pr in procs:
         name = (pr.get("name") or "").lower()
         if name not in DB_PROC:
@@ -1358,7 +1372,9 @@ def discover_databases(procs, ports, cfg):
         cmd = pr.get("cmdline") or ""
         m = re.search(r"--port[= ](\d+)", cmd) or re.search(r"-p\s*(\d+)", cmd)
         cmd_port = int(m.group(1)) if m else 0
-        port = port_of_proc.get(name) or cmd_port or DB_PORT.get(engine, 0)
+        plist = [p for p in ports_of_proc.get(name, []) if not (engine == "mysql" and p == 33060)]
+        preferred = DB_PORT.get(engine, 0)
+        port = cmd_port or (preferred if preferred in plist else (plist[0] if plist else preferred))
         key = (engine, port)
         if key in found:
             continue
@@ -1569,6 +1585,268 @@ def collect(cfg=None):
     return d
 
 
+# ------------------------------------------------------------------ 文件 / 容器日志
+_LOG_LEVELS = {"trace": "debug", "debug": "debug", "verbose": "debug", "info": "info", "notice": "info",
+               "warn": "warn", "warning": "warn", "err": "error", "error": "error", "exception": "error",
+               "fatal": "crit", "critical": "crit", "crit": "crit", "alert": "crit", "emerg": "crit",
+               "emergency": "crit", "panic": "crit"}
+_LOG_LEVEL_RE = re.compile(r"(?i)(?:\b(?:level|severity)\s*[:=]\s*|\[|\b)(trace|debug|verbose|info|notice|warn|warning|"
+                           r"err|error|exception|fatal|critical|crit|alert|emerg|emergency|panic)\b")
+_DOCKER_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})\s+(.*)$")
+_AGENT_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def detect_log_level(message):
+    match = _LOG_LEVEL_RE.search(str(message or "")[:300])
+    return _LOG_LEVELS.get(match.group(1).lower(), "info") if match else "info"
+
+
+def _agent_target(target):
+    """再次校验平台下发的规则，畸形规则不会触发文件读取或 Docker 命令。"""
+    if not isinstance(target, dict) or not target.get("enabled", True):
+        return None
+    kind = str(target.get("kind") or "")
+    name = str(target.get("name") or "").strip()[:61]
+    if kind not in ("file", "container") or not name or len(name) > 60 or re.search(r"[\x00-\x1f/\\]", name):
+        return None
+    try:
+        target_id = int(target.get("id", target.get("target_id")))
+        max_lines = int(target.get("max_lines") or 200)
+    except (TypeError, ValueError):
+        return None
+    if target_id <= 0:
+        return None
+    out = {"id": target_id, "name": name, "kind": kind, "max_lines": max(1, min(2000, max_lines)),
+           "include": str(target.get("include") or "")[:200], "exclude": str(target.get("exclude") or "")[:200],
+           "server_id": str(target.get("server_id") or "")[:64], "source": str(target.get("source") or "")[:64],
+           "path": "", "container": ""}
+    if kind == "file":
+        path = str(target.get("path") or "").strip()
+        if len(path) > 512 or not re.match(r"^(?:/|[A-Za-z]:[\\/]|\\\\)", path):
+            return None
+        if re.search(r"[\x00-\x1f\x7f<>\"'`|;&$*?]", path) or ".." in re.split(r"[\\/]+", path):
+            return None
+        out["path"] = path
+    else:
+        container = str(target.get("container") or "").strip()
+        if not _AGENT_CONTAINER_RE.match(container):
+            return None
+        out["container"] = container
+    try:
+        if out["include"]:
+            re.compile(out["include"])
+        if out["exclude"]:
+            re.compile(out["exclude"])
+    except re.error:
+        return None
+    if not out["source"] and out["server_id"]:
+        out["source"] = out["server_id"] + "/" + name
+    return out
+
+
+def _log_state_path(cfg):
+    return os.path.join(state_dir(cfg), "log-state.json")
+
+
+def load_log_state(cfg):
+    try:
+        with io.open(_log_state_path(cfg), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("targets"), dict):
+            return data
+    except (IOError, OSError, ValueError):
+        pass
+    return {"targets": {}}
+
+
+def save_log_state(cfg, state):
+    path = _log_state_path(cfg)
+    tmp = path + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path) if sys.version_info >= (3, 3) else os.rename(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except (IOError, OSError):
+        pass
+
+
+def _log_filters(target):
+    include = re.compile(target["include"]) if target.get("include") else None
+    exclude = re.compile(target["exclude"]) if target.get("exclude") else None
+    return include, exclude
+
+
+def _log_event(target, message, ts):
+    attrs = {"container": target["container"]} if target["kind"] == "container" else {"path": target["path"]}
+    return {"target_id": target["id"], "name": target["name"], "source": target.get("source") or "",
+            "ts": int(ts), "level": detect_log_level(message), "message": message, "attrs": attrs}
+
+
+def tail_file(target, state, byte_limit=LOG_FILE_MAX_BYTES, ts=None):
+    """从持久化 offset 增量读取；inode 变化、截断或内容锚点变化时从头读。"""
+    target = _agent_target(target)
+    if target is None or byte_limit <= 0:
+        return []
+    state = state if isinstance(state, dict) else {}
+    path = target["path"]
+    try:
+        f = open(path, "rb")
+    except (IOError, OSError):
+        return []
+    events, consumed, read_lines = [], 0, 0
+    try:
+        info = os.fstat(f.fileno())
+        identity = "%d:%d" % (getattr(info, "st_dev", 0), getattr(info, "st_ino", 0))
+        size = int(info.st_size)
+        try:
+            offset = max(0, int(state.get("offset") or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        if (state.get("identity") and state.get("identity") != identity) or size < offset:
+            offset = 0
+        if offset and state.get("head"):
+            sample_size = min(offset, 1024, size)
+            f.seek(0)
+            digest = hashlib.sha256(f.read(sample_size)).hexdigest()
+            if digest != state.get("head"):
+                offset = 0
+        f.seek(offset)
+        raw = f.read(min(int(byte_limit), LOG_FILE_MAX_BYTES))
+        parts = raw.splitlines(True)
+        include, exclude = _log_filters(target)
+        stamp = int(ts or now())
+        for part in parts:
+            if read_lines >= target["max_lines"]:
+                break
+            read_lines += 1
+            complete = part.endswith((b"\n", b"\r")) or offset + consumed + len(part) >= size
+            if not complete and read_lines > 1:
+                break
+            consumed += len(part)
+            message = part.rstrip(b"\r\n").decode("utf-8", "replace")
+            if not message:
+                continue
+            if include and not include.search(message):
+                continue
+            if exclude and exclude.search(message):
+                continue
+            events.append(_log_event(target, message, stamp))
+        new_offset = offset + consumed
+        f.seek(0)
+        head_size = min(new_offset, 1024, size)
+        head = hashlib.sha256(f.read(head_size)).hexdigest() if head_size else ""
+        state.update({"offset": new_offset, "identity": identity, "head": head, "_last_bytes": consumed})
+    except (IOError, OSError):
+        return []
+    finally:
+        f.close()
+    return events
+
+
+def _docker_timestamp(line, default):
+    match = _DOCKER_TS_RE.match(line)
+    if not match:
+        return int(default), ""
+    try:
+        base = calendar.timegm(time.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S"))
+        zone = match.group(2)
+        offset = 0
+        if zone != "Z":
+            offset = (int(zone[1:3]) * 3600 + int(zone[-2:]) * 60) * (1 if zone[0] == "+" else -1)
+        return int(base - offset), line[:match.start(3)].strip()
+    except (ValueError, OverflowError):
+        return int(default), ""
+
+
+def tail_container(target, state, runner=None, byte_limit=LOG_FILE_MAX_BYTES, ts=None):
+    """docker logs 只读采集；--since 可能重复返回边界行，因此另存内容摘要去重。"""
+    target = _agent_target(target)
+    if target is None or byte_limit <= 0:
+        return []
+    state = state if isinstance(state, dict) else {}
+    include, exclude = _log_filters(target)
+    runner = runner or run
+    docker = which("docker") or "docker"
+    cmd = [docker, "logs", "--timestamps"]
+    since = str(state.get("since") or "")[:64]
+    if since:
+        cmd += ["--since", since]
+    cmd += ["--tail", str(target["max_lines"]), target["container"]]
+    rc, out, err = runner(cmd, timeout=20)
+    if rc != 0:
+        return []
+    raw = str(out or "") + (("\n" + str(err)) if err else "")
+    encoded = raw.encode("utf-8", "replace")
+    if len(encoded) > byte_limit:
+        encoded = encoded[-int(byte_limit):]
+        raw = encoded.decode("utf-8", "replace")
+        if "\n" in raw:
+            raw = raw.split("\n", 1)[1]
+    lines = raw.splitlines()[-target["max_lines"]:]
+    stamp_now = int(ts or now())
+    old_seen = [str(x) for x in (state.get("seen") or []) if isinstance(x, str)][-LOG_DOCKER_SEEN:]
+    seen = set(old_seen)
+    new_seen = []
+    events = []
+    for line in lines:
+        if not line:
+            continue
+        digest = hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()
+        stamp, timestamp = _docker_timestamp(line, stamp_now)
+        if timestamp:
+            state["since"] = timestamp
+        if digest in seen:
+            continue
+        seen.add(digest)
+        new_seen.append(digest)
+        matched = _DOCKER_TS_RE.match(line)
+        message = matched.group(3) if matched else line
+        if include and not include.search(message):
+            continue
+        if exclude and exclude.search(message):
+            continue
+        events.append(_log_event(target, message, stamp))
+    state["seen"] = (old_seen + new_seen)[-LOG_DOCKER_SEEN:]
+    state["_last_bytes"] = min(len(encoded), int(byte_limit))
+    return events
+
+
+def collect_logs(cfg, targets=None, runner=None):
+    """按平台规则采集一轮；无规则时不读文件、不执行任何命令，也不创建状态文件。"""
+    rules = cfg.get("log_targets") if targets is None else targets
+    if not isinstance(rules, list) or not rules:
+        return []
+    state = load_log_state(cfg)
+    events, bytes_left = [], LOG_MAX_BYTES
+    for raw_target in rules:
+        if len(events) >= LOG_MAX_LINES or bytes_left <= 0:
+            break
+        target = _agent_target(raw_target)
+        if target is None:
+            continue
+        target["max_lines"] = min(target["max_lines"], LOG_MAX_LINES - len(events))
+        key = str(target["id"])
+        target_state = state["targets"].get(key)
+        if not isinstance(target_state, dict):
+            target_state = {}
+            state["targets"][key] = target_state
+        target_state.pop("_last_bytes", None)
+        if target["kind"] == "file":
+            found = tail_file(target, target_state, byte_limit=min(LOG_FILE_MAX_BYTES, bytes_left))
+        else:
+            found = tail_container(target, target_state, runner=runner, byte_limit=min(LOG_FILE_MAX_BYTES, bytes_left))
+        events.extend(found)
+        used = int(target_state.pop("_last_bytes", 0) or 0)
+        bytes_left = max(0, bytes_left - used)
+    save_log_state(cfg, state)
+    return events[:LOG_MAX_LINES]
+
+
 # ------------------------------------------------------------------ 上报
 def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, ca_file=""):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1617,6 +1895,15 @@ def auth_header(cfg):
 
 def send_report(cfg, payload):
     url = cfg["server_url"].rstrip("/") + "/api/agent/report"
+    code, raw = _http_json_request(url, payload, headers=auth_header(cfg), timeout=30,
+                                   insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "")
+    return code, _json_or_text(raw)
+
+
+def fetch_config(cfg):
+    """POST /api/agent/config；与上报共用 TLS、Bearer 鉴权和 JSON/gzip 实现。"""
+    url = cfg["server_url"].rstrip("/") + "/api/agent/config"
+    payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION}
     code, raw = _http_json_request(url, payload, headers=auth_header(cfg), timeout=30,
                                    insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "")
     return code, _json_or_text(raw)
@@ -1711,6 +1998,18 @@ def apply_server_config(cfg, body):
         cfg["watch"] = {"services": [str(x)[:120] for x in (w.get("services") or [])][:50],
                         "containers": [str(x)[:120] for x in (w.get("containers") or [])][:50]}
         changed = True
+    raw_targets = body.get("log_targets")
+    if raw_targets is None and isinstance(body.get("logs"), list):
+        raw_targets = body.get("logs")
+    if isinstance(raw_targets, list):
+        targets = []
+        for raw in raw_targets[:100]:
+            target = _agent_target(raw)
+            if target is not None:
+                targets.append(target)
+        if targets != cfg.get("log_targets", []):
+            cfg["log_targets"] = targets
+            changed = True
     if changed:
         save_config(cfg.get("_path") or default_config_path(), cfg)
     return changed
@@ -1723,6 +2022,13 @@ def cmd_run(cfg_path):
         return serve_pull(cfg)
     interval = clip(int(cfg.get("interval") or 300), MIN_INTERVAL, MAX_INTERVAL)
     print("监控 Agent %s 已启动：推送模式，每 %d 秒上报；平台 %s" % (VERSION, interval, cfg["server_url"]), flush=True)
+    try:
+        code, body = fetch_config(cfg)                  # 启动即同步日志规则，无需等首轮上报结束
+        if code == 200:
+            apply_server_config(cfg, body)
+            interval = clip(int(cfg.get("interval") or interval), MIN_INTERVAL, MAX_INTERVAL)
+    except Exception as e:
+        print("配置同步失败，将沿用本地规则：%s" % e, flush=True)
     failures = 0
     while True:
         started = time.time()
@@ -1731,9 +2037,10 @@ def cmd_run(cfg_path):
             cfg["_path"] = cfg_path or default_config_path()
             spool_flush(cfg)
             data = collect(cfg)
+            logs = collect_logs(cfg)
             payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION,
                        "hostname": data.get("hostname"), "os": data.get("os"), "arch": data.get("arch"),
-                       "kernel": data.get("kernel"), "data": data}
+                       "kernel": data.get("kernel"), "data": data, "logs": logs}
             code, body = send_report(cfg, payload)
             if code == 200:
                 failures = 0
@@ -1997,10 +2304,11 @@ def cmd_enroll(args):
     if code != 200:
         raise SystemExit("接入失败（%s）：%s" % (code, body.get("error") or raw[:200]))
     cfg_path = args.config or default_config_path()
-    cfg = {"server_url": server, "agent_id": body["agent_id"], "secret": body["secret"],
+    cfg = {"server_url": server, "agent_id": body["agent_id"], "secret": body["secret"], "server_id": body.get("server_id") or "",
            "mode": mode, "interval": clip(args.interval or body.get("interval") or 300, MIN_INTERVAL, MAX_INTERVAL),
            "pull_port": clip(args.pull_port, 1024, 65535), "insecure": bool(args.insecure),
            "watch": body.get("watch") or {"services": [], "containers": []},
+           "log_targets": body.get("log_targets") or [],
            "state_dir": args.state_dir or default_state_dir(), "databases": []}
     if args.ca_file:
         cfg["ca_file"] = args.ca_file
@@ -2023,14 +2331,20 @@ def cmd_enroll(args):
 
 def cmd_once(args):
     cfg = load_config(args.config)
+    cfg["_path"] = args.config or default_config_path()
     data = collect(cfg)
     if not args.push:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
+    logs = collect_logs(cfg)
     payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION,
                "hostname": data.get("hostname"), "os": data.get("os"), "arch": data.get("arch"),
-               "kernel": data.get("kernel"), "data": data}
+               "kernel": data.get("kernel"), "data": data, "logs": logs}
     code, body = send_report(cfg, payload)
+    if code == 200:
+        apply_server_config(cfg, body)
+    elif code not in (401, 403, 410):
+        spool_save(cfg, payload)
     print("上报结果：%s %s" % (code, body.get("error") or body.get("stored", "")))
     return 0 if code == 200 else 1
 

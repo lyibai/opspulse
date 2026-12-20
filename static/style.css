@@ -52,6 +52,7 @@ a{color:var(--accent);text-decoration:none}
 .badge.ok{background:rgba(63,185,80,.14);color:var(--ok)}
 .badge.warn{background:rgba(227,160,8,.15);color:var(--warn)}
 .badge.err{background:rgba(248,81,73,.15);color:var(--err)}
+.badge.crit{background:rgba(248,81,73,.15);color:var(--err)}
 .badge.info{background:rgba(88,166,255,.14);color:var(--info)}
 .badge.muted{background:rgba(139,150,163,.13);color:var(--muted)}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;background:var(--muted)}
@@ -319,7 +320,8 @@ button.app-name.link:hover,button.app-name.link:focus-visible{color:var(--accent
 .tc-brush{fill:rgba(76,157,255,.16);stroke:var(--accent);stroke-width:1}
 .tc-peak{stroke-width:1.2;stroke-dasharray:4 3;opacity:.6}
 /* 1.5.0 时间范围选择器与区间汇总 */
-.period{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.period{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:100%;min-width:0}
+.period>.seg{min-width:0;max-width:100%}
 .period .input.sm{width:auto;padding:5px 8px;font-size:12.5px;min-height:30px}
 .period-extra{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
 .period-label{font-size:12px}
@@ -754,6 +756,8 @@ kbd{font:11px/1.4 ui-monospace,Menlo,Consolas,monospace;padding:0 6px;border:1px
 .sec-src{font-size:10.5px;font-weight:500;color:var(--muted);border:1px solid var(--border2);border-radius:4px;padding:0 5px}
 .sec-acts{grid-column:2;display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .sec-line{font-size:12.5px;padding:4px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.sec-tool-acts{margin-top:6px;margin-bottom:2px}
+.sec-tool-job{font-size:11.5px;padding:2px 0}
 .sec-sugg{max-height:260px;overflow:auto;font-size:12px;padding:6px 0;display:flex;flex-direction:column;gap:4px}
 .sec-group details summary{cursor:pointer;color:var(--accent);font-size:12.5px;padding:4px 0}
 .sec-ports{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}

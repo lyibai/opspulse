@@ -14,8 +14,9 @@ backups/
 __pycache__/
 *.pyc
 
-# 本地备份与临时文件
+# 本地备份、临时文件与签名发布物（通过发布渠道分发，不提交二进制）
 _backup*/
+dist/
 *.bak
 *.bak_*
 *.tmp_*

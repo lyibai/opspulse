@@ -274,21 +274,21 @@ function extForm(h, adhoc){
   const v = h || {name:'', host:'', port:22, user:'root', auth:'password', jump:'', note:''};
   const html = `<form id="extForm" autocomplete="off">
     <div class="row2">
-      <div class="field"><label for="x_host">地址</label><input class="input mono" id="x_host" value="${esc(v.host)}" placeholder="域名或 IP"></div>
+      <div class="field"><label for="x_host">地址</label><input class="input mono" id="x_host" value="${esc(v.host)}"></div>
       <div class="field"><label for="x_port">SSH 端口</label><input class="input" id="x_port" type="number" min="1" max="65535" value="${v.port}"></div>
     </div>
     <div class="row2">
       <div class="field"><label for="x_user">登录账号</label><input class="input mono" id="x_user" value="${esc(v.user)}"></div>
-      <div class="field"><label for="x_name">名称（便于区分）</label><input class="input" id="x_name" maxlength="40" value="${esc(v.name)}" placeholder="如 客户测试机"></div>
+      <div class="field"><label for="x_name">名称（便于区分）</label><input class="input" id="x_name" maxlength="40" value="${esc(v.name)}"></div>
     </div>
     <div class="field"><label>登录方式</label>
       <label class="check"><input type="radio" name="x_auth" value="password" ${v.auth !== 'key' ? 'checked' : ''}> 密码：连接后在终端里输入，平台不保存、不记录</label>
       <label class="check"><input type="radio" name="x_auth" value="key" ${v.auth === 'key' ? 'checked' : ''}> 监控密钥：需先把下面的监控公钥加到对方账号的 <span class="mono">~/.ssh/authorized_keys</span></label>
       <textarea class="input mono" rows="2" readonly style="margin-top:4px">${esc(EXT.pub)}</textarea></div>
-    <div class="field"><label for="x_jump">跳板机（可选）</label><input class="input mono" id="x_jump" list="x_jumps" value="${esc(v.jump || '')}" placeholder="账号@地址:端口，没有就留空">
+    <div class="field"><label for="x_jump">跳板机（可选）</label><input class="input mono" id="x_jump" list="x_jumps" value="${esc(v.jump || '')}">
       <datalist id="x_jumps">${EXT.jumps.map(j=>`<option value="${esc(j)}">`).join('')}</datalist>
       <span class="hint">对方没有公网时经跳板机连接；跳板机须是监控列表里已信任指纹、可用监控密钥登录的服务器</span></div>
-    ${adhoc ? '' : `<div class="field"><label for="x_note">备注</label><input class="input" id="x_note" maxlength="200" value="${esc(v.note || '')}" placeholder="如 使用人、用途"></div>`}
+    ${adhoc ? '' : `<div class="field"><label for="x_note">备注</label><input class="input" id="x_note" maxlength="200" value="${esc(v.note || '')}"></div>`}
     ${adhoc ? '<label class="check"><input type="checkbox" id="x_save"> 同时保存到列表</label>' : ''}
     <div class="callout" style="margin-top:8px">第一次连接时终端会显示对方的主机指纹，核对无误后输入 <b class="mono">yes</b>；指纹变了 ssh 会拒绝连接（可点“清除指纹”后重连）。连接、命令都会写入操作日志。</div>
     <div class="form-err" id="x_err"></div></form>`;
@@ -325,7 +325,7 @@ function render(){
     return;
   }
   el.innerHTML = `<div class="section-head"><h2>${mode === 'full' ? '终端' : '只读命令行'}</h2>
-      <div class="tools"><input class="input search" id="tpSearch" type="search" placeholder="搜索服务器（回车连接第一台）" aria-label="搜索服务器" value="${esc(TP.q)}">
+      <div class="tools"><input class="input search" id="tpSearch" type="search" aria-label="搜索服务器" value="${esc(TP.q)}">
       <button type="button" class="btn" data-reload>刷新</button></div></div>
     <div class="callout ${mode === 'full' ? 'warn' : ''}">${mode === 'full'
       ? '选择服务器后点“连接”，以该服务器的<b>监控连接账号</b>（多数为 root）登录，可执行任意命令。连接前需再次输入控制台密码（和验证码）；所有命令写入操作日志，删除、关机、停止服务等高危命令回车前需要确认。'

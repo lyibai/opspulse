@@ -24,12 +24,16 @@ import smtplib
 import ssl
 import time
 import urllib.request
+from email import encoders
 from email.header import Header
+from email.mime.base import MIMEBase
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
 import branding
 import monitor_db as mdb
+import tenants
 
 STALE_AFTER = 15 * 60
 LEVELS = ("crit", "warn", "info")
@@ -444,8 +448,9 @@ def acknowledge(conn, server_id, key, username, note="", now=None):
                        (now, str(username or "")[:40], note, server_id, key))
     if cur.rowcount != 1:
         raise mdb.ValidationError("告警状态已变化，请刷新后重试")
-    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail) "
-                 "VALUES(?,?,?,?,?,?,0,?,?)", (now, server_id, key, st["level"], "ack", st["message"], username, note))
+    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail,tenant_id) "
+                 "VALUES(?,?,?,?,?,?,0,?,?,?)", (now, server_id, key, st["level"], "ack", st["message"], username, note,
+                                                 tenants.target_tenant(conn, server_id)))
     conn.commit()
     row = conn.execute("SELECT * FROM alert_state WHERE server_id=? AND key=?", (server_id, key)).fetchone()
     return dict(row)
@@ -502,7 +507,8 @@ def run_notifications(now=None):
         off_after = thresholds_for(alerts_cfg, "")["offline_after"]
         for st in sitesmod.list_sites(conn, enabled_only=True):
             sid = "site:%d" % st["id"]
-            servers[sid] = {"id": sid, "name": "网站 " + st["name"], "notify": st["notify"]}
+            servers[sid] = {"id": sid, "name": "网站 " + st["name"], "notify": st["notify"],
+                            "tenant_id": int(st.get("tenant_id") or 0)}
             if not st["notify"]:
                 continue
             fails = sitesmod.consecutive_failures(conn, st["id"], off_after)
@@ -524,7 +530,7 @@ def run_notifications(now=None):
             cloud_failed = True
             print("cloud alerts:", type(e).__name__, e, flush=True)
         events, escalations = [], []
-        fired, resolved = [], []                   # 1.4.0: for alert → ticket
+        fired, resolved = [], []                   # v2.18: for alert → ticket
         quiet = silenced_targets(conn, now)        # v2.5: maintenance — record, but do not notify (yet)
         levels = set(ncfg["levels"]) if ncfg["enabled"] else set()   # 总开关关闭时不记“已通知”，开启后会补发当前告警
         repeat = int(ncfg["repeat_minutes"] or 0) * 60
@@ -538,8 +544,9 @@ def run_notifications(now=None):
             if not st:
                 conn.execute("INSERT INTO alert_state(server_id,key,level,message,since,last_notified) VALUES(?,?,?,?,?,?)",
                              (key[0], key[1], a["lv"], a["t"], now, now if notify_it else 0))
-                conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
-                             (now, key[0], key[1], a["lv"], "fire", a["t"], 1 if silenced else 0))
+                conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,tenant_id) VALUES(?,?,?,?,?,?,?,?)",
+                             (now, key[0], key[1], a["lv"], "fire", a["t"], 1 if silenced else 0,
+                              tenants.target_tenant(conn, key[0])))
                 fired.append((key[0], key[1], a["lv"], a["t"], silenced))
                 if notify_it:
                     events.append(("fire", key[0], a))
@@ -565,9 +572,9 @@ def run_notifications(now=None):
                 if esc_due:
                     escalated_at = now
                     escalations.append(("escalate", key[0], a))
-                    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail) "
-                                 "VALUES(?,?,?,?,?,?,0,'system','超时未确认')",
-                                 (now, key[0], key[1], a["lv"], "escalate", a["t"]))
+                    conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,actor,detail,tenant_id) "
+                                 "VALUES(?,?,?,?,?,?,0,'system','超时未确认',?)",
+                                 (now, key[0], key[1], a["lv"], "escalate", a["t"], tenants.target_tenant(conn, key[0])))
                 conn.execute("UPDATE alert_state SET level=?, message=?, last_notified=?, ack_at=?, ack_by=?, ack_note=?, "
                              "escalated_at=? WHERE server_id=? AND key=?",
                              (a["lv"], a["t"], now if regular else st["last_notified"], ack_at,
@@ -578,14 +585,16 @@ def run_notifications(now=None):
         for key, st in state.items():
             if key in current:
                 continue
+            if key[0].startswith("trace:"):
+                continue                              # Trace 告警由 traces.run_rules 自己评估与恢复
             if key[0] in failing and key[1] != "offline" and key[0] in servers:
                 continue
             if cloud_failed and str(key[0]).startswith("cloud:"):
                 continue
             conn.execute("DELETE FROM alert_state WHERE server_id=? AND key=?", key)
-            conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced) VALUES(?,?,?,?,?,?,?)",
+            conn.execute("INSERT INTO alert_events(ts,server_id,key,level,kind,message,silenced,tenant_id) VALUES(?,?,?,?,?,?,?,?)",
                          (now, key[0], key[1], st["level"], "resolve", st["message"],
-                          1 if is_silenced(quiet, key[0]) else 0))
+                          1 if is_silenced(quiet, key[0]) else 0, tenants.target_tenant(conn, key[0])))
             resolved.append((key[0], key[1], st["message"]))
             s = servers.get(key[0])
             if s and s.get("notify", 1) and st["last_notified"] and ncfg["recovery"]:
@@ -600,10 +609,42 @@ def run_notifications(now=None):
         except Exception as e:                     # a ticket problem must never stop alerting
             print("tickets from alerts:", type(e).__name__, e, flush=True)
     if events and ncfg["enabled"]:
-        send(ncfg, *format_events(events, servers, ncfg, now))
+        send_event_batch(ncfg, events, servers, now)
     if escalations and ncfg["enabled"]:
-        send(esc_cfg, *format_events(escalations, servers, ncfg, now))
+        send_event_batch(esc_cfg, escalations, servers, now)
     return events + escalations
+
+
+def send_event_batch(ncfg, events, servers, now):
+    """按租户拆分邮件，避免一个租户的告警出现在另一个租户的收件箱。
+
+    全部属于平台时沿用原来的单次发送；多租户时 Webhook 仍发送一份平台汇总，邮件按租户分送。
+    租户未配置 notify_email 时回退到全局邮件收件人。
+    """
+    buckets = {}
+    for event in events:
+        target = event[1]
+        tid = int((servers.get(target) or {}).get("tenant_id") or 0)
+        buckets.setdefault(tid, []).append(event)
+    if set(buckets) == {0}:
+        return send(ncfg, *format_events(events, servers, ncfg, now))
+    results = []
+    if ncfg["webhook"]["enabled"]:
+        results.extend(send(ncfg, *format_events(events, servers, ncfg, now), only="webhook"))
+    if ncfg["email"]["enabled"]:
+        conn = mdb.connect()
+        try:
+            for tid, bucket in sorted(buckets.items()):
+                cfg = copy.deepcopy(ncfg)
+                if tid:
+                    address = tenants.notification_email(conn, tid)
+                    if address:
+                        cfg["email"]["to"] = [address]
+                if cfg["email"].get("to"):
+                    results.extend(send(cfg, *format_events(bucket, servers, cfg, now), only="email"))
+        finally:
+            conn.close()
+    return results
 
 
 def format_events(events, servers, ncfg, now):
@@ -665,13 +706,17 @@ def watchdog_check(now=None):
 
 
 # ------------------------------------------------------------------ senders
-def send(ncfg, title, lines, stamp, only=None):
-    """Send to enabled channels (or `only` channel for tests). Returns [{channel, ok, message}]."""
+def send(ncfg, title, lines, stamp, only=None, attachments=None):
+    """Send to enabled channels (or `only` channel for tests). Returns [{channel, ok, message}].
+
+    v2.36: `attachments` = [(filename, mime, bytes)] 只用于邮件（报表 PDF / CSV）；Webhook 只发正文。
+    """
     results = []
     title = branding.tag_title(title)                      # v2.16.4: custom notification tag
     body_lines = lines + ["", "时间：" + stamp] + (["查看：" + ncfg["site_url"]] if ncfg.get("site_url") else []) + _licensee()
     if (only in (None, "email")) and (ncfg["email"]["enabled"] or only == "email"):
-        results.append(_try("email", lambda: send_email(ncfg["email"], title, "\n".join(body_lines))))
+        results.append(_try("email", lambda: send_email(ncfg["email"], title, "\n".join(body_lines),
+                                                        attachments=attachments)))
     if (only in (None, "webhook")) and (ncfg["webhook"]["enabled"] or only == "webhook"):
         results.append(_try("webhook", lambda: send_webhook(ncfg["webhook"], title, body_lines)))
     for r in results:
@@ -702,11 +747,22 @@ def _try(channel, fn):
         return {"channel": channel, "ok": False, "message": "%s: %s" % (type(e).__name__, str(e)[:200])}
 
 
-def send_email(cfg, subject, text):
+def send_email(cfg, subject, text, attachments=None):
     if not cfg["host"] or not cfg["to"]:
         raise ValueError("SMTP 未配置")
     sender = cfg["sender"] or cfg["username"]
-    msg = MIMEText(text, "plain", "utf-8")
+    if attachments:
+        msg = MIMEMultipart()
+        msg.attach(MIMEText(text, "plain", "utf-8"))
+        for name, mime, blob in attachments:
+            maintype, _, subtype = (mime or "application/octet-stream").partition("/")
+            part = MIMEBase(maintype, subtype or "octet-stream")
+            part.set_payload(blob)
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", "attachment", filename=("utf-8", "", name))
+            msg.attach(part)
+    else:
+        msg = MIMEText(text, "plain", "utf-8")
     msg["Subject"] = Header(subject, "utf-8")
     msg["From"] = formataddr((str(Header("OpsPulse", "utf-8")), sender))
     msg["To"] = ", ".join(cfg["to"])

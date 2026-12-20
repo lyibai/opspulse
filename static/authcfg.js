@@ -56,7 +56,7 @@ async function render(parent){
   body();
 }
 
-function input(id, v, ph, extra){ return `<input class="input" id="${id}" value="${esc(v == null ? '' : v)}" placeholder="${esc(ph || '')}" ${extra || ''} spellcheck="false" data-i18n-skip>`; }
+function input(id, v, ph, extra){ return `<input class="input" id="${id}" value="${esc(v == null ? '' : v)}" ${extra || ''} spellcheck="false" data-i18n-skip>`; }
 function check(id, on, label){ return `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`; }
 function urlRow(label, url){ return `<div class="field"><label>${label}</label><div class="keybox"><input class="input mono" readonly value="${esc(url)}" data-i18n-skip><button class="btn" type="button" data-copy="${esc(url)}">复制</button></div></div>`; }
 function result(id){ return `<div class="auth-result" id="${id}" role="status"></div>`; }
@@ -121,7 +121,7 @@ function body(){
       ${check('as_on', c.enabled, '在登录页显示企业单点登录按钮')}
       <div class="field"><label for="as_label">按钮文字</label>${input('as_label', c.label, '企业单点登录', 'maxlength="30"')}</div>
       <div class="field"><label for="as_md">IdP 元数据 XML（粘贴后自动填写下面三项）</label>
-        <textarea class="input mono" id="as_md" rows="4" placeholder="<EntityDescriptor …>…</EntityDescriptor>" spellcheck="false"></textarea>
+        <textarea class="input mono" id="as_md" rows="4" spellcheck="false"></textarea>
         <span class="hint">Entra ID：在 SAML 页面“SAML 证书”中下载“联合元数据 XML”。</span></div>
       <div class="field"><label for="as_eid">IdP 标识（Entity ID / Issuer）</label>${input('as_eid', c.idp_entity_id, 'https://sts.windows.net/<租户ID>/')}</div>
       <div class="field"><label for="as_sso">IdP 登录地址（HTTP-Redirect）</label>${input('as_sso', c.idp_sso_url, 'https://login.microsoftonline.com/<租户ID>/saml2')}</div>
@@ -168,7 +168,7 @@ function body(){
       <div class="form-err" id="al_err"></div>
       <div class="btn-group"><button class="btn primary" type="button" id="al_save">保存</button></div>
       <div class="auth-test"><b>测试</b><div class="row2"><div class="field">${input('al_tu', '', '域用户名')}</div>
-        <div class="field"><input class="input" id="al_tp" type="password" autocomplete="new-password" placeholder="密码（可选；不填只查找用户和组）"></div></div>
+        <div class="field"><input class="input" id="al_tp" type="password" autocomplete="new-password"></div></div>
         <button class="btn" type="button" id="al_test">测试</button>${result('al_res')}</div>`;
     el.querySelector('#al_sec').addEventListener('change', e=>{ el.querySelector('#al_plainwarn').hidden = e.target.value !== 'plain'; });
     el.querySelector('#al_save').addEventListener('click', ()=>{
@@ -198,7 +198,7 @@ function body(){
       <p class="hint">RADIUS 要求输入验证码（Access-Challenge，例如 FortiToken、短信）时，登录页会自动出现输入框。哪些账号用 RADIUS 登录，在“账号管理”里设置。</p>
       <div class="form-err" id="ar_err"></div><button class="btn primary" type="button" id="ar_save">保存</button>
       <div class="auth-test"><b>测试</b><div class="row2"><div class="field">${input('ar_tu', '', '用户名')}</div>
-        <div class="field"><input class="input" id="ar_tp" type="password" autocomplete="new-password" placeholder="密码"></div></div>
+        <div class="field"><input class="input" id="ar_tp" type="password" autocomplete="new-password"></div></div>
         <button class="btn" type="button" id="ar_test">测试</button>${result('ar_res')}</div>`;
     el.querySelector('#ar_save').addEventListener('click', ()=>{
       const o = {enabled: ck('#ar_on'), servers: val('#ar_srv'), nas_id: val('#ar_nas'), timeout: +val('#ar_to') || 5,
@@ -215,7 +215,7 @@ function fieldHtml(p, k, c){
   const f = FIELD[k], id = `ap_${p}_${k}`;
   if(f[1] && f[1].startsWith('secret')){
     const set = c[k + '_set'];
-    const ctl = f[1] === 'secret-multi' ? `<textarea class="input mono" id="${id}" rows="3" spellcheck="false" placeholder="${set ? tt('已设置，留空保持不变', 'Set; leave blank to keep') : tt('粘贴 PEM 或 Base64 内容', 'Paste PEM or Base64 content')}"></textarea>`
+    const ctl = f[1] === 'secret-multi' ? `<textarea class="input mono" id="${id}" rows="3" spellcheck="false" placeholder="${set ? tt('已设置，留空保持不变', 'Set; leave blank to keep') : ''}"></textarea>`
       : `<input class="input" id="${id}" type="password" autocomplete="new-password" placeholder="${set ? tt('已设置，留空保持不变', 'Set; leave blank to keep') : ''}">`;
     return `<div class="field"><label for="${id}">${f[0]}</label>${ctl}${set && k === 'alipay_public_key' ? `<label class="check"><input type="checkbox" id="${id}_clr"> 清除</label>` : ''}</div>`;
   }

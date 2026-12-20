@@ -102,7 +102,7 @@ function resRows(){
 }
 function resources(){
   const list = resRows(), provs = [...new Set((C.res || []).map(r => r.provider))];
-  return `<div class="cl-filters"><input class="input" id="clQ" placeholder="搜索名称 / ID / IP / 规格" value="${esc(C.q)}" style="width:220px">
+  return `<div class="cl-filters"><input class="input" id="clQ" value="${esc(C.q)}" style="width:220px">
       <select class="input" id="clProv"><option value="">全部云厂商</option>${provs.map(p => `<option value="${p}" ${p === C.prov ? 'selected' : ''}>${esc(provName(p))}</option>`).join('')}</select>
       <select class="input" id="clAcc"><option value="">全部账号</option>${C.data.accounts.map(a => `<option value="${a.id}" ${String(a.id) === C.acc ? 'selected' : ''} data-i18n-skip>${esc(a.name)}</option>`).join('')}</select>
       <select class="input" id="clSt"><option value="">全部状态</option>${['running', 'stopped', 'error', 'idle'].map(s => `<option value="${s}" ${s === C.status ? 'selected' : ''}>${s === 'idle' ? '闲置' : ST[s][0]}</option>`).join('')}</select>
@@ -284,21 +284,21 @@ function accountDialog(a){
   const refMode = !!a.id && a.cred_ref && a.cred_ref !== 'vault:';
   const tplOpts = p => `<option value="0">内置模板</option>` + tpls.filter(t => t.provider === p).map(t => `<option value="${t.id}" ${t.id === a.template_id ? 'selected' : ''} data-i18n-skip>${esc(t.name)}（${ORIGIN[t.origin] || t.origin}）</option>`).join('');
   const html = `<div class="form-grid">
-    <div class="field"><label for="ca_name">名称</label><input class="input" id="ca_name" maxlength="60" value="${esc(a.name || '')}" placeholder="例如：阿里云-生产"></div>
+    <div class="field"><label for="ca_name">名称</label><input class="input" id="ca_name" maxlength="60" value="${esc(a.name || '')}"></div>
     <div class="field"><label for="ca_prov">云厂商</label><select class="input" id="ca_prov" ${a.id ? 'disabled' : ''}>${provs.map(p => `<option value="${p.key}" ${p.key === a.provider ? 'selected' : ''}>${esc(EN() ? p.en : p.zh)}</option>`).join('')}</select></div>
     <div class="field wide cl-mode"><label><input type="radio" name="ca_mode" value="vault" ${refMode ? '' : 'checked'}> 直接填写 API 密钥（推荐，加密保存）</label>
       <label><input type="radio" name="ca_mode" value="ref" ${refMode ? 'checked' : ''}> 引用服务器上的凭据（高级）</label></div>
     <div class="field wide cl-keys" id="ca_keys"></div>
-    <div class="field wide" id="ca_refbox" hidden><label for="ca_ref">凭据引用</label><input class="input mono" id="ca_ref" value="${esc(refMode ? a.cred_ref : '')}" placeholder="env:ALIYUN_RO / file:${esc(C.data.cred_dir)}/aliyun-prod.json / role:" autocomplete="off" spellcheck="false">
+    <div class="field wide" id="ca_refbox" hidden><label for="ca_ref">凭据引用</label><input class="input mono" id="ca_ref" value="${esc(refMode ? a.cred_ref : '')}" autocomplete="off" spellcheck="false">
       <div class="dim cl-help">环境变量写在 monitor.env（重启后生效）；凭据文件为 JSON、权限 600；role: 用于运行在阿里云 / AWS / Azure 上并已绑定只读角色的服务器。</div></div>
-    <div class="field"><label for="ca_reg">地域（逗号分隔）</label><input class="input mono" id="ca_reg" value="${esc(a.regions || '')}" placeholder="${esc(tt('不知道就留空：自动发现', 'Not sure? Leave blank: discovered automatically'))}">
+    <div class="field"><label for="ca_reg">地域（逗号分隔）</label><input class="input mono" id="ca_reg" value="${esc(a.regions || '')}">
       <div class="dim cl-help">${esc(tt('留空时首次采集会查遍所有地域，之后只查有资源的地域（每天全查一次，点“立即刷新”也会全查）。', 'Blank: the first collection checks every region, later ones only the regions with resources (all regions again daily and on “Refresh”).'))}</div>
       ${a.regions_found ? `<div class="dim cl-help" data-i18n-skip>${esc(tt('已发现：', 'Found: ') + a.regions_found)}</div>` : ''}</div>
     <div class="field"><label for="ca_tpl">模板</label><select class="input" id="ca_tpl">${tplOpts(a.provider)}</select></div>
     <div class="field"><label for="ca_int">采集间隔（分钟）</label><input class="input" id="ca_int" type="number" min="1" max="1440" value="${Math.round((a.interval || 300) / 60)}"></div>
     <div class="field"><label for="ca_cpu">CPU 告警阈值（%）</label><input class="input" id="ca_cpu" type="number" min="10" max="100" value="${a.cpu_warn || 85}"></div>
     <div class="field"><label for="ca_bud">每月预算（0 = 不设）</label><input class="input" id="ca_bud" type="number" min="0" step="0.01" value="${a.budget || 0}"></div>
-    <div class="field"><label for="ca_ep">自定义接口地址（可选）</label><input class="input mono" id="ca_ep" value="${esc(a.endpoint || '')}" placeholder="${esc(tt('https://…（专有云 / 通用模板）', 'https://… (dedicated cloud / generic template)'))}"></div>
+    <div class="field"><label for="ca_ep">自定义接口地址（可选）</label><input class="input mono" id="ca_ep" value="${esc(a.endpoint || '')}"></div>
     <div class="field wide"><label for="ca_note">备注</label><input class="input" id="ca_note" maxlength="200" value="${esc(a.note || '')}"></div>
     <div class="field wide cl-checks"><label><input type="checkbox" id="ca_en" ${a.enabled ? 'checked' : ''}> 启用采集</label>
       <label><input type="checkbox" id="ca_nt" ${a.notify ? 'checked' : ''}> 发送告警通知</label>
@@ -344,14 +344,14 @@ function accountDialog(a){
     const box = q('#ca_keys'), f = spec(), same = prov() === a.provider;
     box.innerHTML = `<div class="cl-keys-grid">${f.map(x => {
         const has = same && saved.has(x.key), lab = EN() ? x.en : x.zh, hint = EN() ? x.hint_en : x.hint_zh;
-        const ph = has ? tt('已保存，留空不修改', 'Saved; leave blank to keep') : (x.required ? tt('必填', 'Required') : tt('可选', 'Optional'));
+        const ph = has ? tt('已保存，留空不修改', 'Saved; leave blank to keep') : '';
         const input = x.multiline
-          ? `<textarea class="input mono" id="cak_${x.key}" rows="4" data-secret data-set="${has ? 1 : 0}" placeholder="${esc(has ? ph : '-----BEGIN PRIVATE KEY-----')}" autocomplete="off" spellcheck="false"></textarea>`
+          ? `<textarea class="input mono" id="cak_${x.key}" rows="4" data-secret data-set="${has ? 1 : 0}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></textarea>`
           : `<input class="input mono" id="cak_${x.key}" type="${x.secret ? 'password' : 'text'}" ${x.secret ? 'data-secret' : ''} data-set="${has ? 1 : 0}" placeholder="${esc(ph)}" autocomplete="${x.secret ? 'new-password' : 'off'}" spellcheck="false">`;
         return `<div class="cl-key ${x.multiline ? 'wide' : ''}"><label for="cak_${x.key}" data-i18n-skip>${esc(lab)}${x.required ? ' <i class="req">*</i>' : ''}${has ? ` <span class="cl-saved">${tt('已保存', 'saved')}</span>` : ''}</label>${input}${hint ? `<div class="dim cl-help" data-i18n-skip>${esc(hint)}</div>` : ''}</div>`;
       }).join('')}</div>
       <details class="cl-jsonpaste"><summary>${tt('或者粘贴 JSON（各家通用）', 'Or paste JSON (any provider)')}</summary>
-        <textarea class="input mono" id="ca_json" rows="4" data-secret placeholder='{"${esc(f.map(x => x.key).slice(0, 2).join('":"…","'))}":"…"}' autocomplete="off" spellcheck="false"></textarea>
+        <textarea class="input mono" id="ca_json" rows="4" data-secret autocomplete="off" spellcheck="false"></textarea>
         <div class="dim cl-help">${tt('填了 JSON 就以 JSON 为准；没写到的字段保留已保存的值。', 'If JSON is filled in it takes precedence; fields it leaves out keep their saved values.')}</div></details>
       <div class="dim cl-help">🔒 ${tt('密钥用本机主密钥加密后存入数据库，页面和接口不再返回明文。建议为监控单独建一个只读子账号。', 'Keys are encrypted with this server\'s master key before they are stored; the page and API never return them. Use a dedicated read-only sub-account.')}</div>`;
   };
@@ -386,7 +386,7 @@ async function templateDialog(id, copyFrom){
       <div class="field"><label for="ct_note">说明</label><input class="input" id="ct_note" maxlength="300" value="${esc(t.note || '')}"></div></div>
     ${t.origin === 'ai_generated' ? '<p class="an-warn">这是 AI 起草的模板，请核对接口名和字段后再用于云账号。</p>' : ''}
     <div class="field"><label for="ct_body">模板 JSON</label><textarea class="input mono cl-json" id="ct_body" spellcheck="false" data-i18n-skip>${esc(JSON.stringify(t.body, null, 2))}</textarea></div>
-    <details class="cl-sample"><summary>用示例响应试一下字段映射（可选）</summary><textarea class="input mono cl-json sm" id="ct_sample" spellcheck="false" placeholder="${esc(tt('粘贴一次接口返回的 JSON（去掉敏感信息）', 'Paste one API response in JSON (remove anything sensitive)'))}"></textarea></details>
+    <details class="cl-sample"><summary>用示例响应试一下字段映射（可选）</summary><textarea class="input mono cl-json sm" id="ct_sample" spellcheck="false"></textarea></details>
     <div id="ct_res" class="cl-test"></div>`, buttons: [
     {label: '取消'},
     {label: '校验', onClick: async () => { const box = d.body.querySelector('#ct_res');

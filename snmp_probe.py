@@ -21,14 +21,24 @@ def _source(with_db=False):
     if with_db:                                                 # 1.6.7: database protocols, same standalone rules
         with open(os.path.join(HERE, "db_poll.py"), encoding="utf-8") as f:
             src += "\n" + f.read().replace("from __future__", "# from __future__")
+    with open(os.path.join(HERE, "snmpv3.py"), encoding="utf-8") as f:   # 2.37.0: USM，探针上不需要装任何文件
+        src += "\n" + f.read()
     return src
+
+
+def _snmp_params(sn):
+    """v2c 团体字或 v3 用户 / 认证 / 加密参数（2.37.0）。凭据随源码走 stdin，从不进命令行。"""
+    return {"version": sn.get("version") or "2c", "community": sn.get("community", ""),
+            "v3_user": sn.get("v3_user") or "", "auth_proto": sn.get("auth_proto") or "",
+            "auth_key": sn.get("auth_key") or "", "priv_proto": sn.get("priv_proto") or "",
+            "priv_key": sn.get("priv_key") or ""}
 
 
 def poll_server(server, quick=False):
     """Returns (ok, poll_result_dict, error_message)."""
     sn = mdb.snmp_of(server)
-    params = {"host": server["host"], "port": server["port"], "community": sn.get("community", ""),
-              "vendor": sn.get("vendor", ""), "timeout": 2, "retries": 1 if quick else 2}
+    params = dict(_snmp_params(sn), host=server["host"], port=server["port"],
+                  vendor=sn.get("vendor", ""), timeout=2, retries=1 if quick else 2)
     return run_poller(server, params, quick)
 
 
@@ -206,12 +216,12 @@ def device_params(server, tpl, quick=False):
         auth = {"user": db.get("user") or "", "password": db.get("password") or ""}
         if db.get("scheme"):
             auth["scheme"] = db["scheme"]
-    out = {"mode": "device", "host": server["host"], "port": server["port"], "community": sn.get("community", ""),
-           "snmp_on": bool(sn.get("snmp_on")), "ping": bool(sn.get("ping")), "tcp": sn.get("tcp") or [],
-           "http": sn.get("http") or None, "dns": sn.get("dns") or "", "ntp": bool(sn.get("ntp")),
-           "auth": auth, "modbus": mb, "http_items": http_items, "cmd_items": cmd_items,
-           "get": gets, "walk": walks, "timeout": 2, "retries": 1 if quick else 2,
-           "subst": {"port": db.get("port") or "", "database": db.get("database") or "", "user": db.get("user") or ""}}
+    out = dict(_snmp_params(sn), mode="device", host=server["host"], port=server["port"],
+               snmp_on=bool(sn.get("snmp_on")), ping=bool(sn.get("ping")), tcp=sn.get("tcp") or [],
+               http=sn.get("http") or None, dns=sn.get("dns") or "", ntp=bool(sn.get("ntp")),
+               auth=auth, modbus=mb, http_items=http_items, cmd_items=cmd_items,
+               get=gets, walk=walks, timeout=2, retries=1 if quick else 2,
+               subst={"port": db.get("port") or "", "database": db.get("database") or "", "user": db.get("user") or ""})
     if db_items:
         out["db_items"] = db_items
         out["db"] = {"proto": db.get("proto"), "host": server["host"], "port": db.get("port"), "user": db.get("user") or "",
@@ -442,7 +452,7 @@ def walk(server, base, limit=100):
     sn = mdb.snmp_of(server)
     if server["conn_type"] == "device" and not sn.get("snmp_on"):
         return False, [], "该设备没有开启 SNMP"
-    params = {"mode": "walk", "host": server["host"], "port": server["port"], "community": sn.get("community", ""),
-              "base": base, "limit": max(1, min(int(limit or 100), 300)), "timeout": 2, "retries": 1}
+    params = dict(_snmp_params(sn), mode="walk", host=server["host"], port=server["port"],
+                  base=base, limit=max(1, min(int(limit or 100), 300)), timeout=2, retries=1)
     ok, d, err = run_poller(server, params, quick=True)
     return ok, d.get("rows") or [], err

@@ -1,4 +1,4 @@
-"""2.3：系统升级 / 获取支持 / 对外 API 管理 / 可选数据库。
+"""1.12：系统升级 / 获取支持 / 对外 API 管理 / 可选数据库。
 Run: python3 -W ignore tests/v228_ops_test.py"""
 import base64
 import hashlib
@@ -57,7 +57,7 @@ os.environ["MONITOR_UPGRADE_PUBKEY"] = PUB
 os.environ["MONITOR_FEED_PUBKEY"] = PUB
 
 
-def make_package(version="2.3.1", extra=None, tamper=False):
+def make_package(version="1.12.1", extra=None, tamper=False):
     files = {"webapp.py": b"# fake webapp\n", "monitor_db.py": ('VERSION = "%s"\n' % version).encode(),
              "static/index.html": b"<html>ok</html>\n"}
     files.update(extra or {})
@@ -81,8 +81,8 @@ def make_package(version="2.3.1", extra=None, tamper=False):
 
 
 GOOD = make_package()
-out = upgrade.save_package(CONN, GOOD, "monitor-2.3.1.tar.gz")
-check("升级包验签与解包", out["manifest"]["version"] == "2.3.1" and out["file_count"] == 3, out)
+out = upgrade.save_package(CONN, GOOD, "monitor-1.12.1.tar.gz")
+check("升级包验签与解包", out["manifest"]["version"] == "1.12.1" and out["file_count"] == 3, out)
 check("staging 内是 manifest 列出的文件",
       os.path.isfile(os.path.join(upgrade.STAGING, "webapp.py")), os.listdir(upgrade.STAGING))
 check("预检结果包含磁盘与 Python", any("Python" in i["text"] for i in out["precheck"]["items"]), out["precheck"])
@@ -128,9 +128,9 @@ except upgrade.UpgradeError as e:
     check("包内路径穿越被拒绝", "路径" in str(e), str(e))
 
 # 允许未签名（管理员显式打开）
-UNSIGNED = {"webapp.py": b"# fake webapp\n", "monitor_db.py": b'VERSION = "2.3.2"\n',
+UNSIGNED = {"webapp.py": b"# fake webapp\n", "monitor_db.py": b'VERSION = "1.12.2"\n',
             "static/index.html": b"<html>ok</html>\n"}
-man2 = dict(man, version="2.3.2", line="opspulse",
+man2 = dict(man, version="1.12.2", line="opspulse",
             files=[{"path": p, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
                    for p, b in UNSIGNED.items()])
 mb2 = json.dumps(man2).encode()
@@ -147,7 +147,7 @@ except upgrade.UpgradeError as e:
     check("默认拒绝未签名包", "签名" in str(e), str(e))
 upgrade.save_settings(CONN, {"allow_unsigned": True})
 ok = upgrade.save_package(CONN, buf2.getvalue(), "unsigned.tar.gz")
-check("明确允许后可安装未签名包", ok["manifest"]["version"] == "2.3.2", ok)
+check("明确允许后可安装未签名包", ok["manifest"]["version"] == "1.12.2", ok)
 upgrade.save_settings(CONN, {"allow_unsigned": False})
 
 st = upgrade.status(CONN)
@@ -236,10 +236,10 @@ try:
     check("回滚拒绝不存在的备份", False)
 except upgrade.UpgradeError as e:
     check("回滚拒绝不存在的备份", "不存在" in str(e), str(e))
-check("版本比较", upgrade._ver_tuple("2.3.10") > upgrade._ver_tuple("2.3.9"), upgrade._ver_tuple("2.3.10"))
+check("版本比较", upgrade._ver_tuple("1.12.10") > upgrade._ver_tuple("1.12.9"), upgrade._ver_tuple("1.12.10"))
 
-FEED_PKG = make_package("2.32.1")                  # 用于在线下载测试
-FEED = {"version": "2.32.1", "url": "https://example.com/monitor-2.32.1.tar.gz",
+FEED_PKG = make_package("2.47.2")                  # 用于在线下载测试（需高于当前版本）
+FEED = {"version": "2.47.2", "url": "https://example.com/monitor-2.47.2.tar.gz",
         "sha256": hashlib.sha256(FEED_PKG).hexdigest(), "line": "opspulse", "notes": "在线测试"}
 _payload = json.dumps(FEED, ensure_ascii=False, sort_keys=True).encode("utf-8")
 _fp = os.path.join(KEYDIR, "feed.json")
@@ -256,9 +256,9 @@ def fake_get(url, limit, timeout=20):
 upgrade._http_get = fake_get
 upgrade.save_settings(CONN, {"online_enabled": True, "online_url": "https://updates.example.com"})
 info = upgrade.online_check(CONN)
-check("在线检查发现新版本", info["enabled"] and info["newer"] and info["latest"] == "2.32.1", info)
+check("在线检查发现新版本", info["enabled"] and info["newer"] and info["latest"] == "2.47.2", info)
 out = upgrade.download_online(CONN)
-check("在线下载并校验后进入待应用", out["manifest"]["version"] == "2.32.1" and out.get("online"), out)
+check("在线下载并校验后进入待应用", out["manifest"]["version"] == "2.47.2" and out.get("online"), out)
 bad = dict(FEED_JSON, notes="被改动")
 upgrade._http_get = lambda url, limit, timeout=20: json.dumps(bad).encode()
 try:
@@ -287,7 +287,8 @@ help_txt = subprocess.run(["bash", os.path.join(ROOT, "deploy", "install.sh"), "
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
 check("安装脚本提供 --db 选项", "--db TYPE" in help_txt and "--db-url" in help_txt, help_txt[:200])
 sh = open(os.path.join(ROOT, "deploy", "install.sh"), encoding="utf-8").read()
-check("安装脚本写入 db-target（600）", "db-target" in sh and "configure_db" in sh, "configure_db" in sh)
+check("安装脚本写入 db-target 与运行时 db.json", "db-target" in sh and "configure_db" in sh
+      and "db.json" in sh and "MONITOR_DB_URL=" in sh, "configure_db" in sh)
 
 # 2.31：系统设置分组与运维面板必须真正加载接口，不再只剩空标题。
 ops_js = open(os.path.join(ROOT, "static", "opsadmin.js"), encoding="utf-8").read()

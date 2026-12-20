@@ -34,7 +34,7 @@ KNOWN_HOSTS = os.environ.get("MONITOR_KNOWN_HOSTS", "/root/.ssh/known_hosts")
 SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.32.0"
+VERSION = "2.47.1"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -70,7 +70,22 @@ def trend_metrics(d):
     return json.dumps(out, separators=(",", ":"))
 
 
+def db_backend():
+    """运行时数据库类型：sqlite（默认）/ postgres / mysql。由 dbstore 读取 MONITOR_DB_URL 或 db.json。"""
+    try:
+        import dbstore
+        return dbstore.runtime_backend()
+    except Exception:
+        return "sqlite"
+
+
 def connect():
+    """SQLite（默认）或外部 PostgreSQL / MySQL（2.30，适配层在 dbstore）。"""
+    if db_backend() != "sqlite":
+        import dbstore
+        conn = dbstore.connect_runtime()
+        if conn is not None:
+            return conn
     conn = sqlite3.connect(DB_PATH, timeout=20)
     conn.row_factory = sqlite3.Row
     try:
@@ -186,6 +201,17 @@ def init_db():
         updated_at INTEGER, status TEXT NOT NULL DEFAULT 'idle', error TEXT NOT NULL DEFAULT '',
         messages TEXT NOT NULL DEFAULT '[]', usage TEXT NOT NULL DEFAULT '{}')""")       # v2.6: AI assistant
     c.execute("CREATE INDEX IF NOT EXISTS idx_ai_chats_user ON ai_chats(username, updated_at)")
+    # 2.41: distributed tracing spans (OTLP/HTTP JSON ingest, see traces.py)
+    c.execute("""CREATE TABLE IF NOT EXISTS spans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, trace_id TEXT NOT NULL, span_id TEXT NOT NULL,
+        parent_id TEXT NOT NULL DEFAULT '', service TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+        kind INTEGER NOT NULL DEFAULT 0, start_us INTEGER NOT NULL, end_us INTEGER NOT NULL,
+        status INTEGER NOT NULL DEFAULT 0, attrs TEXT NOT NULL DEFAULT '{}', resource TEXT NOT NULL DEFAULT '{}',
+        ts INTEGER NOT NULL)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spans_trace ON spans(trace_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spans_service ON spans(service, start_us)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spans_start ON spans(start_us)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spans_ts ON spans(ts)")
     if "secrets" not in {r[1] for r in c.execute("PRAGMA table_info(ai_chats)")}:     # 1.6.3: keys pasted into a chat (sealed)
         c.execute("ALTER TABLE ai_chats ADD COLUMN secrets TEXT NOT NULL DEFAULT ''")
     # 1.3.2: documents and pictures attached to AI assistant questions (see aifiles.py)
@@ -239,9 +265,14 @@ def init_db():
         group_id INTEGER NOT NULL, username TEXT NOT NULL, level TEXT NOT NULL DEFAULT 'view',
         added_by TEXT, added_at INTEGER, PRIMARY KEY (group_id, username))""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(username)")
+    if "scim_managed" not in [r[1] for r in c.execute("PRAGMA table_info(groups)").fetchall()]:
+        # 2.39: 只有 SCIM 创建的分组才允许被 SCIM 改 / 删，本地手工分组不受 IdP 同步影响
+        c.execute("ALTER TABLE groups ADD COLUMN scim_managed INTEGER NOT NULL DEFAULT 0")
     for tbl in ("servers", "sites"):
         if "group_id" not in [r[1] for r in c.execute("PRAGMA table_info(%s)" % tbl).fetchall()]:
             c.execute("ALTER TABLE %s ADD COLUMN group_id INTEGER" % tbl)
+    import tenants                                # 2.42: 逻辑多租户；旧行默认 tenant_id=0（平台）
+    tenants.ensure_schema(conn)
     # v2.13 performance: a small copy of the trend metrics per snapshot (history no longer parses the full JSON)
     if "m" not in [r[1] for r in c.execute("PRAGMA table_info(snapshots)").fetchall()]:
         c.execute("ALTER TABLE snapshots ADD COLUMN m TEXT")
@@ -318,6 +349,21 @@ def release_lease(name, tok):
         conn.close()
 
 
+def renew_lease(name, tok, ttl):
+    """2.40: 采集器主备续租。只有持有当前 token 的节点才能续期；租约易主后返回 False。"""
+    if not tok:
+        return False
+    now = int(time.time())
+    conn = connect()
+    try:
+        n = conn.execute("UPDATE meta SET v=? WHERE k=? AND substr(v, instr(v, ':') + 1)=?",
+                         ("%d:%s" % (now + int(ttl), tok), "lease:" + name, tok)).rowcount
+        conn.commit()
+        return n == 1
+    finally:
+        conn.close()
+
+
 def set_meta(conn, k, v):
     if k in vault.SEALED_META and isinstance(v, str) and v:
         v = vault.seal(v)
@@ -383,9 +429,11 @@ def migrate_secrets(conn):
 def audit(username, ip, action, target="", detail=""):
     conn = connect()
     try:
-        conn.execute("INSERT INTO audit_log(ts,username,ip,action,target,detail) VALUES(?,?,?,?,?,?)",
+        import tenants
+        tenant_id = tenants.audit_tenant(conn, username, action, target)
+        conn.execute("INSERT INTO audit_log(ts,username,ip,action,target,detail,tenant_id) VALUES(?,?,?,?,?,?,?)",
                      (int(time.time()), username or "", ip or "", action, target or "",
-                      detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)))
+                      detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False), tenant_id))
         conn.commit()
     finally:
         conn.close()
@@ -432,6 +480,9 @@ RE_JUMP = re.compile(r"^([a-z_][a-z0-9_.-]{0,31})@([A-Za-z0-9.:-]{1,253}?)(?::(\
 RE_USERNAME = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 RE_WINUSER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.$-]{0,63}$")
 RE_COMMUNITY = re.compile(r"^[\x21-\x7e]{1,64}$")
+RE_V3_USER = re.compile(r"^[A-Za-z0-9_.@:+-]{1,32}$")
+V3_AUTH = ("", "md5", "sha")
+V3_PRIV = ("", "des", "aes")
 
 
 def clean_server(data, existing_id=None):
@@ -524,6 +575,9 @@ def _snmp_seal(v):
     v = dict(v)
     if v.get("community"):
         v["community"] = vault.seal(v["community"])
+    for k in ("auth_key", "priv_key"):                                     # 2.37.0: SNMPv3 USM 密钥
+        if v.get(k):
+            v[k] = vault.seal(v[k])
     if isinstance(v.get("auth"), dict) and v["auth"].get("password"):
         v["auth"] = dict(v["auth"], password=vault.seal(v["auth"]["password"]))
     if isinstance(v.get("db"), dict) and v["db"].get("password"):          # 1.6.7 database monitoring
@@ -537,6 +591,9 @@ def _snmp_unseal(v):
     v = dict(v)
     if vault.is_sealed(v.get("community")):
         v["community"] = vault.safe_unseal(v["community"])
+    for k in ("auth_key", "priv_key"):
+        if vault.is_sealed(v.get(k)):
+            v[k] = vault.safe_unseal(v[k])
     if isinstance(v.get("auth"), dict) and vault.is_sealed(v["auth"].get("password")):
         v["auth"] = dict(v["auth"], password=vault.safe_unseal(v["auth"]["password"]))
     if isinstance(v.get("db"), dict) and vault.is_sealed(v["db"].get("password")):
@@ -552,8 +609,52 @@ def snmp_of(server):
         return {}
 
 
+def _clean_v3(v, prev):
+    """2.37.0: SNMPv3 USM 用户与密钥。留空的密钥沿用已保存的值，密钥由 vault 加密后入库。
+
+    认证 / 加密协议「出现在提交内容里」就以提交为准（这样能降级到 noAuthNoPriv），没出现则沿用旧值，
+    供 AI 助手这类只改一个字段的调用使用。
+    """
+    user = str(v.get("v3_user") or prev.get("v3_user") or "").strip()
+    if not RE_V3_USER.match(user):
+        raise ValidationError("请填写 SNMPv3 用户名（1–32 个字母、数字或 _ . @ : + -）")
+    auth_proto = str((v.get("auth_proto") if "auth_proto" in v else prev.get("auth_proto")) or "").strip().lower()
+    if auth_proto not in V3_AUTH:
+        raise ValidationError("SNMPv3 认证协议只能是 MD5 或 SHA")
+    priv_proto = str((v.get("priv_proto") if "priv_proto" in v else prev.get("priv_proto")) or "").strip().lower()
+    if priv_proto not in V3_PRIV:
+        raise ValidationError("SNMPv3 加密协议只能是 DES 或 AES")
+    auth_key_in = str(v.get("auth_key") or "")
+    priv_key_in = str(v.get("priv_key") or "")
+    auth_key = auth_key_in or str(prev.get("auth_key") or "")
+    priv_key = priv_key_in or str(prev.get("priv_key") or "")
+    if not auth_proto:
+        if auth_key_in:
+            raise ValidationError("填写了认证密钥就要选择认证协议（MD5 或 SHA）")
+        auth_key = ""
+    elif len(auth_key) < 8:
+        raise ValidationError("SNMPv3 认证密钥至少 8 个字符（设备上一般要求 8 位以上）")
+    if not priv_proto:
+        if priv_key_in:
+            raise ValidationError("填写了加密密钥就要选择加密协议（DES 或 AES）")
+        priv_key = ""
+    elif not auth_proto:
+        raise ValidationError("SNMPv3 加密必须同时启用认证（先选 MD5 或 SHA）")
+    elif len(priv_key) < 8:
+        raise ValidationError("SNMPv3 加密密钥至少 8 个字符")
+    if len(auth_key) > 64 or len(priv_key) > 64:
+        raise ValidationError("SNMPv3 密钥最长 64 个字符")
+    if any(ch in auth_key + priv_key for ch in "\r\n\x00"):
+        raise ValidationError("SNMPv3 密钥不能包含换行或控制字符")
+    return {"v3_user": user, "auth_proto": auth_proto, "auth_key": auth_key,
+            "priv_proto": priv_proto, "priv_key": priv_key}
+
+
 def clean_snmp(v, old=None):
-    """{community, probe, vendor} as a JSON string. A blank community keeps the saved one."""
+    """{version, community | v3_user / auth / priv, probe, vendor} as a JSON string.
+
+    A blank community or blank v3 key keeps the saved one. Version 3 does not use a community.
+    """
     if isinstance(v, str):
         try:
             v = json.loads(v or "{}")
@@ -566,16 +667,22 @@ def clean_snmp(v, old=None):
             prev = _snmp_unseal(json.loads(old) if isinstance(old, str) else dict(old))
         except ValueError:
             prev = {}
-    community = str(v.get("community") or "").strip() or str(prev.get("community") or "")
-    if not RE_COMMUNITY.match(community):
-        raise ValidationError("请填写 SNMP 只读团体字（1–64 个可见字符，不含空格）")
+    version = "3" if str(v.get("version") or prev.get("version") or "") == "3" else "2c"
+    community = ""
+    if version == "2c":
+        community = str(v.get("community") or "").strip() or str(prev.get("community") or "")
+        if not RE_COMMUNITY.match(community):
+            raise ValidationError("请填写 SNMP 只读团体字（1–64 个可见字符，不含空格）")
     probe = str(v.get("probe") or "").strip()
     if probe and not RE_ID.match(probe):
         raise ValidationError("探针服务器无效")
     vendor = str(v.get("vendor") or "")
     if vendor not in SNMP_VENDORS:
         raise ValidationError("设备厂商无效")
-    return json.dumps(_snmp_seal({"community": community, "probe": probe, "vendor": vendor}))
+    out = {"version": version, "community": community, "probe": probe, "vendor": vendor}
+    if version == "3":
+        out.update(_clean_v3(v, prev))
+    return json.dumps(_snmp_seal(out))
 
 
 RE_TPL_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
@@ -604,8 +711,9 @@ def clean_device(v, old=None):
     except ValueError:
         prev = {}
     snmp_on = _b(v.get("snmp_on"))
+    version = "3" if str(v.get("version") or prev.get("version") or "") == "3" else "2c"
     community = ""
-    if snmp_on:
+    if snmp_on and version == "2c":
         community = str(v.get("community") or "").strip() or str(prev.get("community") or "")
         if not RE_COMMUNITY.match(community):
             raise ValidationError("请填写 SNMP 只读团体字（1–64 个可见字符，不含空格）")
@@ -700,8 +808,16 @@ def clean_device(v, old=None):
     probe = str(v.get("probe") or "").strip()
     if probe and not RE_ID.match(probe):
         raise ValidationError("探针服务器无效")
-    out = {"snmp_on": snmp_on, "community": community, "probe": probe, "template": template, "ping": ping,
-           "tcp": ports, "http": http, "http_base": base, "dns": dns, "ntp": ntp, "modbus": mb, "auth": auth}
+    out = {"snmp_on": snmp_on, "version": version, "community": community, "probe": probe, "template": template,
+           "ping": ping, "tcp": ports, "http": http, "http_base": base, "dns": dns, "ntp": ntp, "modbus": mb,
+           "auth": auth}
+    if version == "3":                                                      # 2.37.0: USM 用户与密钥
+        if snmp_on:
+            out.update(_clean_v3(v, prev))
+        else:                                                              # 关掉 SNMP 时保留已保存的 v3 配置
+            for k in ("v3_user", "auth_proto", "auth_key", "priv_proto", "priv_key"):
+                if prev.get(k):
+                    out[k] = prev[k]
     if db:
         out["db"] = db
     if items_on:
@@ -1050,6 +1166,9 @@ def public_server(s):
         c = sn.get("community") or ""
         sn["community"] = ""
         sn["community_hint"] = ((c[:1] + "…" + c[-1:]) if len(c) > 3 else "…") if c else ""
+        for k in ("auth_key", "priv_key"):                              # 2.37.0: 只回报是否已设置，不回传密钥
+            sn["has_" + k] = bool(sn.get(k))
+            sn[k] = ""
         if isinstance(sn.get("auth"), dict) and sn["auth"]:
             sn["auth"] = {"user": sn["auth"].get("user", ""), "password": "", "has_password": bool(sn["auth"].get("password"))}
         if isinstance(sn.get("db"), dict) and sn["db"]:                  # 1.6.7: never send the database password back

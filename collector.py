@@ -22,6 +22,7 @@ from datetime import datetime
 
 import alerts
 import baseline
+import ha
 import hostagent
 import secscan
 import storage
@@ -58,6 +59,8 @@ def worker_count(n):
 
 def collect_timeout():
     return _env_int("MONITOR_COLLECT_TIMEOUT", TIMEOUT, 15, 600)
+
+
 VIRTUAL_IF = ("docker", "veth", "ifb", "br-", "virbr", "cni", "flannel", "tailscale", "tun", "wg", "vnet", "kube")
 
 # Pure-shell collector. Emits key=value lines with section markers.
@@ -616,59 +619,97 @@ def start_baseline():
                 print("storage: freed %d bytes%s" % (res["freed"], ", LOW DISK" if res["low_disk"] else ""), flush=True)
         except Exception as e:
             print("storage maintenance error:", e, flush=True)
+        try:
+            import traces
+            removed = traces.prune()                  # 2.41: spans retention (default 7 days)
+            if removed:
+                print("traces: pruned %d span(s)" % removed, flush=True)
+        except Exception as e:
+            print("trace prune error:", e, flush=True)
     _baseline_thread = threading.Thread(target=work, daemon=True)
     _baseline_thread.start()
 
 
-def after_round():
-    try:
-        sites.check_all()
-    except Exception as e:
-        print("site check error:", e, flush=True)
-    start_baseline()
-    try:
-        reports.send_if_due()
-    except Exception as e:
-        print("report error:", e, flush=True)
-    try:
-        events = alerts.run_notifications()
-        if events:
-            print("alerts: %d event(s)" % len(events), flush=True)
-    except Exception as e:
-        print("notify error:", e, flush=True)
+def maintain_traces(now=None, evaluate_rules=False):
+    """每个短周期完成采样决策；告警评估由调用方限制为每分钟一次。"""
+    import traces
+    now = int(now or time.time())
+    sampled = traces.flush_sampling(now)
+    events = traces.run_rules(now) if evaluate_rules else []
+    return sampled, events
 
 
 def loop():
-    """1.7.0: a round every INTERVAL (or on "collect now"); results are written every FLUSH_SECS as they arrive;
-    the follow-up work (websites, baseline, reports, alert notifications) runs once the round has finished, or at
-    the latest after 90% of the interval so a few hung objects never delay alerts for everything else."""
-    last, open_round, last_flush = 0, False, 0
-    while True:
-        now = time.time()
-        forced = collect_requested(int(last))
-        if now - last >= INTERVAL or forced:
-            last = time.time()
+    """1.7.0 async rounds (Scheduler) combined with 2.40 HA lease, 2.47 trace maintenance and 2.36 custom reports."""
+    last, open_round, last_flush, last_trace_rules = 0, False, 0, 0
+    node = ha.CollectorHA()                               # 2.40: 主备。同一批对象只由持租约的节点采集
+    try:
+        while True:
+            now = time.time()
             try:
-                n, skipped = SCHED.start_round(forced=forced)
-                print("round %d: %d object(s) started, %d skipped (still running / backing off), pool %d"
-                      % (SCHED.round_no, n, skipped, SCHED.size), flush=True)
-                open_round = True
+                active = node.tick()
             except Exception as e:
-                print("collect error:", e, flush=True)
-        if now - last_flush >= FLUSH_SECS:
-            last_flush = now
+                print("ha lease error:", e, flush=True)
+                active = node.active if node.last_beat else True   # 租约异常时保持角色；首轮维持单实例行为
+            if not active:
+                time.sleep(POLL)
+                continue
             try:
-                SCHED.flush()
+                evaluate = now - last_trace_rules >= 60
+                sampled, events = maintain_traces(now, evaluate)  # 2.47: 采样独立于五分钟的指标采集
+                if evaluate:
+                    last_trace_rules = now
+                if sampled["kept"] or sampled["dropped"]:
+                    print("traces: kept %d, dropped %d" % (sampled["kept"], sampled["dropped"]), flush=True)
+                if events:
+                    print("trace alerts: %d event(s)" % len(events), flush=True)
             except Exception as e:
-                print("write error:", e, flush=True)
-        if open_round and (SCHED.round_finished() or time.time() - last >= INTERVAL * 0.9):
-            open_round = False
-            try:
-                SCHED.flush()
-            except Exception as e:
-                print("write error:", e, flush=True)
-            after_round()
-        time.sleep(1 if open_round else POLL)
+                print("trace maintenance error:", e, flush=True)
+            forced = collect_requested(int(last))
+            if not open_round and (now - last >= INTERVAL or forced):
+                last = time.time()
+                try:
+                    n, skipped = SCHED.start_round(forced=forced)
+                    print("round %d: %d object(s) started, %d skipped (still running / backing off), pool %d"
+                          % (SCHED.round_no, n, skipped, SCHED.size), flush=True)
+                    open_round = True
+                except Exception as e:
+                    print("collect error:", e, flush=True)
+            if now - last_flush >= FLUSH_SECS:
+                last_flush = now
+                try:
+                    SCHED.flush()
+                except Exception as e:
+                    print("write error:", e, flush=True)
+            if open_round and (SCHED.round_finished() or time.time() - last >= INTERVAL * 0.9):
+                open_round = False
+                try:
+                    SCHED.flush()
+                except Exception as e:
+                    print("write error:", e, flush=True)
+                try:
+                    sites.check_all()
+                except Exception as e:
+                    print("site check error:", e, flush=True)
+                start_baseline()
+                try:
+                    reports.send_if_due()
+                except Exception as e:
+                    print("report error:", e, flush=True)
+                try:
+                    import reportdefs
+                    reportdefs.run_due(now)
+                except Exception as e:
+                    print("custom report error:", e, flush=True)
+                try:
+                    events = alerts.run_notifications()
+                    if events:
+                        print("alerts: %d event(s)" % len(events), flush=True)
+                except Exception as e:
+                    print("notify error:", e, flush=True)
+            time.sleep(1 if open_round else POLL)
+    finally:
+        node.stop()                                       # 正常退出时释放租约，备机立即接管
 
 
 if __name__ == "__main__":

@@ -424,7 +424,7 @@ HIGH_RISK = [
     (re.compile(r"\bsystemctl\s+(stop|disable|mask|kill)\b"), "停止或禁用服务"),
     (re.compile(r"\b(iptables|ip6tables)\s+(-F|--flush|-X|-P\s+\w+\s+DROP)\b|\bfirewall-cmd\b.*--(remove|panic-on)"),
      "修改防火墙规则"),
-    (re.compile(r"\b(userdel|passwd|chpasswd|usermod)\b"), "修改系统账号或密码"),
+    (re.compile(r"\b(userdel|chpasswd|usermod)\b|\bpasswd\b(?!\s+(-S|--status)(\s|$))"), "修改系统账号或密码"),
     (re.compile(r"\bchmod\s+(-R\s+)?[0-7]*777\b|\bchown\s+-R\b|\bchmod\s+-R\b"), "批量修改权限或属主"),
     (re.compile(r"(^|[;&|]\s*)(kill|pkill|killall)\b.*(-9|-KILL)\b"), "强制结束进程"),
     (re.compile(r">\s*/dev/(sd|vd|nvme|xvd)"), "写入块设备"),
@@ -603,6 +603,79 @@ def _c_nginx(cmd, args):
         raise Denied("nginx 只允许 -t（检查配置）、-v、-V")
 
 
+def _c_passwd(cmd, args):
+    """passwd -S / --status only reports account status; changing passwords stays denied."""
+    if not args or args[0] not in ("-S", "--status") or len(args) > 2:
+        raise Denied("只读模式只允许 passwd -S [用户]（只查看状态，不能修改密码）")
+    if len(args) == 2 and not re.match(r"^[A-Za-z0-9_.-]+$", args[1]):
+        raise Denied("用户名格式不正确")
+
+
+def _c_dpkg(cmd, args):
+    allowed = {"-l", "--list", "-s", "--status", "-L", "--listfiles", "-W", "--show"}
+    for a in args:
+        if a.startswith("-") and a not in allowed:
+            raise Denied("%s 只读模式只允许 -l / -s / -L / -W" % cmd)
+
+
+def _c_dpkg_query(cmd, args):
+    allowed = {"-W", "--show", "-s", "--status", "-l", "--list", "-L", "--listfiles"}
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a in ("-f", "--showformat"):
+            skip = True
+            continue
+        if a.startswith("-") and a not in allowed and not a.startswith("--showformat="):
+            raise Denied("dpkg-query 只读模式只允许 -W / -s / -l / -L")
+
+
+def _c_apt_get(cmd, args):
+    """Only simulation (-s / --simulate) is read-only: apt-get can otherwise install or remove packages."""
+    sim = any(a in ("-s", "--simulate") or (a.startswith("-") and not a.startswith("--") and "s" in a[1:]) for a in args)
+    if not sim:
+        raise Denied("%s 只读模式只允许模拟（如 %s -s upgrade），不能实际安装或修改系统" % (cmd, cmd))
+    _deny_opts(cmd, args, {"-o", "--option", "-c", "--config-file", "-y", "--yes", "--assume-yes"})
+    p = _pos(args)
+    if not p or p[0] not in ("install", "upgrade", "dist-upgrade", "full-upgrade", "update", "check",
+                             "remove", "purge", "autoremove"):
+        raise Denied("%s 模拟模式只允许 install / upgrade / update 等查询子命令" % cmd)
+
+
+def _c_apt_cache(cmd, args):
+    _deny_opts(cmd, args, {"-o", "--option", "-c", "--config-file"})
+    p = _pos(args)
+    if not p or p[0] not in ("policy", "show", "depends", "rdepends", "search", "pkgnames", "showsrc", "madison"):
+        raise Denied("apt-cache 只允许 policy / show / depends / search")
+
+
+def _c_apt(cmd, args):
+    _deny_opts(cmd, args, {"-o", "--option", "-c", "--config-file"})
+    p = _pos(args)
+    if not p or p[0] not in ("list", "show", "policy", "search", "depends", "rdepends"):
+        raise Denied("apt 只允许 list / show / policy / search 查询")
+
+
+def _c_sshd(cmd, args):
+    if any(a not in ("-T", "-t") for a in args):
+        raise Denied("sshd 只允许 -T（显示生效配置）或 -t（测试配置）")
+
+
+def _c_chronyc(cmd, args):
+    opts = {"-n", "-v", "-4", "-6", "-a"}
+    p = []
+    for a in args:
+        if a in opts:
+            continue
+        if a.startswith("-"):
+            raise Denied("chronyc 不允许选项 %s" % a)
+        p.append(a)
+    if not p or p[0] not in ("tracking", "sources", "sourcestats", "activity", "ntpdata", "selectdata", "waitsync"):
+        raise Denied("chronyc 只允许 tracking / sources / sourcestats / activity / ntpdata")
+
+
 def _c_occtl(cmd, args):
     p = [a for a in args if a not in ("-j", "--json", "-n", "--no-pager")]
     if not p or p[0] != "show":
@@ -697,6 +770,9 @@ RO_COMMANDS = {
     "ss": _c_ss, "netstat": _c_simple(), "ip": _c_ip, "ping": _c_ping, "lsof": _c_lsof,
     "systemctl": _c_systemctl, "journalctl": _c_journalctl, "docker": _c_docker, "nginx": _c_nginx,
     "occtl": _c_occtl, "fail2ban-client": _c_fail2ban, "tailscale": _c_tailscale, "firewall-cmd": _c_firewall,
+    "passwd": _c_passwd, "dpkg": _c_dpkg, "dpkg-query": _c_dpkg_query,
+    "apt-get": _c_apt_get, "apt-cache": _c_apt_cache, "apt": _c_apt,
+    "sshd": _c_sshd, "chronyc": _c_chronyc,
     "dmesg": _c_dmesg, "timedatectl": _c_timectl, "hostnamectl": _c_timectl,
     "ls": _c_simple(), "du": _c_simple("--files0-from"), "stat": _c_simple(),
     "cat": _c_reader, "head": _c_reader, "tail": _c_tail, "wc": _c_reader, "grep": _c_grep, "egrep": _c_grep,

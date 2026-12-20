@@ -161,8 +161,16 @@ SRC="$TMP/monitor_agent.py"
 if [ -n "$OFFLINE_DIR" ]; then
   [ -f "$OFFLINE_DIR/monitor_agent.py" ] || die "离线目录里没有 monitor_agent.py：$OFFLINE_DIR"
   cp "$OFFLINE_DIR/monitor_agent.py" "$SRC"
+elif [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
+  # 自动推送已经把程序上传到本机；本地路径直接复制，不能交给 curl / wget 当 URL。
+  say "使用已上传的 Agent：$SOURCE"
+  cp "$SOURCE" "$SRC"
 else
   [ -n "$SOURCE" ] || SOURCE="$SERVER/agent/monitor_agent.py"
+  case "$SOURCE" in
+    http://*|https://*) ;;
+    *) die "Agent 来源不存在或不是 HTTP(S) 地址：$SOURCE" ;;
+  esac
   say "下载 Agent：$SOURCE"
   if command -v curl >/dev/null 2>&1; then
     if [ "$INSECURE" = "1" ]; then
@@ -180,7 +188,7 @@ else
     die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
   fi
 fi
-grep -q "MONITOR_AGENT" "$SRC" 2>/dev/null || grep -q "服务器监控 Agent" "$SRC" 2>/dev/null || die "下载的文件不像是 Agent 程序，请检查平台地址"
+grep -q "MONITOR_AGENT" "$SRC" 2>/dev/null || grep -q "服务器监控 Agent" "$SRC" 2>/dev/null || die "获取的文件不像是 Agent 程序，请检查平台地址或安装来源"
 "$PY" -m py_compile "$SRC" || die "Agent 程序无法运行（Python 版本过低或文件损坏）"
 
 mkdir -p "$PROGRAM_DIR" "$CONF_DIR" "$STATE_DIR" /var/log

@@ -182,7 +182,7 @@ def clean_account(d, cur=None):
     if not ref:
         raise ValidationError("请填写 API 密钥")
     if not clouds.valid_ref(ref):
-        raise ValidationError("凭据引用格式不对：只填引用（env:变量名 / file:/etc/monitor/cloud/xx.json / role: / demo:），不要填密钥本身")
+        raise ValidationError("凭据引用格式不对：只填引用（env:变量名 / file:/etc/opspulse/cloud/xx.json / role: / demo:），不要填密钥本身")
     if ref == "demo:" and not _demo_install():
         raise ValidationError("demo: 仅用于演示安装")
     if ref == "role:" and prov not in ("aliyun", "aws", "azure"):

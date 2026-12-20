@@ -4,6 +4,8 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 
 ## Suites
 
+The `v232_*` through `v248_*` suites additionally cover alert acknowledgement, AIOps and SLO, structured logs, configuration as code, custom reports, SNMPv3, restore drills, SCIM, HA, Trace / APM, multi-tenancy, telemetry, Agent log collection, enterprise integration and AI approval / AIOps AI handling (`v248_ai_workflow_test.py`).
+
 | Suite | Covers | Needs |
 |---|---|---|
 | `theme_test.py` | Interface styles: per-user preference API and validation, administrator default, sign-in page default, user choice wins, sidebar switch saved to the account, kept after reload, account page and branding select | Playwright + Chrome |
@@ -15,6 +17,8 @@ All suites run in a disposable sandbox (temporary database and folders, local po
 | `sched_test.py` | Security check scheduling | sandbox sshd |
 | `v215_test.py` | Security checks: baseline, Lynis, Trivy, exposure, KEV | sandbox sshd |
 | `install_test.py` | `deploy/install.sh` end to end (OS detection, Nginx / BT panel, certificates, upgrade, `--instance`, uninstall) | root, free ports 80 / 443, nginx |
+| `deploy_test.py` | `deploy/` scripts: `bash -n` syntax, `--help`, offline package contents and SHA-256, `get.sh` option checks and local-checkout mode (stubbed installer), `verify.sh` against a temporary SQLite database, a local HTTP stub and an external-database config | root, curl, python3; package / local-checkout cases also need git / systemctl |
+| `tools_test.py` | tool / dependency install & uninstall (2.48): GitHub redirect parsing and download, package-manager selection and apt / yum fallback, `pdftotext` / `reportlab` management, Lynis install/uninstall, Nmap install/uninstall, scan-node Trivy install/uninstall, OpenSCAP batch results and job meta, page buttons and route wiring (9 tests, all using stubs, no real pip / apt / GitHub / SSH) | — |
 | `ui214.py`, `ui215.py`, `ui216.py` | Console UI (sidebar, search, mobile, security pages, AI access page, English) | Playwright + Chrome, sandbox sshd |
 | `v218_test.py` | Big screens and tickets backend: layout validation, built-in screen data, group scope, share links (password, unlock cookie, forgery, password change, throttling, disabled, expiry, new address, disabled creator, redaction), ticket permissions and SLA, on-call, tickets from alerts, inbound API, signed webhook without echo, AI and agent tools (98 checks) | — |
 | `ui218.py` | Big screens in five schemes and at 4K / 1366×768 / ultrawide / portrait (fill, no scrolling), drag & drop editor, share-link password page, tickets, on-call, integration settings, English (27 checks) | Playwright + Chrome |

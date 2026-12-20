@@ -20,37 +20,46 @@ MAX_DEPTH = 5
 
 
 class Scope(object):
-    """What one user may see / manage. view / manage are sets of group ids (subgroups included)."""
+    """分组权限与租户边界的交集。tenant_id=0 是平台；只有平台管理员可跨租户。"""
 
-    def __init__(self, username, is_admin, all_view, view, manage, tree):
+    def __init__(self, username, is_admin, all_view, view, manage, tree, tenant_id=0):
         self.username, self.is_admin, self.all_view = username, is_admin, all_view
         self.view, self.manage, self.tree = view, manage, tree
+        self.tenant_id = int(tenant_id or 0)
+
+    @property
+    def platform_admin(self):
+        return self.is_admin and self.tenant_id == 0
 
     @property
     def everything(self):
-        return self.is_admin or self.all_view
+        """旧接口里的“平台内全量”语义；对象查询仍应优先使用 platform_admin 判断是否省略过滤。"""
+        return self.tenant_id == 0 and (self.is_admin or self.all_view)
 
     @property
     def is_manager(self):
         return self.is_admin or bool(self.manage)
 
+    def _tenant_ok(self, obj):
+        return self.platform_admin or int(obj.get("tenant_id") or 0) == self.tenant_id
+
     def sees_group(self, gid):
-        if self.everything:
-            return True
-        return gid in self.view
+        return self.is_admin or self.all_view or gid in self.view
 
     def sees(self, obj):
-        """obj: a server or site row (dict with group_id)."""
-        return self.everything or (obj.get("group_id") or 0) in self.view
+        """obj: a server or site row (dict with group_id and tenant_id)."""
+        return self._tenant_ok(obj) and (self.is_admin or self.all_view or (obj.get("group_id") or 0) in self.view)
 
     def manages_group(self, gid):
         return self.is_admin or (gid in self.manage)
 
     def manages(self, obj):
-        return self.is_admin or (obj.get("group_id") or 0) in self.manage
+        return self._tenant_ok(obj) and (self.is_admin or (obj.get("group_id") or 0) in self.manage)
 
     def summary(self):
-        return {"all": self.everything, "admin": self.is_admin, "view": sorted(self.view), "manage": sorted(self.manage)}
+        return {"all": self.is_admin or self.all_view, "admin": self.is_admin,
+                "platform_admin": self.platform_admin, "tenant_id": self.tenant_id,
+                "view": sorted(self.view), "manage": sorted(self.manage)}
 
 
 def list_groups(conn):
@@ -100,11 +109,12 @@ def depth(gid, by):
 
 def scope_for(conn, user):
     """user: dict with username and role (from the session)."""
+    row = conn.execute("SELECT all_groups, tenant_id FROM users WHERE username=?", (user["username"],)).fetchone()
+    tenant_id = int((row["tenant_id"] if row else user.get("tenant_id")) or 0)
     if user.get("role") == "admin":
-        return Scope(user["username"], True, True, set(), set(), None)
+        return Scope(user["username"], True, True, set(), set(), None, tenant_id)
     groups = list_groups(conn)
     ch = children_map(groups)
-    row = conn.execute("SELECT all_groups FROM users WHERE username=?", (user["username"],)).fetchone()
     view, manage = set(), set()
     for m in conn.execute("SELECT group_id, level FROM group_members WHERE username=?", (user["username"],)).fetchall():
         sub = descendants(m["group_id"], ch)
@@ -112,7 +122,7 @@ def scope_for(conn, user):
         if m["level"] == "manage":
             manage |= sub
     known = {g["id"] for g in groups}
-    return Scope(user["username"], False, bool(row and row["all_groups"]), view & known, manage & known, groups)
+    return Scope(user["username"], False, bool(row and row["all_groups"]), view & known, manage & known, groups, tenant_id)
 
 
 def visible_server_ids(conn, scope):
@@ -120,7 +130,7 @@ def visible_server_ids(conn, scope):
 
 
 def visible_site_ids(conn, scope):
-    return {r["id"] for r in conn.execute("SELECT id, group_id FROM sites").fetchall() if scope.sees(dict(r))}
+    return {r["id"] for r in conn.execute("SELECT id, group_id, tenant_id FROM sites").fetchall() if scope.sees(dict(r))}
 
 
 def target_visible(target, server_ids, site_ids):
@@ -179,11 +189,13 @@ def tree_view(conn, scope):
     """Groups the user can see, with path, counts, members (members only for groups the user manages)."""
     groups = list_groups(conn)
     p = paths(groups)
-    servers = mdb.list_servers(conn)
-    sites = [dict(r) for r in conn.execute("SELECT id, group_id FROM sites").fetchall()]
+    servers = [s for s in mdb.list_servers(conn) if scope.sees(s)]
+    sites = [dict(r) for r in conn.execute("SELECT id, group_id, tenant_id FROM sites").fetchall() if scope.sees(dict(r))]
     members = {}
-    for m in conn.execute("SELECT m.group_id, m.username, m.level, u.role, u.enabled FROM group_members m "
+    for m in conn.execute("SELECT m.group_id, m.username, m.level, u.role, u.enabled, u.tenant_id FROM group_members m "
                           "LEFT JOIN users u ON u.username = m.username ORDER BY m.username").fetchall():
+        if not scope.platform_admin and int(m["tenant_id"] or 0) != scope.tenant_id:
+            continue
         members.setdefault(m["group_id"], []).append({"username": m["username"], "level": m["level"],
                                                        "role": m["role"] or "", "enabled": m["enabled"]})
     ch = children_map(groups)

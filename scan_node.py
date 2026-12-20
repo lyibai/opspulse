@@ -7,6 +7,7 @@ temporary files under /tmp and, for "update", the Trivy database in <dir>/trivy-
 
 Requests: {"mode": "status"} | {"mode": "scan", "sbom": {...}, "kev": [...], "min_mem": MB, "max": N, "engine": E}
           {"mode": "update"} | {"mode": "kev", "urls": [...]}
+          {"mode": "install", "tool": "trivy"|"grype"} | {"mode": "uninstall", "tool": "trivy"|"grype"}
 Engines (1.6.2): "trivy" (default), "grype" (Anchore Grype, <dir>/grype + <dir>/grype-db), "both" (results merged by
 CVE + package), "auto" (whatever is present). Both read the same CycloneDX SBOM; nothing runs on the scanned server.
 Why: Trivy maps its 1.9 GB database into memory; on a 1.7 GB server that exhausted RAM (03/12/2026). The scan now
@@ -17,11 +18,15 @@ import ast
 import fcntl
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 DIR = sys.argv[1] if len(sys.argv) > 1 else "/opt/opspulse-sectools"
@@ -371,10 +376,147 @@ def kev(req):
     return {"error": "kev"}
 
 
+# ------------------------------------------------------------------ install / uninstall tools on the scan node
+UA = "opspulse-scan-node/1.0"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def latest_tag(repo, timeout=30):
+    """最新 release 标签（读取 /releases/latest 重定向，不依赖 GitHub API 配额）。"""
+    req = urllib.request.Request("https://github.com/%s/releases/latest" % repo, method="HEAD",
+                                 headers={"User-Agent": UA})
+    loc = ""
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout) as r:
+            loc = r.headers.get("Location") or r.geturl() or ""
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") or ""
+    m = re.search(r"/releases/tag/([^/?#]+)", loc or "")
+    if not m:
+        raise RuntimeError("无法解析最新版本（%s）" % (loc or "没有重定向"))
+    return m.group(1)
+
+
+def download(url, dst, timeout=900, retries=2):
+    part = dst + ".part"
+    last = None
+    for _ in range(max(1, retries)):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            total = 0
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                with open(part, "wb") as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > 600 * 1024 * 1024:
+                            raise RuntimeError("下载文件过大")
+                        f.write(chunk)
+            os.replace(part, dst)
+            return total
+        except Exception as e:
+            last = e
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+    raise RuntimeError("下载失败：%s（%s）" % (url, str(last)[:200]))
+
+
+def extract_binary(archive, name, dst):
+    """从 .tar.gz 中只取出名为 name 的普通文件到 dst（防目录穿越），返回是否找到。"""
+    with tarfile.open(archive, "r:gz") as tf:
+        for m in tf.getmembers():
+            if m.isfile() and os.path.basename(m.name) == name:
+                src = tf.extractfile(m)
+                if src is None:
+                    continue
+                with open(dst, "wb") as f:
+                    shutil.copyfileobj(src, f)
+                os.chmod(dst, 0o755)
+                return True
+    return False
+
+
+def _tool_url(tool):
+    arch = (platform.machine() or "").lower()
+    if tool == "trivy":
+        amap = {"x86_64": "64bit", "amd64": "64bit", "aarch64": "ARM64", "arm64": "ARM64",
+                "armv7l": "ARM", "armv6l": "ARM"}
+        tag = latest_tag("aquasecurity/trivy")
+        ver = tag[1:] if tag.startswith("v") else tag
+        return ("https://github.com/aquasecurity/trivy/releases/download/%s/trivy_%s_Linux-%s.tar.gz"
+                % (tag, ver, amap[arch]), TRIVY)
+    if tool == "grype":
+        amap = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+        tag = latest_tag("anchore/grype")
+        ver = tag[1:] if tag.startswith("v") else tag
+        return ("https://github.com/anchore/grype/releases/download/%s/grype_%s_linux_%s.tar.gz"
+                % (tag, ver, amap[arch]), GRYPE)
+    raise RuntimeError("unsupported tool")
+
+
+def install_tool(req):
+    """安装 / 重新安装 Trivy 或 Grype 二进制到扫描节点目录（不含漏洞库，漏洞库由 update 模式下载）。"""
+    tool = req.get("tool")
+    if tool not in ("trivy", "grype"):
+        return {"error": "unsupported", "detail": str(tool)}
+    arch = (platform.machine() or "").lower()
+    if tool == "trivy" and arch not in ("x86_64", "amd64", "aarch64", "arm64", "armv7l", "armv6l"):
+        return {"error": "unsupported", "detail": "当前架构 %s 没有对应的 Trivy 发布包" % arch}
+    if tool == "grype" and arch not in ("x86_64", "amd64", "aarch64", "arm64"):
+        return {"error": "unsupported", "detail": "当前架构 %s 没有对应的 Grype 发布包" % arch}
+    try:
+        url, dest = _tool_url(tool)
+        if not os.path.isdir(DIR):
+            os.makedirs(DIR)
+        tmp = tempfile.mkdtemp(prefix=".install-", dir=DIR)
+        try:
+            arc = os.path.join(tmp, "pkg.tar.gz")
+            download(url, arc)
+            new = "%s.new.%d" % (dest, os.getpid())
+            if not extract_binary(arc, tool, new):
+                return {"error": "extract", "detail": "压缩包中没有 %s 可执行文件" % tool}
+            os.replace(new, dest)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except urllib.error.HTTPError as e:
+        return {"error": "download", "detail": "HTTP %s" % e.code}
+    except Exception as e:
+        return {"error": "install", "detail": "%s: %s" % (type(e).__name__, str(e)[:200])}
+    return {"ok": True, "tool": tool, "dir": DIR,
+            "version": version() if tool == "trivy" else grype_version()}
+
+
+def uninstall_tool(req):
+    """删除扫描节点上的工具二进制及其漏洞库缓存。"""
+    tool = req.get("tool")
+    if tool not in ("trivy", "grype"):
+        return {"error": "unsupported", "detail": str(tool)}
+    paths = [TRIVY, CACHE] if tool == "trivy" else [GRYPE, GRYPE_CACHE]
+    for p in paths:
+        try:
+            if os.path.islink(p) or os.path.isfile(p):
+                os.remove(p)
+            elif os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError as e:
+            return {"error": "install", "detail": "无法删除 %s：%s" % (p, e)}
+    return {"ok": True, "tool": tool, "dir": DIR}
+
+
 def main():
     try:
         req = json.loads(sys.stdin.read() or "{}")
-        say({"status": status, "scan": scan, "update": update, "kev": kev}[req.get("mode", "status")](req))
+        say({"status": status, "scan": scan, "update": update, "kev": kev,
+             "install": install_tool, "uninstall": uninstall_tool}[req.get("mode", "status")](req))
     except Exception as e:                       # always answer in the protocol
         say({"error": "runner", "detail": "%s: %s" % (type(e).__name__, e)})
 

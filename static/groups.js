@@ -78,7 +78,7 @@ function groupForm(g, parent){
   const banned = g ? below(g.id) : new Set();
   const parents = G.list.filter(x=>!banned.has(x.id) && (M.isAdmin() || x.can_manage));
   const d = M.dialog({title: isNew ? '新建分组' : '编辑分组：' + g.path, html:`
-    <div class="field"><label for="g_name">名称</label><input class="input" id="g_name" maxlength="40" value="${esc(g ? g.name : '')}" placeholder="如 总部机房 / 生产车间 / UPS"></div>
+    <div class="field"><label for="g_name">名称</label><input class="input" id="g_name" maxlength="40" value="${esc(g ? g.name : '')}"></div>
     <div class="field"><label for="g_parent">上级分组</label><select class="input" id="g_parent">
       ${M.isAdmin() ? `<option value="">（顶级分组）</option>` : ''}
       ${parents.map(x=>`<option value="${x.id}" ${x.id === parent ? 'selected' : ''}>${esc(x.path)}</option>`).join('')}</select>
@@ -108,7 +108,7 @@ async function assignDialog(g){
       <span><b>${esc(name)}</b> <span class="muted mono">${esc(sub)}</span>${where(gid) ? `<span class="muted" style="margin-left:10px;font-size:12px">${esc(where(gid))}</span>` : ''}</span></label>`;
   const d = M.dialog({title:'设备与网站：' + g.path, wide:true, html:`
     <p class="muted" style="font-size:12.5px;margin-top:0">勾选要放进这个分组的服务器、设备和网站。勾选其他分组里的对象会把它移过来；取消勾选的会移到${g.parent_id ? '上级分组' : '“未分组”'}。</p>
-    <input class="input search" id="as_q" type="search" placeholder="筛选名称 / ID" style="margin-bottom:10px">
+    <input class="input search" id="as_q" type="search" style="margin-bottom:10px">
     <div class="grp">服务器与设备（${servers.length}）</div>
     <div class="assign-list" id="as_srv">${servers.map(s=>row('server', s.id, s.name, s.id + ' · ' + (CT[s.conn_type] || s.conn_type), s.group_id)).join('') || '<div class="empty">没有可调整的服务器</div>'}</div>
     <div class="grp">网站（${sites.length}）</div>

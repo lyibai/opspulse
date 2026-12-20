@@ -1,0 +1,35 @@
+[Unit]
+Description=OpsPulse OTLP gRPC receiver
+After=network-online.target
+Wants=network-online.target
+# 安全说明：默认仅监听 127.0.0.1:4317。远程接入时，请使用 Nginx gRPC 反向代理和/或防火墙
+# 限制可信来源，并配置 MONITOR_OTLP_GRPC_TLS_CERT / MONITOR_OTLP_GRPC_TLS_KEY；不要将无 TLS 的
+# 4317 直接暴露到公网。安装依赖（在代码或发布包目录执行）：python3 -m pip install -r deploy/requirements-otlp.txt
+# 安装目录不是 /opt/opspulse，或使用 --instance 安装时，请同时修改 WorkingDirectory、EnvironmentFile 与 ExecStart。
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/opspulse
+EnvironmentFile=-/etc/opspulse/monitor.env
+Environment=PYTHONUNBUFFERED=1
+Environment=MONITOR_OTLP_GRPC_HOST=127.0.0.1
+Environment=MONITOR_OTLP_GRPC_PORT=4317
+Environment=MONITOR_OTLP_GRPC_WORKERS=8
+ExecStart=/usr/bin/python3 /opt/opspulse/otlpgrpc.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
