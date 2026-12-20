@@ -1370,3 +1370,42 @@ body[data-page="ai"] .content{padding-bottom:16px}
   .aid-compose textarea{font-size:16px;min-height:42px}
   .aid-compose .btn{min-height:42px;padding:0 14px}
 }
+
+/* ===== 2.48 AI 维护提醒、待审批中心、忽略问题 ===== */
+.ai-maint[hidden]{display:none!important}
+.ai-maint{display:flex;flex-direction:column;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border);background:var(--panel2);flex-shrink:0}
+.ai-maint-item{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 10px;border:1px solid var(--border);border-radius:8px;
+  background:var(--panel);font-size:12.5px;line-height:1.5}
+.ai-maint-item.warn{border-color:var(--warn,#d29922)}
+.ai-maint-item.active{border-color:var(--info,#4c9dff)}
+.ai-maint-txt{flex:1;min-width:180px;overflow-wrap:anywhere}
+.ai-maint-act{display:flex;gap:6px;flex-wrap:wrap}
+.ai-maint-act .btn{min-height:32px}
+.ap-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}
+.ap-bar[hidden]{display:none!important}
+.ap-bar-acts{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.ap-list{display:flex;flex-direction:column;gap:8px}
+.ap-h{font-size:13px;margin:8px 0 0;color:var(--text2)}
+.ap-item{display:flex;gap:10px;align-items:flex-start}
+.ap-item.picked{border-color:var(--accent)}
+.ap-item.fix{border-left:3px solid var(--info,#4c9dff)}
+.ap-check{flex:0 0 auto;padding-top:4px}
+.ap-check input{width:18px;height:18px}
+.ap-main{flex:1;min-width:0}
+.ap-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px}
+.ap-head .sub{margin-left:auto}
+.ap-args{font-size:12px;overflow-wrap:anywhere;background:var(--panel2);border:1px solid var(--border);border-radius:6px;padding:6px 8px;white-space:pre-wrap}
+.ap-acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.ap-acts .btn{min-height:32px}
+.ai-bulk-pick{font-size:12.5px;line-height:1.7;max-height:160px;overflow:auto}
+.sec-find.ignored{opacity:.82}
+@media (max-width:820px){
+  .ai-maint{padding:6px 10px}
+  .ai-maint-act{flex-basis:100%}
+  .ai-maint-act .btn{flex:1;min-height:38px;justify-content:center}
+  .ap-bar-acts{width:100%;margin-left:0}
+  .ap-bar-acts .btn{flex:1;min-height:38px;justify-content:center}
+  .ap-acts .btn{flex:1;min-height:38px;justify-content:center}
+  .ap-item{gap:8px;padding:9px}
+  .sec-acts{flex-wrap:wrap}
+}

@@ -230,6 +230,10 @@ def init_db():
         c.execute("ALTER TABLE ai_actions ADD COLUMN args TEXT NOT NULL DEFAULT ''")
     import aigrants                                            # 1.6.2: "confirm once" grants
     aigrants.ensure_schema(c)
+    c.execute("""CREATE TABLE IF NOT EXISTS ai_maint (
+        chat_id TEXT NOT NULL, server_id TEXT NOT NULL, window_id INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT '', by_user TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL,
+        PRIMARY KEY(chat_id, server_id))""")
     c.execute("""CREATE TABLE IF NOT EXISTS uploads (
         id TEXT PRIMARY KEY, username TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL,
         received INTEGER NOT NULL DEFAULT 0, sha256 TEXT NOT NULL DEFAULT '', dir TEXT NOT NULL,
