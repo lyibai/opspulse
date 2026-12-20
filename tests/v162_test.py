@@ -117,7 +117,7 @@ class FakeModel(object):
     def __init__(self):
         self.queue, self.seen = [], []
 
-    def __call__(self, profile, msgs, tools):
+    def __call__(self, profile, msgs, tools, on_delta=None):
         self.seen.append(msgs)
         step = self.queue.pop(0) if self.queue else {"content": "好的。"}
         if "tool" in step:

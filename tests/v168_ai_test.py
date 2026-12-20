@@ -72,7 +72,7 @@ class FakeModel(object):
     def __init__(self):
         self.queue, self.seen = [], []
 
-    def __call__(self, profile, msgs, tools):
+    def __call__(self, profile, msgs, tools, on_delta=None):
         self.seen.append((profile.get("id"), msgs, tools))
         step = self.queue.pop(0) if self.queue else {"content": "好的。"}
         if isinstance(step, Exception):
@@ -262,7 +262,7 @@ def main():
             active="aaaa0001", fallback="bbbb0002")
     ai.active_profile = orig_active
 
-    def flaky(profile, msgs, tools):
+    def flaky(profile, msgs, tools, on_delta=None):
         if profile["id"] == "aaaa0001":
             raise ai.AIError("无法连接模型接口：timed out")
         return {"content": "备用模型回答。"}, {}

@@ -424,7 +424,7 @@ async function refreshChat(scroll){
   }
   renderMain(scroll);
   markSpeakUI();
-  if(A.data.status === 'running') schedule();
+  if(A.data.status === 'running') schedule((A.data.items || []).some(x=>x.partial) ? 500 : 1200);   // 2.50: answer being written
   else if(A.data.status === 'waiting') schedule(4000);     // 1.6.8: approved elsewhere (pending list, another approver)
   { const c = A.chats.find(x=>x.id === A.cur); if(c && c.status !== A.data.status){ c.status = A.data.status; renderList(); } }
 }

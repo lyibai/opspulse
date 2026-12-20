@@ -31,8 +31,9 @@ import reports
 import sites
 import licensing
 import monitor_db as mdb
+import tuning
 
-INTERVAL = 300      # seconds between scheduled cycles
+INTERVAL = tuning.DEFAULTS["collect_interval"]   # 2.50: default; the live value comes from tuning (UI)
 POLL = 5            # how often to check for a "collect now" request
 MAX_WORKERS = 8     # minimum pool size; 1.7.0: grows with the number of objects (see worker_count)
 MAX_POOL = 96       # upper bound of the automatic pool size
@@ -166,6 +167,8 @@ def parse_remote(text):
             idle = (b[3] + b[4]) - (a[3] + a[4])
             data["cpu_pct"] = round(max(0.0, min(100.0, (1 - idle / dt) * 100)), 1)
             data["cpu_iowait"] = round(max(0.0, (b[4] - a[4]) / dt * 100), 1)
+            data["cpu_now"] = data["cpu_pct"]                       # 2.50: 1-second value; the average is set in add_rates
+            data["cpu_ticks"] = [sum(b), b[3] + b[4]]               # cumulative jiffies (total, idle + iowait)
 
     # network: cumulative bytes of physical-looking interfaces (virtual ones would double count)
     rx = tx = 0
@@ -255,6 +258,9 @@ def watch_script(server):
     return "\n".join(lines) + "\n"
 
 
+SSH_REUSE = [0]                     # 2.50: idle seconds to keep SSH connections for reuse, 0 = off (set each cycle)
+
+
 def ssh_collect(server):
     """Run the remote collector on one server and parse its output."""
     script = REMOTE_SCRIPT.replace('echo "@@END@@"', watch_script(server) + 'echo "@@END@@"')
@@ -263,7 +269,7 @@ def ssh_collect(server):
     else:
         encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
         remote_cmd = "echo %s | base64 -d | /bin/bash" % encoded
-        rc, out, err = mdb.run(mdb.ssh_cmd(server, remote_cmd), timeout=collect_timeout())
+        rc, out, err = mdb.run(mdb.ssh_cmd(server, remote_cmd, reuse=SSH_REUSE[0]), timeout=collect_timeout())
     data = parse_remote(out)
     if data:
         return True, data, None
@@ -376,7 +382,7 @@ def parse_windows(out, server):
 def win_collect(server):
     names = mdb.watch_of(server)["services"]
     script = WIN_SCRIPT.replace("__WATCH__", ",".join("'%s'" % n.replace("'", "") for n in names))
-    rc, out, err = mdb.run_input(mdb.ssh_cmd(server, mdb.PS_STDIN), script.encode("utf-8"), timeout=collect_timeout())
+    rc, out, err = mdb.run_input(mdb.ssh_cmd(server, mdb.PS_STDIN, reuse=SSH_REUSE[0]), script.encode("utf-8"), timeout=collect_timeout())
     data = parse_windows(out, server)
     if data:
         return True, data, None
@@ -400,6 +406,8 @@ def due_servers():
     """Enabled hosts to poll this round; pushed agents write their own snapshots, so they are not dispatched."""
     conn = mdb.connect()
     try:
+        tune = tuning.load(conn)                        # 2.50: SSH connection reuse is read once per round
+        SSH_REUSE[0] = int(tune["ssh_persist"]) if tune["ssh_reuse"] else 0
         servers = mdb.list_servers(conn, enabled_only=True)
         servers = licensing.allowed(servers, conn)
         modes = hostagent.modes(conn) if any(s["conn_type"] == "agent" for s in servers) else {}
@@ -437,11 +445,15 @@ def write_results(results):
     """results: [(server, ts, (ok, data, error))] - one transaction per batch (1.7.0)."""
     if not results:
         return
+    try:
+        cpu_mode = tuning.load()["cpu_mode"]            # 2.50: CPU averaged over the interval unless switched off
+    except Exception:
+        cpu_mode = "avg"
     conn = mdb.connect()
     c = conn.cursor()
     for s, ts, (ok, data, error) in results:
         if ok and data:
-            add_rates(c, s["id"], ts, data)
+            add_rates(c, s["id"], ts, data, cpu_mode)
             if data.get("kind") == "device":
                 snmp_probe.grade(data)
         c.execute("INSERT INTO snapshots(ts, server_id, ok, data, error, m) VALUES(?,?,?,?,?,?)",
@@ -554,10 +566,24 @@ def collect_all():
     SCHED.wait_round()
 
 
-def add_rates(c, sid, ts, data):
+def cpu_average(prev, data):
+    """2.50: average CPU usage between two snapshots from cumulative /proc/stat jiffies; None when not computable
+    (first sample, counters reset after a reboot, or a gap longer than an hour)."""
+    a, b = prev.get("cpu_ticks"), data.get("cpu_ticks")
+    try:
+        dt, didle = float(b[0]) - float(a[0]), float(b[1]) - float(a[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    if dt <= 0 or didle < 0 or didle > dt:
+        return None
+    return round(max(0.0, min(100.0, (1 - didle / dt) * 100)), 1)
+
+
+def add_rates(c, sid, ts, data, cpu_mode=None):
     """Network throughput (bytes/s) from the previous successful snapshot of the same server;
-    v2.10: also per interface for network devices (in_bps / out_bps, bytes per second)."""
-    if "net_rx_bytes" not in data and not data.get("ifs") and not data.get("items"):
+    v2.10: also per interface for network devices (in_bps / out_bps, bytes per second);
+    2.50: CPU usage averaged over the whole interval (cpu_mode "avg"), the 1-second value stays in cpu_now."""
+    if "net_rx_bytes" not in data and not data.get("ifs") and not data.get("items") and not data.get("cpu_ticks"):
         return
     row = c.execute("SELECT ts, data FROM snapshots WHERE server_id=? AND ok=1 ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
     if not row:
@@ -569,6 +595,18 @@ def add_rates(c, sid, ts, data):
     dt = ts - row["ts"]
     if not (0 < dt <= 3600):
         return
+    if data.get("cpu_ticks"):
+        if cpu_mode is None:
+            try:
+                cpu_mode = tuning.load()["cpu_mode"]
+            except Exception:
+                cpu_mode = "avg"
+        avg = cpu_average(prev, data) if cpu_mode == "avg" else None
+        if avg is not None:
+            if data.get("cpu_pct") is not None:
+                data.setdefault("cpu_now", data["cpu_pct"])
+            data["cpu_pct"] = avg
+            data["cpu_avg"] = 1
     if data.get("items") and prev.get("items"):                       # v2.12 template counters
         snmp_probe.add_counter_rates(prev, data, dt)
     if data.get("ifs") and prev.get("ifs"):
@@ -642,6 +680,7 @@ def maintain_traces(now=None, evaluate_rules=False):
 def loop():
     """1.7.0 async rounds (Scheduler) combined with 2.40 HA lease, 2.47 trace maintenance and 2.36 custom reports."""
     last, open_round, last_flush, last_trace_rules = 0, False, 0, 0
+    interval, interval_at = INTERVAL, 0
     node = ha.CollectorHA()                               # 2.40: 主备。同一批对象只由持租约的节点采集
     try:
         while True:
@@ -665,8 +704,14 @@ def loop():
                     print("trace alerts: %d event(s)" % len(events), flush=True)
             except Exception as e:
                 print("trace maintenance error:", e, flush=True)
+            if now - interval_at >= 30:                   # 2.50: the cycle length is chosen in the UI (tuning)
+                try:
+                    interval = tuning.collect_interval()
+                except Exception as e:
+                    print("tuning read error:", e, flush=True)
+                interval_at = now
             forced = collect_requested(int(last))
-            if not open_round and (now - last >= INTERVAL or forced):
+            if not open_round and (now - last >= interval or forced):
                 last = time.time()
                 try:
                     n, skipped = SCHED.start_round(forced=forced)
@@ -681,7 +726,7 @@ def loop():
                     SCHED.flush()
                 except Exception as e:
                     print("write error:", e, flush=True)
-            if open_round and (SCHED.round_finished() or time.time() - last >= INTERVAL * 0.9):
+            if open_round and (SCHED.round_finished() or time.time() - last >= interval * 0.9):
                 open_round = False
                 try:
                     SCHED.flush()
@@ -722,5 +767,5 @@ if __name__ == "__main__":
     import demo
     if demo.DEMO:                                       # 1.4.1: demo installation, simulated data only
         demo.loop()
-    print("collector started, interval=%ds" % INTERVAL, flush=True)
+    print("collector started, interval=%ds" % tuning.collect_interval(), flush=True)
     loop()

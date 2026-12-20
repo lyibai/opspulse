@@ -24,6 +24,7 @@ import time
 import zipfile
 
 import alerts
+import tuning
 import monitor_db as mdb
 
 SECRET_KEY = re.compile(r"(pass|passwd|password|secret|token|hash|key|credential|snmp|community|"
@@ -256,7 +257,7 @@ def prometheus(conn, now=None):
         last_cycle = int(mdb.get_meta(conn, "last_cycle") or 0)
     except (TypeError, ValueError):
         last_cycle = 0
-    collector_up = int(bool(last_cycle and 0 <= now - last_cycle <= alerts.STALE_AFTER))
+    collector_up = int(bool(last_cycle and 0 <= now - last_cycle <= tuning.stale_after()))
     servers = int(conn.execute("SELECT COUNT(*) FROM servers WHERE enabled=1").fetchone()[0])
     sites = int(conn.execute("SELECT COUNT(*) FROM sites WHERE enabled=1").fetchone()[0])
     levels = {"crit": 0, "warn": 0}
