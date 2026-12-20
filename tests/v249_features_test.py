@@ -4,6 +4,7 @@
 Run: python3 -W ignore tests/v249_features_test.py"""
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -161,6 +162,12 @@ def main():
           'data-state="ignore"' in secjs and "恢复评分" in secjs and "忽略 / 恢复记录" in secjs
           and "已忽略（不参与评分" in secjs and "ignored" in web and "sec_ignore_log" in open(
               os.path.join(ROOT, "secscan.py"), encoding="utf-8").read(), "")
+    m = re.search(r"const ROUTES\s*=\s*\{(.*?)\n\};", appjs, re.S)
+    route_keys = re.findall(r"(?:^|\s)([a-z0-9]+):\{title", m.group(1) if m else "")
+    view_keys = set(re.findall(r'id="view-([a-z0-9]+)"', idx))
+    missing_views = [k for k in route_keys if k not in view_keys]
+    check("所有前端路由都有对应视图容器（防止切换页面空指针卡死）",
+          bool(route_keys) and not missing_views and "if(v) v.hidden" in appjs, missing_views)
 
     n = sum(RESULTS)
     print("\n%d/%d passed" % (n, len(RESULTS)))
