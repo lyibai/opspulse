@@ -29,6 +29,8 @@ DEFAULTS = {
     "ai_stream": True,                # AI 助手边生成边显示（服务商不支持时自动退回整段返回）
     "forecast": {"enabled": True, "days": 7},                     # 磁盘写满预测：预计少于 N 天时提醒
     "anomaly": {"enabled": True, "sigma": 3.0, "min_delta": 15},   # 偏离 7 天同时段基线 N 倍标准差且至少相差 M 个百分点
+    # 2.51.2: 短时突增。N 分钟内 CPU / 内存 / 磁盘使用率上升超过对应百分点（CPU、内存要连续两次采集都偏高）
+    "surge": {"enabled": True, "minutes": 30, "cpu": 40, "mem": 25, "disk": 5},
     "db_watch": {"enabled": True, "sigma": 3.0, "ratio": 2.0, "hours": 6},   # 2.51: 数据库偏离基线、锁累积、连接数用满预测
     # 2.51: 设备基线。各类 auto = 监控里有这类设备时自动启用；expose = 管理口明文协议探测（主动连接，默认关闭）
     "devbase": {"enabled": True, "network": "auto", "firewall": "auto", "vpn": "auto", "web": "auto", "camera": "auto",
@@ -125,6 +127,15 @@ def clean(cur, d):
             t["anomaly"]["sigma"] = _float(a["sigma"], 1.5, 10, "异常判定倍数")
         if "min_delta" in a:
             t["anomaly"]["min_delta"] = _int(a["min_delta"], 1, 100, "异常最小幅度")
+    x = d.get("surge")
+    if isinstance(x, dict):
+        if "enabled" in x:
+            t["surge"]["enabled"] = _bool(x["enabled"])
+        if "minutes" in x:
+            t["surge"]["minutes"] = _int(x["minutes"], 10, 180, "突增检测时间窗")
+        for k, label in (("cpu", "CPU 突增幅度"), ("mem", "内存突增幅度"), ("disk", "磁盘突增幅度")):
+            if k in x:
+                t["surge"][k] = _int(x[k], 1, 100, label)
     x = d.get("db_watch")
     if isinstance(x, dict):
         if "enabled" in x:

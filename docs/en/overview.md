@@ -2,7 +2,7 @@
 
 OpsPulse is a self-hosted operations monitoring platform: it monitors servers, network and facility devices, databases, cloud resources and websites, finds security problems and helps fix them, with a built-in AI assistant, big screens and a digital twin. Developer: [Lyibai.com](https://lyibai.com).
 
-The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.51.1, the same on all three product lines.
+The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.51.2, the same on all three product lines.
 
 ![Global operations screen](../images/en-screen-global.webp)
 

@@ -142,6 +142,8 @@ def lock_chain(server, use_cache=True):
     out["trx"] = trx or []
     out["root"] = _roots(out["waits"])
     with _LOCK:
+        for k in [k for k, v in _CACHE.items() if now - v.get("ts", 0) > 3600]:
+            _CACHE.pop(k, None)                   # 2.51.2：已删除或不再查看的设备不常驻内存
         _CACHE[key] = out
     return out
 

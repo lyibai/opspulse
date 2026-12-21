@@ -1143,8 +1143,8 @@ def _scheduler_loop():
     while True:
         try:
             scheduler_tick()
-        except Exception:
-            pass
+        except Exception as e:                       # 2.51.2：定时发现出错要留日志，不能静默
+            print("discovery scheduler:", type(e).__name__, e, flush=True)
         time.sleep(300)
 
 

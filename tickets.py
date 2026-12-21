@@ -217,6 +217,9 @@ def authenticate(conn, header, ip=""):
         pass
     now = int(time.time())
     with _lock:
+        if len(_calls) > 256:                     # 2.51.2：清掉早已过窗口的计数
+            for k in [k for k, v in _calls.items() if now - v[0] > 120]:
+                _calls.pop(k, None)
         w = _calls.get(i["token_id"])
         if not w or now - w[0] >= 60:
             w = _calls[i["token_id"]] = [now, 0]
