@@ -80,6 +80,15 @@ def invalidate():
     importlib.invalidate_caches()
 
 
+def _font_guess():
+    """2.50.3：只看字体文件在不在，不加载字体（加载大号中文字体要几秒，首次打开安全检查页会卡）。"""
+    paths = ([os.environ.get(FONT_ENV)] if os.environ.get(FONT_ENV) else []) + CANDIDATES
+    for path in paths:
+        if path and os.path.isfile(path):
+            return {"name": FONT_NAME, "embedded": True, "source": os.path.basename(path)}
+    return {"name": "STSong-Light", "embedded": False, "source": "内置 CID 字体"}
+
+
 def status():
     """给控制台用：能不能出 PDF、用的是哪个字体。"""
     try:
@@ -87,7 +96,7 @@ def status():
     except PdfUnavailable as e:
         return {"available": False, "message": str(e), "font": "", "embedded": False}
     with LOCK:
-        f = _register_font()
+        f = dict(FONT) if FONT else _font_guess()        # 已生成过 PDF 时用实际注册的字体
     note = "" if f["embedded"] else "未找到可嵌入的中文字体，已退化为内置 CID 字体（依赖阅读器自带中文字体）；" \
                                     "可用环境变量 %s 指定 .ttf/.ttc 字体文件" % FONT_ENV
     return {"available": True, "message": note, "font": f["source"], "embedded": f["embedded"]}

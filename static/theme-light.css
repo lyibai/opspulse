@@ -291,3 +291,7 @@ html[data-theme="light"] .sys-link{background:rgba(255,255,255,.6);border-color:
 /* v2.17.2 AI 附件 */
 html[data-theme="light"] .ai-fchip{background:rgba(255,255,255,.75);border-color:rgba(148,163,184,.45)}
 html[data-theme="light"] .ai-fchip.sm{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4)}
+/* 2.50.3：AI 大管家抽屉原来用 .74 透明度且无模糊，底下页面透出来看不清；改为接近不透明并加模糊 */
+html[data-theme="light"] .aid{background:rgba(255,255,255,.97);backdrop-filter:blur(24px) saturate(1.15);-webkit-backdrop-filter:blur(24px) saturate(1.15);border-left:1px solid var(--glass-border);box-shadow:-14px 0 42px rgba(72,104,162,.22)}
+html[data-theme="light"] .aid-head,html[data-theme="light"] .aid-compose{background:rgba(255,255,255,.98)}
+html[data-theme="light"] .aid-msg.ai{background:rgba(236,242,250,.95)}

@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -186,10 +187,21 @@ def manage_reportlab(action):
     return {"ok": True, "msg": "PDF 报表依赖（reportlab）已卸载"}
 
 
+_PDFTOTEXT = {"ts": 0, "path": None, "v": None}
+
+
 def pdftotext_status():
     b = shutil.which("pdftotext")
     if not b:
         return {"present": False, "version": "", "path": ""}
+    if _PDFTOTEXT["path"] == b and time.time() - _PDFTOTEXT["ts"] < 600:      # 2.50.3：10 分钟内不重复启动进程
+        return {"present": True, "version": _PDFTOTEXT["v"], "path": b}
+    st = _pdftotext_probe(b)
+    _PDFTOTEXT.update(ts=time.time(), path=b, v=st["version"])
+    return st
+
+
+def _pdftotext_probe(b):
     ver = ""
     rc, out = _run([b, "-v"], timeout=15)
     m = re.search(r"pdftotext version ([^\s]+)", out or "", re.I)
