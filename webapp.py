@@ -38,6 +38,7 @@ import ai
 import aiops
 import autoai
 import alerts
+import analysis
 import apicache
 import baseline
 import branding
@@ -742,49 +743,78 @@ def get_trend(q, scope=None):
     return out
 
 
-def _trend_summary_all(start, end, now):
-    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page)."""
+def _analysis_objects(conn, scope):
+    servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+    sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled, tenant_id FROM sites ORDER BY id")]
+    if scope is not None:
+        sites = [x for x in sites if scope.sees(x)]
+    gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
+    return servers, sites, gnames
+
+
+def _scope_key(scope):
+    """2.52: the analysis summary depends on which objects a user sees; users with the same view share one result."""
+    if scope is None or (scope.platform_admin or (scope.tenant_id == 0 and scope.all_view)):
+        return "all"
+    if scope.is_admin or scope.all_view:
+        return "t%d:all" % scope.tenant_id
+    return "t%d:%s" % (scope.tenant_id, ",".join(str(g) for g in sorted(scope.view)))
+
+
+def _raw_source(now):
+    """2.52: per-object rollups of every object for a span, computed once per 5-minute-aligned span and shared by all
+    users; analysis.summarize filters them to the objects each user sees."""
+    def source(kind, a, b):
+        def calc():
+            conn = mdb.connect()
+            try:
+                cfg = storage.current(conn)
+                if kind == "s":
+                    ids = [s["id"] for s in mdb.list_servers(conn)]
+                else:
+                    ids = [str(r["id"]) for r in conn.execute("SELECT id FROM sites")]
+                return rollup.summary_raw(conn, kind, ids, a, b, now, cfg)
+            finally:
+                conn.close()
+        return apicache.get("rsum:%s:%d:%d" % (kind, a // 300 * 300, (b + 299) // 300 * 300), SUMMARY_TTL, calc)
+    return source
+
+
+def _summary(start, end, now, scope, compare=True):
     conn = mdb.connect()
     try:
         cfg = storage.current(conn)
-        servers = mdb.list_servers(conn)
-        sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled, tenant_id FROM sites ORDER BY id")]
-        gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
-        ss = rollup.summary(conn, "s", [s["id"] for s in servers], start, end, now, cfg)
-        ws = rollup.summary(conn, "w", [str(x["id"]) for x in sites], start, end, now, cfg)
-        alerts = _alert_counts(conn, start, end)
-        oldest = rollup.oldest(conn)
+        servers, sites, gnames = _analysis_objects(conn, scope)
+        return analysis.summarize(conn, servers, sites, gnames, start, end, now, cfg, compare=compare,
+                                  source=_raw_source(now))
     finally:
         conn.close()
-    none = {"n": 0, "av": None, "v": {}}
-    return {"from": start, "to": end, "oldest": oldest, "fy_start": cfg["fy_start"],
-            "servers": [dict(ss.get(s["id"]) or none, id=s["id"], name=s["name"], enabled=bool(s.get("enabled", 1)),
-                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}),
-                             _g=s.get("group_id"), _t=int(s.get("tenant_id") or 0))
-                        for s in servers],
-            "sites": [dict(ws.get(str(x["id"])) or none, id=x["id"], name=x["name"], url=x["url"], enabled=bool(x["enabled"]),
-                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}),
-                           _g=x.get("group_id"), _t=int(x.get("tenant_id") or 0))
-                      for x in sites]}
 
 
 def get_trend_summary(q, scope=None):
     """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page).
-    1.7.0: computed once per 5-minute-aligned span for everyone and filtered per user."""
+    1.7.0: computed once per 5-minute-aligned span and shared by users with the same view.
+    2.52: with the previous span of the same length, incident handling (MTTR / MTTA), daily availability, groups and
+    insights - see analysis.py."""
     now = int(time.time())
     start, end = _span(q, now)
+    compare = q.get("compare") != "0"
     a, b = start // 300 * 300, (end + 299) // 300 * 300
-    full = apicache.get("summary:%d:%d" % (a, b), SUMMARY_TTL, lambda: _trend_summary_all(start, end, now))
-    strip = lambda x: {k: v for k, v in x.items() if k not in ("_g", "_t")}          # noqa: E731
-    out = dict(full)
-    out["servers"] = [strip(x) for x in full["servers"]
-                      if scope is None or scope.sees({"group_id": x["_g"], "tenant_id": x["_t"]})]
-    out["sites"] = [strip(x) for x in full["sites"]
-                    if scope is None or scope.sees({"group_id": x["_g"], "tenant_id": x["_t"]})]
-    return out
+    key = "summary:%d:%d:%d:%s" % (a, b, int(compare), _scope_key(scope))
+    return apicache.get(key, SUMMARY_TTL, lambda: _summary(start, end, now, scope, compare))
 
 
-ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+def ai_analysis(start, end, scope=None):
+    """2.52: the analysis page's data for “AI 分析” (same numbers as the page, compacted)."""
+    now = int(time.time())
+    end = min(int(end), now + 60)
+    start = max(int(start), end - 11 * 366 * 86400)
+    if start >= end:
+        return {"error": "时间范围无效"}
+    return analysis.ai_brief(_summary(start, end, now, scope))
+
+
+ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope), analysis=ai_analysis)
 screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 twin.register(latest=lambda scope=None: get_latest(scope))
 
@@ -7268,8 +7298,11 @@ agentapi.register(config=apply_config, scan=agent_scan)
 
 
 def watchdog():
-    """Every minute: notify if the collector has stopped producing data (it cannot report itself)."""
+    """Every minute: notify if the collector has stopped producing data (it cannot report itself).
+    2.52: with several web replicas only the holder of the web_tasks lease runs the shared jobs (checks, AI
+    inspections, notifications, log rules); local file cleanup still runs on every replica."""
     n = 0
+    leader = ha.Leader("web_tasks", 150)
     while True:
         time.sleep(60)
         n += 1
@@ -7279,6 +7312,8 @@ def watchdog():
                 uploads.cleanup()
             except Exception as e:
                 print("upload cleanup error:", e, flush=True)
+        if not leader.held():
+            continue
         try:
             alerts.watchdog_check()
         except Exception as e:

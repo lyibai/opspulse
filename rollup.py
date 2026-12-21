@@ -364,20 +364,43 @@ def series(conn, kind, obj, start, end, now, cfg, res=None):
     return {"res": res, "points": pts}
 
 
-def summary(conn, kind, ids, start, end, now, cfg):
-    """Per object over the whole span: availability, average and peak per field."""
-    res = DAY if end - start > 92 * DAY else HOUR
-    if start < now - cfg["hourly_days"] * DAY:
-        res = DAY
-    per = {}
-    for (obj, _ts), a in _collect(conn, kind, [str(i) for i in ids], start, end, res).items():
+def summary_raw(conn, kind, ids, start, end, now, cfg):
+    """2.52: per object over the whole span plus {(local midnight, object): [samples, successful]} from the same buckets.
+    The scale lines cache this once for all objects and filter it per user (analysis.summarize(source=...))."""
+    # 2.52: totals per object and per day only, so whole days come from the daily summaries (the edges from the hourly
+    # ones and the raw samples, as in _collect) - the same numbers with far fewer rows read.
+    per, pday = {}, {}
+    for (obj, _ts), a in _collect(conn, kind, [str(i) for i in ids], start, end, DAY).items():
         t = per.get(obj)
         if t is None:
             t = per[obj] = Acc()
         t.add_summary(a.n, a.ok, a.values())
+        c = pday.setdefault((_ts, obj), [0, 0])
+        c[0] += a.n
+        c[1] += a.ok
     out = {}
     for obj, a in per.items():
         out[obj] = {"n": a.n, "av": round(100.0 * a.ok / a.n, 3) if a.n else None, "v": a.values()}
+    return out, pday
+
+
+def add_days(days, pday, objs=None):
+    """2.52: fold summary_raw's per-object day counts into {local midnight: [samples, successful, objects with failures]}."""
+    for (d, obj), (n, ok) in pday.items():
+        if objs is not None and obj not in objs:
+            continue
+        c = days.setdefault(d, [0, 0, 0])
+        c[0] += n
+        c[1] += ok
+        c[2] += 1 if ok < n else 0
+
+
+def summary(conn, kind, ids, start, end, now, cfg, days=None):
+    """Per object over the whole span: availability, average and peak per field.
+    days (2.52): a dict to fill with {local midnight: [samples, successful, objects with failures]} from the same buckets."""
+    out, pday = summary_raw(conn, kind, ids, start, end, now, cfg)
+    if days is not None:
+        add_days(days, pday)
     return out
 
 

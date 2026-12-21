@@ -1769,6 +1769,12 @@ def context_data(ctx, scope=None):
         return tool_data("server_status", {"server_id": ctx[7:]}, scope)
     if ctx == "history":
         return tool_data("alert_history", {"days": 7}, scope)
+    if ctx.startswith("analysis:") and "analysis" in PROVIDERS:     # 2.52: 运行分析 · AI 分析，analysis:<from>-<to>
+        a, _, b = ctx[9:].partition("-")
+        try:
+            return PROVIDERS["analysis"](int(a), int(b), scope)
+        except (TypeError, ValueError):
+            return {"error": "时间范围无效"}
     if ctx == "security":
         return tool_data("security_baseline", {}, scope)
     if ctx.startswith("secfix:"):                       # secfix:<asset>|<finding key>

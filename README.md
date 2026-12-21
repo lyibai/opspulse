@@ -4,7 +4,7 @@
 
 A self-hosted, AI-native operations monitoring platform: servers, network and facility devices, databases, multi-cloud resources and websites in one place, with built-in security scanning, an AI assistant and AI agent, wall-screen dashboards and 3D digital twins. Nothing needs to be installed on monitored machines by default, deployment is one command, and your data stays on your own server.
 
-Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.51.2
+Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.52.0
 
 ![Global operations screen](docs/images/en-screen-global.webp)
 
@@ -45,7 +45,7 @@ The first screen after signing in shows everything: objects online, active alert
 - 72-hour charts keep both the average and the peak, so spikes are not lost when zoomed out;
 - Alerts can require N consecutive breaches and a recovery margin, which cuts noise from short spikes;
 - Disk-full forecasts and baseline-deviation detection find unusual rises before a threshold is reached; short-term surge detection flags CPU, memory or disk usage that jumps within tens of minutes, including on newly added servers;
-- Analysis reports cover any period (including financial-year quarters) and export to CSV.
+- Analysis covers any period (including financial-year quarters) and compares it with the previous period of the same length: availability, alerts, mean time to recover and to acknowledge (MTTR / MTTA), availability distribution, alert trend, resource distribution and top peaks, and groups. Key findings are listed by fixed rules (availability below target, high peaks, disks filling up, clear rises, slower websites, frequent alerts, idle resources to downsize). One click hands the same data to AI for an analysis report; details export to CSV.
 
 ![Analysis](docs/images/en-analysis.webp)
 
@@ -162,7 +162,7 @@ Add `--dry-run` to preview or `--uninstall` to remove; use an offline release pa
 | Scale 1000 | `scale-1000` | Up to 1,000 | Scheduler writes results as they arrive, adaptive concurrency, back-off, shared cache |
 | Scale 5000 | `scale-5000` | 1,000–5,000, multiple sites | Collector nodes per site, reader processes, standby server |
 
-All three product lines are at 2.51.2 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
+All three product lines are at 2.52.0 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
 
 | Edition | Monitored objects | Features |
 |---|---|---|
