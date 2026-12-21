@@ -130,6 +130,9 @@ def server_values(raw):
         v = _num(d.get(k))
         if v is not None:
             out[k] = v
+    for k, x in d.items():                                # 2.51: 数据库指标（trend_metrics 写入的 i.<标识>）
+        if k.startswith("i.") and isinstance(x, (int, float)) and not isinstance(x, bool):
+            out[k] = float(x)
     if "disk_max" not in out and d.get("disks"):
         try:
             out["disk_max"] = max(float(str(x.get("pct", "")).rstrip("%")) for x in d["disks"] if x.get("pct") not in (None, ""))

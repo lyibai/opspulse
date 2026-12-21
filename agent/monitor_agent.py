@@ -52,7 +52,7 @@ import time
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-VERSION = "2.50.3"
+VERSION = "2.51.0"
 IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"

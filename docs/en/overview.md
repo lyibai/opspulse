@@ -2,7 +2,7 @@
 
 OpsPulse is a self-hosted operations monitoring platform: it monitors servers, network and facility devices, databases, cloud resources and websites, finds security problems and helps fix them, with a built-in AI assistant, big screens and a digital twin. Developer: [Lyibai.com](https://lyibai.com).
 
-The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.50.3, the same on all three product lines.
+The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.51.0, the same on all three product lines.
 
 ![Global operations screen](../images/en-screen-global.webp)
 
@@ -14,7 +14,7 @@ The server side uses only the Python 3.6+ standard library, the front end has no
 |---|---|
 | Agentless monitoring | SSH, SNMP, Redfish, Modbus and HTTP collection with nothing installed on monitored machines; a single-file agent when needed |
 | Multi-cloud management | Seven public clouds and any HTTP API alongside your own machine rooms, with spend, budgets, expiry and idle resources on one page |
-| AI-native | Inspection every 15 minutes with evidence and suggested actions; an AI agent that uses platform tools under your approval policy; automatic AI investigation of alerts |
+| AI-native | Inspection every 15 minutes with evidence and suggested actions; an AI agent that uses platform tools under your approval policy; automatic AI investigation of alerts; database lock and connection risk warnings; device baselines for network, firewall, VPN, website and camera |
 | Big screens and digital twins | Built-in command-centre screens and AI-designed layouts; 3D / 2.5D machine rooms, racks and lines coloured by live status |
 | Security scanning and fixes | Baselines, deep audits, vulnerability scanning (exploited-in-the-wild flagged), exposure and scores; AI fix plans run after approval and are re-checked |
 | Information security | Self-hosted, no telemetry, offline licensing; MFA enforced; encrypted secrets; read-only collection; audited AI actions |

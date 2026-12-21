@@ -691,6 +691,14 @@ DEVICE_TOOLS = [   # read-only, run immediately, administrators only (v2.12)
                                                         "count": {"type": "integer", "maximum": 50}},
                        "required": ["fc", "addr"]}}},
 ]
+DEVICE_TOOLS.append({"type": "function", "function": {      # 2.51
+    "name": "db_locks",
+    "description": "Read-only lock chain of a monitored database object (MySQL family or PostgreSQL family): which "
+                   "session blocks which, wait seconds, the blocking statement (literals masked as ?), and the longest "
+                   "running transactions. Uses the object's stored monitoring account. Use it when lock waits, blocked "
+                   "sessions, deadlocks or long transactions are reported. Never runs KILL; suggest it to a person instead.",
+    "parameters": {"type": "object", "properties": {"server_id": _S}, "required": ["server_id"]}}})
+DB_LOCK_TOOL = DEVICE_TOOLS[-1]
 DEVICE_NAMES = {t["function"]["name"] for t in DEVICE_TOOLS}
 CONFIG_TOOLS = [
     {"type": "function", "function": {
@@ -1687,6 +1695,13 @@ def device_tool(name, args):
         ports = [int(p) for p in (args.get("ports") or []) if str(p).isdigit() and 0 < int(p) < 65536][:40]
         ok, d, err = snmp_probe.run_tool(_probe_stub(probe, host), "discover", {"ports": ports} if ports else {})
         return (d if ok else {"error": err}), "%s%s" % (host, "（经 %s）" % probe if probe else "")
+    if name == "db_locks":
+        import dblocks
+        if not server:
+            return {"error": "server_id is required"}, ""
+        if not (mdb.snmp_of(server).get("db") or {}):
+            return {"error": "server_id is not a database object"}, ""
+        return dblocks.lock_chain(server), sid
     if name == "snmp_walk":
         if not server or server["conn_type"] not in mdb.PROBED_TYPES:
             return {"error": "server_id must be an snmp or device object"}, ""
@@ -2630,6 +2645,16 @@ def _tool_call(conn, cfg, chat, tc, username, role, audit):
         return msg
     if name in CONFIG_NAMES:
         return _config_call(conn, cfg, chat, name, args, msg, username, role, audit)
+    if name == "db_locks" and role != "admin" and chat.get("_ro_admin"):    # 2.51: 自动调查中只读查看锁链
+        try:
+            res, detail = device_tool(name, args)
+        except Exception as e:
+            res, detail = {"error": "%s: %s" % (type(e).__name__, e)}, ""
+        if detail:
+            audit("ai_device_read", str(args.get("server_id") or ""), "%s %s" % (name, detail))
+        msg["content"] = _clip(res)
+        msg["_meta"] = {"state": "error" if isinstance(res, dict) and res.get("error") else "done"}
+        return msg
     if name in DEVICE_NAMES:
         if role != "admin" or not cfg.get("config", True):
             msg["content"] = json.dumps({"status": "denied", "reason": "device inspection tools are for administrators"})
@@ -2986,7 +3011,11 @@ def _loop(chat_id, username, role, sid, lang, audit):
         if not chat:
             return
         chat["_sid"] = sid                                     # 1.6.2: "remember for this session" grants
+        extra_tools = []
         if is_readonly(chat):                                  # 2.50: automatic investigation: read-only tools only
+            if role == "admin":                                # 2.51: 管理员发起的自动调查可查看数据库锁链（只读）
+                chat["_ro_admin"] = 1
+                extra_tools = [DB_LOCK_TOOL]
             role = "viewer"
         msgs = []
         for _ in range(cfg.get("max_steps", 8)):
@@ -2996,7 +3025,7 @@ def _loop(chat_id, username, role, sid, lang, audit):
                     return
             msgs = [_system_msg(cfg, username, role, lang)] + _with_images(conn, profile, chat["messages"],
                                                                              _budget(chat["messages"]), lang)
-            reply, usage, used = _complete(cfg, chat, msgs, tools_for(cfg, role), _stream_sink(chat_id))
+            reply, usage, used = _complete(cfg, chat, msgs, tools_for(cfg, role) + extra_tools, _stream_sink(chat_id))
             _set_partial(chat_id, "")
             _add_usage(chat, usage, used)
             content = str(reply.get("content") or "")

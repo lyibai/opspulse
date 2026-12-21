@@ -174,14 +174,25 @@ def mysql_items(extra=(), status=True):
                  Q("tx", "发送流量", "SHOW GLOBAL STATUS", "kv", "Bytes_sent", t="counter", unit="KB/s", scale=1 / 1024.0),
                  Q("disk_reads", "缓冲池未命中读盘", "SHOW GLOBAL STATUS", "kv", "Innodb_buffer_pool_reads", t="counter", unit="次/秒"),
                  Q("lock_waits", "行锁等待", "SHOW GLOBAL STATUS", "kv", "Innodb_row_lock_waits", t="counter", unit="次/分", scale=60, warn=30, crit=300),
+                 Q("lock_cur", "当前锁等待", "SHOW GLOBAL STATUS", "kv", "Innodb_row_lock_current_waits", warn=5, crit=20),
+                 Q("long_tx", "最长事务", "SELECT COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) FROM information_schema.innodb_trx",
+                   unit="秒", warn=300, crit=1800),
                  Q("uptime", "运行时长", "SHOW GLOBAL STATUS", "kv", "Uptime", unit="天", scale=1 / 86400.0, warn=0.01, cmp_="<")]
     return base + list(extra)
 
 
+# 2.51: 死锁计数。MySQL 5.7+ 在 INNODB_METRICS 的 lock_deadlocks（默认开启）；MariaDB 在全局状态 Innodb_deadlocks。
+MYSQL_DEADLOCK = Q("deadlocks", "死锁", "SELECT COUNT FROM information_schema.INNODB_METRICS WHERE NAME='lock_deadlocks'",
+                   t="counter", unit="次/分", scale=60, warn=0.1, crit=1)
+MARIA_DEADLOCK = Q("deadlocks", "死锁", "SHOW GLOBAL STATUS", "kv", "Innodb_deadlocks", t="counter", unit="次/分", scale=60, warn=0.1, crit=1)
+# 2.51: 新增指标。MySQL / MariaDB 已有的监控对象升级后自动勾选（AUTO_ON）；经代理接入的 TDSQL / GoldenDB 默认不勾选
+# （代理可能不转发这些视图），需要时在监控对象里手动勾选。
+MYSQL_NEW = ["lock_cur", "long_tx", "deadlocks"]
 MYSQL_REPL = [Q("repl_lag", "复制延迟", "SHOW SLAVE STATUS", "value", "Seconds_Behind_Master", unit="秒", warn=30, crit=300),
               ST("repl_io", "复制 IO 线程", "SHOW SLAVE STATUS", "value", "Slave_IO_Running", ok=("Yes",), level="crit"),
               ST("repl_sql", "复制 SQL 线程", "SHOW SLAVE STATUS", "value", "Slave_SQL_Running", ok=("Yes",), level="crit")]
 MYSQL_OFF = ["max_used", "max_conn", "rx", "tx", "disk_reads", "repl_lag", "repl_io", "repl_sql"]
+MYSQL_OFF_251 = [k for k in MYSQL_OFF if k != "max_conn"]       # MySQL / MariaDB 默认勾选最大连接数（连接数用满预测）
 MYSQL_EX = """-- 1) 在数据库上创建只读监控账号（只需进程与复制状态权限，不能读业务数据）
 CREATE USER 'monitor'@'监控服务器或探针IP' IDENTIFIED BY '强密码';
 GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'monitor'@'监控服务器或探针IP';
@@ -221,13 +232,13 @@ GRANT pg_monitor TO monitor;          -- PostgreSQL 10+；9.x 用超级用户只
 # ------------------------------------------------------------------ the catalogue
 ENGINES = [
     # ---------------- relational
-    {"id": "mysql", "name": "MySQL", "cat": "rel", "proto": "mysql", "port": 3306, "items": mysql_items(MYSQL_REPL),
-     "off": MYSQL_OFF, "example": MYSQL_EX},
+    {"id": "mysql", "name": "MySQL", "cat": "rel", "proto": "mysql", "port": 3306, "items": mysql_items([MYSQL_DEADLOCK] + MYSQL_REPL),
+     "off": MYSQL_OFF_251, "example": MYSQL_EX},
     {"id": "mariadb", "name": "MariaDB", "cat": "rel", "proto": "mysql", "port": 3306,
-     "items": mysql_items(MYSQL_REPL + [Q("galera_size", "Galera 集群节点数", "SHOW GLOBAL STATUS", "kv", "wsrep_cluster_size", warn=2, crit=1, cmp_="<"),
+     "items": mysql_items([MARIA_DEADLOCK] + MYSQL_REPL + [Q("galera_size", "Galera 集群节点数", "SHOW GLOBAL STATUS", "kv", "wsrep_cluster_size", warn=2, crit=1, cmp_="<"),
                                         ST("galera_state", "Galera 节点状态", "SHOW GLOBAL STATUS", "kv", "wsrep_local_state_comment",
                                            ok=("Synced",), level="crit")]),
-     "off": MYSQL_OFF + ["galera_size", "galera_state"], "example": MYSQL_EX},
+     "off": MYSQL_OFF_251 + ["galera_size", "galera_state"], "example": MYSQL_EX},
     {"id": "postgresql", "name": "PostgreSQL", "cat": "rel", "proto": "pg", "port": 5432, "db_hint": "postgres",
      "items": PG_ITEMS, "off": PG_OFF, "example": PG_EX},
     {"id": "oracle", "name": "Oracle", "cat": "rel", "proto": "command", "port": 1521, "db_label": "服务名", "db_hint": "ORCLPDB1",
@@ -348,10 +359,10 @@ GRANT SELECT ON oceanbase.* TO monitor;
 -- 2) 账号填 monitor@sys（经 OBProxy 时填 monitor@sys#集群名，端口 2883）；直连 OBServer 用 2881。
 -- 3) 业务租户的连接数，可再加一个对象，用 用户@业务租户 只勾选“当前连接数”。"""},
     {"id": "tdsql", "name": "TDSQL（MySQL 版）", "cat": "cn", "proto": "mysql", "port": 3306,
-     "items": mysql_items(), "off": MYSQL_OFF,
+     "items": mysql_items([MYSQL_DEADLOCK]), "off": MYSQL_OFF + MYSQL_NEW,
      "example": MYSQL_EX + "\n-- TDSQL 通过网关（Proxy）接入时，地址与端口填网关的；分片的详细状态请在赤兔管理台查看。"},
     {"id": "goldendb", "name": "GoldenDB", "cat": "cn", "proto": "mysql", "port": 3306,
-     "items": mysql_items(), "off": MYSQL_OFF,
+     "items": mysql_items([MYSQL_DEADLOCK]), "off": MYSQL_OFF + MYSQL_NEW,
      "example": MYSQL_EX + "\n-- GoldenDB 通过计算节点（DBProxy）接入，地址与端口填计算节点的；数据节点主备状态请在管理平台查看。"},
     {"id": "opengauss", "name": "GaussDB / openGauss", "cat": "cn", "proto": "pg", "port": 5432, "db_hint": "postgres",
      "items": [x for x in PG_ITEMS if x["key"] not in ("repl_lag",)], "off": ["size", "replicas"],
@@ -922,6 +933,9 @@ CREATE USER monitor PASS '强密码' SYSINFO 1;      -- SYSINFO 1 允许读取�
 
 BY_ID = {e["id"]: e for e in ENGINES}
 SEED_VERSION = "1"
+# 2.51: 升级时给内置数据库模板补上的新指标，以及已有监控对象自动勾选的新指标（引擎 → 指标标识）
+UPGRADE_ITEMS = {"2.51": {"mysql": MYSQL_NEW, "mariadb": MYSQL_NEW, "tdsql": MYSQL_NEW, "goldendb": MYSQL_NEW}}
+AUTO_ON = {"2.51": {"mysql": MYSQL_NEW + ["max_conn"], "mariadb": MYSQL_NEW + ["max_conn"]}}   # max_conn：连接数用满预测需要
 
 
 def engine(eid):

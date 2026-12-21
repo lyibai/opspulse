@@ -103,8 +103,7 @@ def main():
     # 4. stylesheets
     css = open(os.path.join(ROOT, "static", "style.css"), encoding="utf-8").read()
     light = open(os.path.join(ROOT, "static", "theme-light.css"), encoding="utf-8").read()
-    i = css.rfind("@media (max-width:640px)")
-    block = css[i:]
+    block = "".join(css.split("@media (max-width:640px)")[1:])    # 2.51 起后面还有其它手机端样式块
     check("phone layout for security detail", ".sec-head{display:grid" in block and ".sec-acts{display:grid" in block
           and ".sec-polk{display:grid" in block)
     check("light theme assistant drawer is near opaque",
