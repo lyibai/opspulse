@@ -2,14 +2,35 @@
 
 OpsPulse is a self-hosted operations monitoring platform: it monitors servers, network and facility devices, databases, cloud resources and websites, finds security problems and helps fix them, with a built-in AI assistant, big screens and a digital twin. Developer: [Lyibai.com](https://lyibai.com).
 
-The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it.
+The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.50.2, the same on all three product lines.
+
+![Global operations screen](../images/en-screen-global.webp)
+
+**Try it online**: Seoul <https://mdemo.sel.lyibai.com> (outside mainland China) and Guangzhou <https://mdemo.can.lyibai.com> (mainland China). The demo account and today's password are on the sign-in page; data is simulated and reset every night at 3:00.
+
+## 0. Highlights
+
+| Highlight | What it means |
+|---|---|
+| Agentless monitoring | SSH, SNMP, Redfish, Modbus and HTTP collection with nothing installed on monitored machines; a single-file agent when needed |
+| Multi-cloud management | Seven public clouds and any HTTP API alongside your own machine rooms, with spend, budgets, expiry and idle resources on one page |
+| AI-native | Inspection every 15 minutes with evidence and suggested actions; an AI agent that uses platform tools under your approval policy; automatic AI investigation of alerts |
+| Big screens and digital twins | Built-in command-centre screens and AI-designed layouts; 3D / 2.5D machine rooms, racks and lines coloured by live status |
+| Security scanning and fixes | Baselines, deep audits, vulnerability scanning (exploited-in-the-wild flagged), exposure and scores; AI fix plans run after approval and are re-checked |
+| Information security | Self-hosted, no telemetry, offline licensing; MFA enforced; encrypted secrets; read-only collection; audited AI actions |
+
+| | |
+|---|---|
+| ![Overview](../images/en-overview.webp) | ![Cloud](../images/en-cloud.webp) |
+| ![Security checks](../images/en-security.webp) | ![Analysis](../images/en-analysis.webp) |
+| ![Data centre digital twin](../images/en-screen-twin.webp) | ![AI assistant](../images/en-assistant.webp) |
 
 ## 1. Features
 
 | Area | What you get |
 |---|---|
 | Servers | CPU, memory, disk, load, network, services and containers, ports, processes; Linux and Windows over SSH with no agent; choose the metrics and thresholds per object |
-| Monitoring Agent (1.7) | For servers that cannot open SSH or a read-only account: a single-file collector (Python 3.6+, standard library) for Linux, FreeBSD, OpenBSD, macOS and Windows, pushing over HTTPS (failed reports spooled and resent) or serving a read-only endpoint on port 9100 for the platform to pull. It discovers the OS, applications, services, containers, ports and databases with read-only probes; one-time enrolment tokens, hashed secrets, and the host becomes a normal monitored object with the same alerts, trends, weekly reports and group permissions. Install online or offline, remove with one command. |
+| Monitoring Agent | For servers that cannot open SSH or a read-only account: a single-file collector (Python 3.6+, standard library) for Linux, FreeBSD, OpenBSD, macOS and Windows, pushing over HTTPS (failed reports spooled and resent) or serving a read-only endpoint on port 9100 for the platform to pull. It discovers the OS, applications, services, containers, ports and databases with read-only probes; one-time enrolment tokens, hashed secrets, and the host becomes a normal monitored object with the same alerts, trends, weekly reports and group permissions. Install online or offline, remove with one command. |
 | Network and facility devices | SNMP v2c / v3 (switches, routers, firewalls, UPS, air conditioning, PDUs, printers), Redfish (server BMCs), Modbus TCP, Ping / TCP / HTTP / DNS / NTP, custom commands; read-only SNMP configured on network devices over SSH |
 | Databases | 50 built-in templates: relational, Chinese databases, caches, document, wide-column, graph, search, analytics and warehouses, time series, vector databases; least-privilege configuration examples |
 | Application discovery | After a host is added, databases, web servers, services and containers on it are found and offered as separate monitors |
@@ -41,7 +62,7 @@ Website checks are unlimited in every edition. Licences are activated offline an
 
 ## 3. Product lines
 
-| | Standard 1.6 | Scale 1000 · 1.7 | Scale 5000 · 2.0 |
+| | Standard (`main`) | Scale 1000 (`scale-1000`) | Scale 5000 (`scale-5000`) |
 |---|---|---|---|
 | Objects | up to about 200 | up to 1,000 | 1,000–5,000, several sites |
 | Collection | central rounds | central scheduler: results written as they arrive, automatic parallelism, back-off for failing objects | central scheduler plus collector nodes per site (local collection, HTTPS upload, buffering during outages) |

@@ -540,7 +540,7 @@ def get_sites(scope=None):
                         "up24": sitesmod.uptime(conn, st["id"], now - 86400),
                         "up7d": sitesmod.uptime(conn, st["id"], now - 7 * 86400),
                         "alerts": sitesmod.evaluate(st, l, fails, off_after, now) if st["enabled"] else []})
-        tenant_opts = tenants.options(conn) if scope is not None and scope.platform_admin else []
+        tenant_opts = tenants.options(conn) if scope is not None and getattr(scope, "platform_admin", False) else []
     finally:
         conn.close()
     return {"sites": out, "ts": now, "tenants": tenant_opts}

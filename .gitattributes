@@ -13,3 +13,6 @@ dist/ export-ignore
 # 内部开发标准与检查脚本不进入安装包
 CONTRIBUTING.md export-ignore
 tools/check_text.py export-ignore
+
+# 文档截图只用于 GitHub 页面，不进入安装包
+docs/images/ export-ignore

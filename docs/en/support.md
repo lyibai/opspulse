@@ -37,11 +37,11 @@ When reporting a problem include the version (`curl -s https://<domain>/api/vers
 
 | Line | Version | Status |
 |---|---|---|
-| Standard | 1.6.x | supported |
-| Scale 1000 | 1.7.x | supported |
-| Scale 5000 | 2.0.x | supported |
+| Standard (`main`) | 2.50.x | supported |
+| Scale 1000 (`scale-1000`) | 2.50.x | supported |
+| Scale 5000 (`scale-5000`) | 2.50.x | supported |
 
-A version stays supported for 12 months after the next minor version of the same line is released.
+A version stays supported for 12 months after the next minor version of the same line is released; the legacy Standard 1.6.x (`release/1.6`) follows the same rule.
 
 ## 6. Customer responsibilities
 
