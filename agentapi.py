@@ -219,6 +219,9 @@ def authenticate(header, ip):
     finally:
         conn.close()
     with _lock:
+        if len(_calls) > 256:                     # 2.51.2：清掉早已过窗口的令牌计数（含已删除的令牌）
+            for k in [k for k, v in _calls.items() if time.time() - v[0] > 120]:
+                _calls.pop(k, None)
         w = _calls.setdefault(tid, [time.time(), 0])
         if time.time() - w[0] > 60:
             w[0], w[1] = time.time(), 0

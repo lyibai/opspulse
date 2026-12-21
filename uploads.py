@@ -419,6 +419,9 @@ def cleanup(now=None):
                                                 "'transferring')")}
         finally:
             conn.close()
+        with _lock:                                # 2.51.2：不再进行中的上传不保留锁对象
+            for k in [k for k, v in _file_locks.items() if k not in known and not v.locked()]:
+                _file_locks.pop(k, None)
         for f in os.listdir(STAGE_DIR):
             uid = f[:-5] if f.endswith(".part") else f
             p = os.path.join(STAGE_DIR, f)

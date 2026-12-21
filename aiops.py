@@ -23,6 +23,7 @@
   fp 指纹唯一：同一问题反复巡检只更新 last_seen 与次数，不会每天堆出一条新记录。
   状态：open 待处理 / acked 已接手 / resolved 已恢复 / dismissed 已忽略。
   恢复判定：本轮全局巡检没有再产出该指纹，自动置为 resolved（只对 open/acked 生效）。
+  忽略（2.51.2）：问题持续存在时保持“已忽略”，不再提醒；级别升高（如注意→严重），或问题消失满 1 小时后再次出现，才重新打开。
 
 Python 3.6+，仅标准库。
 """
@@ -36,6 +37,8 @@ STATUSES = ("open", "acked", "resolved", "dismissed")
 LEVELS = ("crit", "warn", "info")
 LEVEL_LABEL = {"crit": "严重", "warn": "注意", "info": "提示"}
 STATUS_LABEL = {"open": "待处理", "acked": "已接手", "resolved": "已恢复", "dismissed": "已忽略"}
+LEVEL_RANK = {"crit": 0, "warn": 1, "info": 2}
+DISMISS_REARM = 3600             # 已忽略的问题消失满 1 小时后再出现，才重新打开
 KIND_LABEL = {
     "collector": "采集链路",
     "storm": "告警风暴",
@@ -48,6 +51,7 @@ KIND_LABEL = {
     "security": "安全风险",
     "forecast": "容量预测",
     "anomaly": "偏离基线",
+    "surge": "短时突增",
     "dbrisk": "数据库风险",
     "baseline": "设备基线",
 }
@@ -649,6 +653,108 @@ def _detect_anomaly(conn, now, servers, latest, cfg):
     return out
 
 
+# ------------------------------------------------------------------ 2.51.2: 短时突增
+SURGE_FIELDS = (("cpu_pct", "cpu", "CPU"), ("mem_pct", "mem", "内存"), ("disk_max", "disk", "磁盘"))
+SURGE_MIN_SAMPLES = 4
+SURGE_CAUSES = {
+    "cpu": ["新启动或失控的进程（死循环、批处理、挖矿程序）", "访问量突增或被攻击", "备份、压缩、扫描等定时任务"],
+    "mem": ["应用内存泄漏或缓存突然变大", "新启动的大内存进程或批处理", "并发连接数突增"],
+    "disk": ["日志暴涨（调试日志、错误刷屏）", "备份、导出或临时文件写在本盘", "数据库或容器镜像快速增长"],
+}
+SURGE_ACTIONS = {
+    "cpu": ["在服务器详情查看进程排行，确认占用来源", "对照最近的发布、定时任务与访问量"],
+    "mem": ["在服务器详情查看进程排行，确认哪个进程在增长", "检查应用的内存与缓存配置，必要时重启前先保留现场"],
+    "disk": ["查找最近写入的大文件（如 du -xh --max-depth=2 / 与 find -mmin -60 -size +100M）", "检查日志轮转与备份路径",
+             "按增长速度预留处理时间，必要时先清理或扩容"],
+}
+
+
+def _median(vals):
+    s = sorted(vals)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _top_procs(conn, sid, key):
+    """最新一次采集的进程排行（CPU 或内存前 3 个），作为证据；没有就返回空字符串。"""
+    try:
+        r = conn.execute("SELECT data FROM snapshots WHERE server_id=? AND ok=1 ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+        procs = (_json(r["data"], {}) if r and r["data"] else {}).get("top_procs") or []
+    except Exception:                               # noqa: BLE001
+        return ""
+    def val(p):
+        try:
+            return float(str(p.get(key) or "0").rstrip("%s"))
+        except ValueError:
+            return 0.0
+    top = sorted((p for p in procs if isinstance(p, dict)), key=val, reverse=True)[:3]
+
+    def shown(p):
+        v = str(p.get(key) or "")
+        return v if v.endswith(("s", "%")) else v + "%"      # Windows 的 CPU 是累计秒数（如 12s）
+    return "、".join("%s（%s %s）" % (p.get("name") or p.get("pid"), "内存" if key == "mem" else "CPU", shown(p))
+                    for p in top if p.get("name") or p.get("pid"))
+
+
+def _detect_surge(conn, now, servers, cfg):
+    """2.51.2: 短时突增。时间窗前半段的中位数作为起点，与最近的值比较：
+    CPU、内存取最近两次采集中较低的一个（连续两次都高才算，避免单次尖峰）；磁盘取最近一次并估算写满时间。
+    只读已有的采集记录（snapshots.m），不额外连接被监控对象。"""
+    if not cfg.get("enabled"):
+        return []
+    win = max(10, min(int(cfg.get("minutes") or 30), 180)) * 60
+    limit = {"cpu": float(cfg.get("cpu") or 40), "mem": float(cfg.get("mem") or 25), "disk": float(cfg.get("disk") or 5)}
+    series = {}
+    try:
+        rows = conn.execute("SELECT server_id, ts, m FROM snapshots WHERE ts>=? AND ok=1 AND m IS NOT NULL ORDER BY ts",
+                            (int(now) - win,)).fetchall()
+    except Exception:                               # noqa: BLE001
+        return []
+    for r in rows:
+        if r["server_id"] in servers:
+            series.setdefault(r["server_id"], []).append((int(r["ts"]), _json(r["m"], {})))
+    out = []
+    for sid, pts in series.items():
+        if len(pts) < SURGE_MIN_SAMPLES:
+            continue
+        name = (servers.get(sid) or {}).get("name") or sid
+        start = pts[0][0]
+        for field, key, label in SURGE_FIELDS:
+            def num(m):
+                v = _num(m.get(field))
+                return _num(m.get("disk_pct")) if v is None and field == "disk_max" else v
+            vals = [(t, num(m)) for t, m in pts]
+            vals = [(t, v) for t, v in vals if v is not None]
+            if len(vals) < SURGE_MIN_SAMPLES:
+                continue
+            half = [v for t, v in vals if t <= start + win / 2] or [vals[0][1]]
+            base = _median(half)
+            cur = vals[-1][1] if key == "disk" else min(v for _t, v in vals[-2:])
+            delta = cur - base
+            if delta < limit[key]:
+                continue
+            span = max(60, vals[-1][0] - vals[0][0])
+            mins = max(1, int(round(span / 60.0)))
+            level = "crit" if cur >= 90 else "warn"
+            ev = ["%d 分钟内从 %.1f%% 升到 %.1f%%（上升 %.1f 个百分点）" % (mins, base, cur, delta),
+                  "判断标准：%d 分钟内上升 %.0f 个百分点以上%s" % (win // 60, limit[key],
+                                                     "" if key == "disk" else "，且最近两次采集都偏高")]
+            if key == "disk":
+                per_hour = delta / (span / 3600.0)
+                if per_hour > 0:
+                    hours = (100 - cur) / per_hour
+                    ev.append("按这个速度约 %s后写满" % ("%.0f 分钟" % (hours * 60) if hours < 1 else "%.1f 小时" % hours))
+                    if hours < 6:
+                        level = "crit"
+            procs = _top_procs(conn, sid, "mem" if key == "mem" else "cpu") if key != "disk" else ""
+            if procs:
+                ev.append("最新进程排行：%s" % procs)
+            out.append(_finding("surge", "%s|%s" % (sid, key), "「%s」%s 短时间内突增 %.0f 个百分点" % (name, label, delta),
+                                level, evidence=ev, causes=SURGE_CAUSES[key], actions=SURGE_ACTIONS[key],
+                                confidence=0.75 if key == "disk" else 0.7, target_name=name))
+    return out
+
+
 # ------------------------------------------------------------------ 2.51: 数据库风险（偏离基线、锁累积、连接数趋势）
 # 指标标识 → (最小绝对差, 类别)。类别决定原因与建议。
 DB_WATCH = {"lock_cur": (3, "lock"), "waiting": (3, "lock"), "blocked": (2, "lock"), "lock_waits": (5, "lock"),
@@ -836,6 +942,7 @@ def scan(conn, now=None, full=True):
                lambda: _detect_security(conn, now),
                lambda: _detect_forecast(conn, now, servers, latest, tune.get("forecast") or {}),
                lambda: _detect_anomaly(conn, now, servers, latest, tune.get("anomaly") or {}),
+               lambda: _detect_surge(conn, now, servers, tune.get("surge") or {}),
                lambda: _detect_db(conn, now, servers, latest, tune.get("db_watch") or {}),
                lambda: _detect_devbase(conn, now, servers, latest, tune.get("devbase") or {})):
         try:
@@ -856,15 +963,22 @@ def scan(conn, now=None, full=True):
 
 
 def _save(conn, f, now):
-    row = conn.execute("SELECT id, status, seen_count, first_seen FROM aiops_findings WHERE fp=?", (f["fp"],)).fetchone()
+    row = conn.execute("SELECT id, status, level, seen_count, first_seen, resolved_at FROM aiops_findings WHERE fp=?",
+                       (f["fp"],)).fetchone()
     payload = (f["level"], f["title"], f["target"], f["target_name"],
                json.dumps(f["evidence"], ensure_ascii=False), json.dumps(f["causes"], ensure_ascii=False),
                json.dumps(f["actions"], ensure_ascii=False), f["confidence"])
     if row:
         status, count, first = row["status"], int(row["seen_count"] or 1), int(row["first_seen"] or now)
-        reopen = status in ("resolved", "dismissed")
+        reopen = status == "resolved"
+        if status == "dismissed":                    # 2.51.2：忽略后持续存在的问题不再重新打开
+            gone = int(row["resolved_at"] or 0)      # 已忽略的发现在全局巡检中消失的时间
+            reopen = (LEVEL_RANK.get(f["level"], 3) < LEVEL_RANK.get(row["level"], 3)
+                      or (gone > 0 and now - gone >= DISMISS_REARM))
         if reopen:
             status, first = "open", now      # 问题再次出现：重新打开，但保留原记录
+        elif status == "dismissed" and LEVEL_RANK.get(f["level"], 3) > LEVEL_RANK.get(row["level"], 3):
+            payload = (row["level"],) + payload[1:]  # 忽略时的级别作为“升高”的比较基准，不随降级下调
         conn.execute("UPDATE aiops_findings SET kind=?, level=?, title=?, target=?, target_name=?, evidence=?, "
                      "causes=?, actions=?, confidence=?, last_seen=?, seen_count=?, status=?, resolved_at=0"
                      + (", ai_chat='', ai_at=0" if reopen else "") + " WHERE fp=?",
@@ -876,11 +990,15 @@ def _save(conn, f, now):
 
 
 def _resolve_missing(conn, now, fps):
-    rows = conn.execute("SELECT id, fp FROM aiops_findings WHERE status IN ('open','acked')").fetchall()
+    rows = conn.execute("SELECT id, fp, status, resolved_at FROM aiops_findings "
+                        "WHERE status IN ('open','acked') OR (status='dismissed' AND resolved_at=0)").fetchall()
     for r in rows:
         if r["fp"] in fps:
             continue
-        conn.execute("UPDATE aiops_findings SET status='resolved', resolved_at=? WHERE id=?", (now, r["id"]))
+        if r["status"] == "dismissed":               # 只记下消失时间，状态仍为已忽略
+            conn.execute("UPDATE aiops_findings SET resolved_at=? WHERE id=?", (now, r["id"]))
+        else:
+            conn.execute("UPDATE aiops_findings SET status='resolved', resolved_at=? WHERE id=?", (now, r["id"]))
 
 
 def _row(r):

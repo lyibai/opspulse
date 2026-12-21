@@ -450,22 +450,24 @@ def write_results(results):
     except Exception:
         cpu_mode = "avg"
     conn = mdb.connect()
-    c = conn.cursor()
-    for s, ts, (ok, data, error) in results:
-        if ok and data:
-            add_rates(c, s["id"], ts, data, cpu_mode)
-            if data.get("kind") == "device":
-                snmp_probe.grade(data)
-        c.execute("INSERT INTO snapshots(ts, server_id, ok, data, error, m) VALUES(?,?,?,?,?,?)",
-                  (ts, s["id"], 1 if ok else 0,
-                   json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, error,
-                   mdb.trend_metrics(data) if data else None))
-        if not QUIET:
-            print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
-                                  s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
-    mdb.set_meta(conn, "last_cycle", str(int(time.time())))
-    conn.commit()
-    conn.close()
+    try:                                                # 2.51.2：写入出错时也关闭连接，不占着写锁
+        c = conn.cursor()
+        for s, ts, (ok, data, error) in results:
+            if ok and data:
+                add_rates(c, s["id"], ts, data, cpu_mode)
+                if data.get("kind") == "device":
+                    snmp_probe.grade(data)
+            c.execute("INSERT INTO snapshots(ts, server_id, ok, data, error, m) VALUES(?,?,?,?,?,?)",
+                      (ts, s["id"], 1 if ok else 0,
+                       json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, error,
+                       mdb.trend_metrics(data) if data else None))
+            if not QUIET:
+                print("[%s] %s %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"),
+                                      s["id"], "OK" if ok else "FAIL " + str(error)), flush=True)
+        mdb.set_meta(conn, "last_cycle", str(int(time.time())))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 QUIET = os.environ.get("MONITOR_COLLECT_QUIET") == "1"

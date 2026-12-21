@@ -52,7 +52,7 @@ import time
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-VERSION = "2.51.1"
+VERSION = "2.51.2"
 IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"
@@ -79,15 +79,23 @@ def now():
 def run(argv, timeout=8, env=None, text=True):
     """执行一个固定命令（argv 列表，不经过 shell），返回 (返回码, 标准输出, 标准错误)。"""
     try:
-        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env)
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env,
+                             start_new_session=(os.name != "nt"))
     except (OSError, ValueError) as e:
         return 127, "", str(e)
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            p.kill()
+        try:                                   # 2.51.2：结束整个进程组并回收，不留僵尸进程和管道
+            if os.name != "nt":
+                os.killpg(p.pid, 9)
+            else:
+                p.kill()
         except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except Exception:                      # noqa: BLE001
             pass
         return 124, "", "timeout"
     if text:

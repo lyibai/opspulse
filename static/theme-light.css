@@ -210,7 +210,7 @@ html[data-theme="light"] .main::before{content:"";position:absolute;inset:0 0 au
   background-size:32px 32px;-webkit-mask-image:linear-gradient(180deg,#000,transparent);mask-image:linear-gradient(180deg,#000,transparent)}
 html[data-theme="light"] .main>*{position:relative;z-index:1}
 /* 顶栏底部渐变光线 */
-html[data-theme="light"] .topbar{position:sticky}
+html[data-theme="light"] .topbar{position:sticky;z-index:20}
 html[data-theme="light"] .topbar::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;background:var(--tech-line);opacity:.55}
 /* 侧边栏选中项：渐变指示条 + 光晕 */
 html[data-theme="light"] .nav a.active{background:linear-gradient(90deg,rgba(47,109,246,.14),rgba(22,184,216,.06) 70%,transparent);box-shadow:inset 0 0 0 1px rgba(47,109,246,.12)}
