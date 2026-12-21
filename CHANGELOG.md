@@ -3,6 +3,19 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.51.2 — 21/12/2026
+
+- AIOps short-term surge detection: CPU, memory or disk usage that jumps within a window (default: 30 minutes; CPU 40, memory 25, disk 5 percentage points) becomes a finding. It needs no history, so new servers are covered. CPU and memory must stay high for two collections in a row; the evidence lists the top processes from the latest collection; for disks the time to full at the current rate is shown, and under 6 hours is critical. Settings are under Runtime & AI.
+  智能巡检新增“短时突增”：时间窗内（默认 30 分钟）CPU、内存、磁盘使用率上升超过设定幅度（默认 CPU 40、内存 25、磁盘 5 个百分点）即产出发现。不需要历史基线，新加入的服务器也能检测；CPU、内存要连续两次采集都偏高，证据附最新进程排行；磁盘同时估算按当前速度多久写满，不到 6 小时为严重。在“运行与智能”中设置。
+- AIOps: an ignored finding now stays ignored while the problem persists. It reopens only when its level rises (for example Notice to Critical), or when the problem has been gone for at least an hour and then returns. Ignored findings have a Restore reminders button. Findings ignored before this version reappeared at the next inspection; ignore them once more after upgrading.
+  智能运维：点“忽略”后，问题持续存在时保持已忽略，不再在下次巡检时重新出现；只有级别升高（如注意→严重），或问题消失满 1 小时后再次出现，才重新打开。已忽略的发现新增“恢复提醒”按钮。升级前忽略过的发现已被重新打开，升级后需再忽略一次。
+- Phone layout: in the trend dialog the metric tabs wrap onto several lines and the dialog no longer scrolls sideways; in the light theme the top bar stays above the page when scrolling (page buttons used to slide over the title).
+  手机版：趋势弹窗的指标页签改为换行显示，弹窗不再横向溢出；浅色主题下页面滚动时顶部标题栏保持在最上层（原来页面按钮会压住标题）。
+- Long-running processes: command-type monitoring items read output while waiting, so large output no longer stalls the collector, and on timeout the whole process group is stopped and reaped; the agent does the same for its commands; the collector closes its database connection even when a cycle fails; per-token rate counters, the lock-view cache and upload locks are pruned; the discovery scheduler logs errors instead of hiding them.
+  长驻进程资源：命令类监控项边等边读输出，输出多也不会卡住采集，超时结束整个进程组并回收；Agent 执行命令超时同样处理；采集一轮出错时也关闭数据库连接；令牌调用计数、锁视图缓存、上传锁定期清理；定时网络发现出错写日志而不是静默。
+- No database or configuration change. Added `tests/v2512_test.py`.
+  无数据库与配置变更；新增 `tests/v2512_test.py`。
+
 ## 2.51.1 — 21/12/2026
 
 - Digital twin site cards now carry buttons like the big-screen cards: Open, Display mode (layout sites), Drag to edit (custom sites), Copy, Share, AI design and Delete. Deleting a site, from the card or inside the site, asks for a verification code, recovery code or passkey every time; accounts without two-step verification enter their login password.

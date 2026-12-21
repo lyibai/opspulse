@@ -696,14 +696,22 @@ def run_command(cmd, auth, timeout=30):
     import subprocess
     env = dict(os.environ, MON_USER=(auth or {}).get("user", ""), MON_PASSWORD=(auth or {}).get("password", ""),
                IPMI_PASSWORD=(auth or {}).get("password", ""), LC_ALL="C")
-    p = subprocess.Popen(["/bin/sh", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-    end = time.time() + timeout
-    while p.poll() is None and time.time() < end:
-        time.sleep(0.05)
-    if p.poll() is None:
-        p.kill()
+    import signal
+    p = subprocess.Popen(["/bin/sh", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    try:                                    # 2.51.2：边等边读，输出多也不会卡住；超时结束整个进程组并回收
+        raw = p.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         raise ValueError("命令超时（%d 秒）" % timeout)
-    out = p.stdout.read(262144).decode("utf-8", "replace")
+    out = raw[:262144].decode("utf-8", "replace")
     if p.returncode != 0:
         raise ValueError("退出码 %d：%s" % (p.returncode, out.strip()[-200:]))
     return out

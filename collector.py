@@ -378,19 +378,28 @@ def collect_one(server):
 def collect_all():
     ts = int(time.time())
     conn = mdb.connect()
-    tune = tuning.load(conn)
-    cpu_mode = tune["cpu_mode"]
-    SSH_REUSE[0] = int(tune["ssh_persist"]) if tune["ssh_reuse"] else 0
-    servers = mdb.list_servers(conn, enabled_only=True)
-    servers = licensing.allowed(servers, conn)
-    agent_modes = hostagent.modes(conn) if any(s["conn_type"] == "agent" for s in servers) else {}
-    conn.close()
+    try:
+        tune = tuning.load(conn)
+        cpu_mode = tune["cpu_mode"]
+        SSH_REUSE[0] = int(tune["ssh_persist"]) if tune["ssh_reuse"] else 0
+        servers = mdb.list_servers(conn, enabled_only=True)
+        servers = licensing.allowed(servers, conn)
+        agent_modes = hostagent.modes(conn) if any(s["conn_type"] == "agent" for s in servers) else {}
+    finally:
+        conn.close()
     pushed = [s for s in servers if s["conn_type"] == "agent" and agent_modes.get(s["id"]) != "pull"]
     push_ids = {s["id"] for s in pushed}
     polled = [s for s in servers if s["id"] not in push_ids]
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         results = list(pool.map(collect_one, polled))
     conn = mdb.connect()
+    try:                                                    # 2.51.2：出错时也关闭连接，不占着写锁
+        _store_cycle(conn, ts, polled, results, pushed, cpu_mode)
+    finally:
+        conn.close()
+
+
+def _store_cycle(conn, ts, polled, results, pushed, cpu_mode):
     c = conn.cursor()
     for s, (ok, data, error) in zip(polled, results):
         if ok and data:
@@ -413,7 +422,6 @@ def collect_all():
             print("[%s] %s FAIL %s" % (datetime.fromtimestamp(ts).strftime("%H:%M:%S"), s["id"], msg), flush=True)
     mdb.set_meta(conn, "last_cycle", str(ts))
     conn.commit()
-    conn.close()
 
 
 def cpu_average(prev, data):
