@@ -48,6 +48,8 @@ KIND_LABEL = {
     "security": "安全风险",
     "forecast": "容量预测",
     "anomaly": "偏离基线",
+    "dbrisk": "数据库风险",
+    "baseline": "设备基线",
 }
 
 MAX_FINDINGS = 200               # 单次巡检最多产出（超出按严重级别与时间截断）
@@ -647,6 +649,174 @@ def _detect_anomaly(conn, now, servers, latest, cfg):
     return out
 
 
+# ------------------------------------------------------------------ 2.51: 数据库风险（偏离基线、锁累积、连接数趋势）
+# 指标标识 → (最小绝对差, 类别)。类别决定原因与建议。
+DB_WATCH = {"lock_cur": (3, "lock"), "waiting": (3, "lock"), "blocked": (2, "lock"), "lock_waits": (5, "lock"),
+            "deadlocks": (0.2, "lock"), "long_tx": (120, "tx"), "idle_tx": (3, "tx"), "active": (10, "load"),
+            "running": (10, "load"), "threads": (50, "load"), "conns": (50, "load"), "sessions": (50, "load"),
+            "slow": (3, "slow")}
+DB_LOCK_NOW = ("lock_cur", "waiting", "blocked")          # 当前在等锁的会话数
+DB_PCT = (("conn_pct", "连接使用率"), ("sess_pct", "会话使用率"))
+DB_CAUSES = {
+    "lock": ["长事务或未提交的事务持有行锁 / 表锁", "批量更新、DDL 或备份与业务写入冲突", "应用并发写同一批热点行"],
+    "tx": ["应用开启事务后未及时提交或回滚（连接池泄漏、异常分支没有回滚）", "大批量操作放在一个事务里", "人工会话忘记提交"],
+    "load": ["访问量突增或批处理任务启动", "慢查询拖住连接，连接越积越多", "连接池配置过大或连接泄漏"],
+    "slow": ["新上线的 SQL 缺少索引", "数据量增长导致执行计划变化", "锁等待让语句变慢"],
+}
+DB_ACTIONS = {
+    "lock": ["在监控对象详情点“锁与长事务”，查看谁阻塞了谁和对应语句（只读）", "确认阻塞源会话后，由 DBA 决定提交、回滚或结束会话",
+             "排查长事务与批量任务的执行时间，必要时拆分事务"],
+    "tx": ["在监控对象详情点“锁与长事务”，找出最长事务的会话与语句", "检查应用连接池与事务超时设置",
+           "与业务确认后再结束会话"],
+    "load": ["对比慢查询与活跃会话，确认是否被个别语句拖住", "对照最近的发布、定时任务与访问量变化"],
+    "slow": ["查看慢查询日志或 pg_stat_statements，找出新增的慢语句", "检查执行计划与索引"],
+}
+
+
+def _db_items(d):
+    """{key: (value, name, lv)}：最新一次采集里的数据库模板数值指标。"""
+    out = {}
+    for x in d.get("items") or []:
+        if not isinstance(x, dict) or x.get("error") or "rows" in x:
+            continue
+        v = _num(x.get("value"))
+        if v is not None:
+            out[x.get("key")] = (v, x.get("name") or x.get("key"), x.get("lv") or "")
+    return out
+
+
+def _detect_db(conn, now, servers, latest, cfg):
+    """2.51: 数据库风险。
+    1) 偏离基线：锁、事务、会话、慢查询与过去 7 天同一小时比较，明显偏高但还没到告警阈值时提前提醒；
+    2) 锁在累积：最近几次采集等锁会话持续增加，或同一长事务一直不结束且已有锁等待；
+    3) 连接数趋势：按最近 2 小时的连接 / 会话使用率线性拟合，预计 N 小时内用满时提醒。
+    只读取已采集的数据，不额外连接数据库。"""
+    if not cfg.get("enabled"):
+        return []
+    sigma = float(cfg.get("sigma") or 3.0)
+    ratio = float(cfg.get("ratio") or 2.0)
+    hours_warn = float(cfg.get("hours") or 6)
+    hour0 = int(now) - int(now) % 3600
+    slots = [hour0 - k * 86400 for k in range(1, 8)]
+    out = []
+    for sid, snap in latest.items():
+        d = snap.get("data") or {}
+        if not snap.get("ok") or not isinstance(d.get("db"), dict) or not d["db"].get("ok"):
+            continue
+        cur = _db_items(d)
+        if not cur:
+            continue
+        name = (servers.get(sid) or {}).get("name") or sid
+        # 1) 偏离基线
+        base = {}
+        q = "SELECT v FROM rollups WHERE kind='s' AND res=3600 AND obj=? AND ts IN (%s)" % ",".join("?" * len(slots))
+        try:
+            rows = conn.execute(q, [sid] + slots).fetchall()
+        except Exception:
+            rows = []
+        for r in rows:
+            for k, pair in _json(r["v"], {}).items():
+                if k.startswith("i."):
+                    try:
+                        base.setdefault(k[2:], []).append(float(pair[0]))
+                    except (TypeError, ValueError, IndexError):
+                        continue
+        for key, (min_abs, cat) in DB_WATCH.items():
+            if key not in cur:
+                continue
+            v, label, lv = cur[key]
+            vals = base.get(key) or []
+            if lv or len(vals) < ANOMALY_MIN_SAMPLES:
+                continue
+            mean = sum(vals) / len(vals)
+            std = (sum((x - mean) ** 2 for x in vals) / len(vals)) ** 0.5
+            if v - mean < min_abs or v < mean * ratio or v - mean < sigma * std:
+                continue
+            out.append(_finding("dbrisk", "%s|base|%s" % (sid, key),
+                                "「%s」%s 明显高于平时（%s → 平时 %s）" % (name, label, _fmt_n(v), _fmt_n(mean)), "warn",
+                                evidence=["当前 %s，过去 %d 天同一小时均值 %s、标准差 %s" % (_fmt_n(v), len(vals), _fmt_n(mean), _fmt_n(std)),
+                                          "还没有达到告警阈值；判断标准：至少为平时的 %.1f 倍、高出 %.1f 倍标准差" % (ratio, sigma)],
+                                causes=DB_CAUSES[cat], actions=DB_ACTIONS[cat], confidence=0.6, target_name=name))
+        # 2) 锁在累积 / 长事务持锁
+        recent = []
+        for r in conn.execute("SELECT ts, m FROM snapshots WHERE server_id=? AND ok=1 AND ts>=? ORDER BY ts DESC LIMIT 4",
+                              (sid, now - 7200)).fetchall():
+            recent.append(_json(r["m"], {}) if r["m"] else {})
+        recent.reverse()
+        for key in DB_LOCK_NOW:
+            seq = [_num(m.get("i." + key)) for m in recent]
+            seq = [x for x in seq if x is not None]
+            if key not in cur or cur[key][2] or len(seq) < 3:
+                continue
+            last3 = seq[-3:]
+            if last3[0] < last3[1] < last3[2] and last3[2] >= 2:
+                out.append(_finding("dbrisk", "%s|lockup|%s" % (sid, key),
+                                    "「%s」%s 连续上升（%s）" % (name, cur[key][1], " → ".join(_fmt_n(x) for x in last3)),
+                                    "warn", evidence=["最近 3 次采集持续增加，还没有达到告警阈值",
+                                                      "锁等待持续累积时，后续请求会排队，连接数和响应时间随之上升"],
+                                    causes=DB_CAUSES["lock"], actions=DB_ACTIONS["lock"], confidence=0.7, target_name=name))
+                break
+        if "long_tx" in cur and not cur["long_tx"][2]:
+            seq = [_num(m.get("i.long_tx")) for m in recent]
+            seq = [x for x in seq if x is not None]
+            waits = max([cur[k][0] for k in DB_LOCK_NOW if k in cur] or [0])
+            if len(seq) >= 3 and seq[-1] >= 120 and seq[-3] < seq[-2] < seq[-1] and waits >= 1:
+                out.append(_finding("dbrisk", "%s|holdlock" % sid,
+                                    "「%s」有事务已运行 %s 秒仍未结束，同时有 %s 个会话在等锁" % (name, _fmt_n(seq[-1]), _fmt_n(waits)),
+                                    "warn", evidence=["最长事务时长连续 3 次采集增长：%s 秒" % " → ".join(_fmt_n(x) for x in seq[-3:]),
+                                                      "同一事务持续不结束并伴随锁等待，常见于事务持有锁后应用未提交"],
+                                    causes=DB_CAUSES["tx"], actions=DB_ACTIONS["lock"], confidence=0.75, target_name=name))
+        # 3) 连接 / 会话使用率趋势
+        pct_key = next((k for k, _l in DB_PCT if k in cur), None)
+        series, label = [], ""
+        if pct_key:
+            label = dict(DB_PCT)[pct_key]
+            for r in conn.execute("SELECT ts, m FROM snapshots WHERE server_id=? AND ok=1 AND ts>=? ORDER BY ts",
+                                  (sid, now - 7200)).fetchall():
+                v = _num(_json(r["m"], {}).get("i." + pct_key)) if r["m"] else None
+                if v is not None:
+                    series.append(((int(r["ts"]) - now) / 3600.0, v))
+        elif "max_conn" in cur and ("threads" in cur or "conns" in cur):
+            ck = "threads" if "threads" in cur else "conns"
+            label, mx = "连接使用率", cur["max_conn"][0]
+            if mx > 0:
+                for r in conn.execute("SELECT ts, m FROM snapshots WHERE server_id=? AND ok=1 AND ts>=? ORDER BY ts",
+                                      (sid, now - 7200)).fetchall():
+                    v = _num(_json(r["m"], {}).get("i." + ck)) if r["m"] else None
+                    if v is not None:
+                        series.append(((int(r["ts"]) - now) / 3600.0, v * 100.0 / mx))
+        if len(series) >= 6 and series[-1][0] - series[0][0] >= 0.5:
+            fit = linear_fit(series)
+            last = series[-1][1]
+            if fit and fit[1] > 0.5 and 40 <= last < 100:
+                left = (100.0 - last) / fit[1]
+                if left < hours_warn:
+                    out.append(_finding("dbrisk", "%s|connfull" % sid,
+                                        "「%s」%s预计 %.1f 小时后用满" % (name, label, left), "crit" if left < 1 else "warn",
+                                        evidence=["当前 %.1f%%，最近 %.1f 小时平均每小时增加 %.1f 个百分点（%d 个采集点线性拟合）"
+                                                  % (last, series[-1][0] - series[0][0], fit[1], len(series)),
+                                                  "提醒条件：预计少于 %g 小时用满" % hours_warn],
+                                        causes=DB_CAUSES["load"],
+                                        actions=["查看活跃会话与锁等待，确认是否有语句拖住连接", "检查应用连接池上限与连接泄漏",
+                                                 "必要时临时调高最大连接数（需走变更流程）"],
+                                        confidence=0.7, target_name=name))
+    return out
+
+
+def _detect_devbase(conn, now, servers, latest, cfg):
+    """2.51: 设备基线（网络设备、防火墙、VPN、网站与应用、摄像头与安防），见 devbase.py。"""
+    import devbase
+    return devbase.detect(conn, now, servers, latest, cfg, _finding)
+
+
+def _fmt_n(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return ("%d" % v) if abs(v - round(v)) < 0.05 else ("%.1f" % v)
+
+
 def scan(conn, now=None, full=True):
     """跑一轮巡检并落库。返回本轮产出的发现（含数据库中的最新状态）。"""
     now = int(now or time.time())
@@ -665,7 +835,9 @@ def scan(conn, now=None, full=True):
                lambda: _detect_collect_failures(conn, now, servers),
                lambda: _detect_security(conn, now),
                lambda: _detect_forecast(conn, now, servers, latest, tune.get("forecast") or {}),
-               lambda: _detect_anomaly(conn, now, servers, latest, tune.get("anomaly") or {})):
+               lambda: _detect_anomaly(conn, now, servers, latest, tune.get("anomaly") or {}),
+               lambda: _detect_db(conn, now, servers, latest, tune.get("db_watch") or {}),
+               lambda: _detect_devbase(conn, now, servers, latest, tune.get("devbase") or {})):
         try:
             found.extend(fn())
         except Exception as e:                      # 单项失败不能拖垮整轮巡检

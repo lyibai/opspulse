@@ -16,6 +16,7 @@ import monitor_db as mdb
 
 INTERVALS = (30, 60, 120, 180, 300, 600, 900)          # 采集周期可选值（秒）
 AIOPS_MINUTES = (5, 10, 15, 30, 60, 120, 240, 720, 1440)
+PROBE_HOURS = (6, 12, 24, 72, 168)                      # 2.51: 设备基线主动检查间隔
 
 DEFAULTS = {
     "collect_interval": 120,          # 采集周期（秒）；主机 Agent 的上报间隔跟随它（最短 60 秒）
@@ -28,6 +29,10 @@ DEFAULTS = {
     "ai_stream": True,                # AI 助手边生成边显示（服务商不支持时自动退回整段返回）
     "forecast": {"enabled": True, "days": 7},                     # 磁盘写满预测：预计少于 N 天时提醒
     "anomaly": {"enabled": True, "sigma": 3.0, "min_delta": 15},   # 偏离 7 天同时段基线 N 倍标准差且至少相差 M 个百分点
+    "db_watch": {"enabled": True, "sigma": 3.0, "ratio": 2.0, "hours": 6},   # 2.51: 数据库偏离基线、锁累积、连接数用满预测
+    # 2.51: 设备基线。各类 auto = 监控里有这类设备时自动启用；expose = 管理口明文协议探测（主动连接，默认关闭）
+    "devbase": {"enabled": True, "network": "auto", "firewall": "auto", "vpn": "auto", "web": "auto", "camera": "auto",
+                "expose": False, "probe_hours": 24},
     "aiops_auto": {"enabled": True, "minutes": 15, "notify": True, "ai_handle": False},
     "ai_investigate": {"enabled": False, "levels": ["crit"], "daily_limit": 20},
     "notify_group": {"enabled": False, "minutes": 2, "crit_now": True},   # 通知合并等待窗口
@@ -120,6 +125,31 @@ def clean(cur, d):
             t["anomaly"]["sigma"] = _float(a["sigma"], 1.5, 10, "异常判定倍数")
         if "min_delta" in a:
             t["anomaly"]["min_delta"] = _int(a["min_delta"], 1, 100, "异常最小幅度")
+    x = d.get("db_watch")
+    if isinstance(x, dict):
+        if "enabled" in x:
+            t["db_watch"]["enabled"] = _bool(x["enabled"])
+        if "sigma" in x:
+            t["db_watch"]["sigma"] = _float(x["sigma"], 1.5, 10, "数据库异常判定倍数")
+        if "ratio" in x:
+            t["db_watch"]["ratio"] = _float(x["ratio"], 1.2, 20, "数据库异常最小倍数")
+        if "hours" in x:
+            t["db_watch"]["hours"] = _int(x["hours"], 1, 72, "连接数用满提醒小时数")
+    x = d.get("devbase")
+    if isinstance(x, dict):
+        for k in ("enabled", "expose"):
+            if k in x:
+                t["devbase"][k] = _bool(x[k])
+        for k in ("network", "firewall", "vpn", "web", "camera"):
+            if k in x:
+                if x[k] not in ("auto", "on", "off"):
+                    raise mdb.ValidationError("设备基线模式只能是 auto / on / off")
+                t["devbase"][k] = x[k]
+        if "probe_hours" in x:
+            n = _int(x["probe_hours"], 1, 168, "主动检查间隔")
+            if n not in PROBE_HOURS:
+                raise mdb.ValidationError("主动检查间隔只能选 %s 小时" % " / ".join(str(h) for h in PROBE_HOURS))
+            t["devbase"]["probe_hours"] = n
     x = d.get("aiops_auto")
     if isinstance(x, dict):
         for k in ("enabled", "notify", "ai_handle"):
@@ -192,5 +222,5 @@ def collect_interval(conn=None):
 
 def public(cfg):
     out = copy.deepcopy(cfg)
-    out["options"] = {"intervals": list(INTERVALS), "aiops_minutes": list(AIOPS_MINUTES)}
+    out["options"] = {"intervals": list(INTERVALS), "aiops_minutes": list(AIOPS_MINUTES), "probe_hours": list(PROBE_HOURS)}
     return out

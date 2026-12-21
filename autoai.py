@@ -120,8 +120,11 @@ def investigate_prompt(server_name, ev):
             "告警：%s｜%s｜%s（触发时间 %s）\n"
             "要求：1) 先核实告警是否仍然存在、当前数值；2) 查看相关的进程、服务、日志或磁盘目录，找出最可能的原因；"
             "3) 给出处理建议（只建议，不执行任何修改）。\n"
+            "如果是数据库的锁等待、被阻塞会话、死锁或长事务告警，先调用 db_locks 查看谁阻塞了谁和对应语句（server_id 为该对象 ID：%s），"
+            "结束会话只作为建议，写明要结束的会话号。\n"
             "回复格式：第一行一句话结论；然后“依据”最多 3 条；“建议”最多 3 条。保持简短。"
-            % (server_name, ev["level"], ev["message"], time.strftime("%d/%m/%Y %H:%M", time.localtime(ev["ts"]))))
+            % (server_name, ev["level"], ev["message"], time.strftime("%d/%m/%Y %H:%M", time.localtime(ev["ts"])),
+               ev.get("server_id", "")))
 
 
 def _day_count(conn, now):

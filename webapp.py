@@ -2096,6 +2096,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/discover$", path)
         if m:
             return self.server_discover(sc, m.group(1))
+        m = re.match(r"^/api/admin/servers/([a-z0-9-]+)/db-locks$", path)       # 2.51: 锁链与长事务（只读）
+        if m:
+            return self.server_db_locks(u, sc, m.group(1))
         if path == "/api/admin/servers":
             return self.admin_servers(sc)
         if path == "/api/admin/users":
@@ -2140,7 +2143,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/tuning":                    # 2.50: 运行与智能设置
             conn = mdb.connect()
             try:
-                return self.send(200, tuning.public(tuning.load(conn)))
+                cfg = tuning.load(conn)
+                out = tuning.public(cfg)
+                try:
+                    import devbase
+                    out["devbase_status"] = devbase.status(conn, cfg["devbase"])     # 2.51: 每类识别到的设备数
+                except Exception as e:                                             # noqa
+                    out["devbase_status"] = []
+                    print("devbase status:", type(e).__name__, e, flush=True)
+                return self.send(200, out)
             finally:
                 conn.close()
         if path == "/api/admin/settings":
@@ -4952,6 +4963,20 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise HttpError(500, "扫描结果无法解析")
         return data if isinstance(data, list) else []
+
+    def server_db_locks(self, u, sc, sid):
+        """2.51: 数据库锁链与长事务（只读查询，语句字面量已脱敏），15 秒内重复打开用缓存。"""
+        import dblocks
+        conn = mdb.connect()
+        try:
+            s = mdb.get_server(conn, sid)
+            if not s or not sc.manages(s):
+                raise HttpError(404, "服务器不存在")
+        finally:
+            conn.close()
+        res = dblocks.lock_chain(s)
+        self.audit(u, "db_locks_view", sid, "阻塞 %d 条、长事务 %d 条" % (len(res.get("waits") or []), len(res.get("trx") or [])))
+        return self.send(200, res)
 
     def server_discover(self, sc, sid):
         """1.6.7: databases / web servers / services / containers found on a host, to monitor them separately."""

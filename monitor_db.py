@@ -35,7 +35,7 @@ SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_CTL_DIR = os.environ.get("MONITOR_SSH_CTL") or os.path.join(os.path.dirname(KNOWN_HOSTS) or "/tmp", "monitor-cm")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.50.3"
+VERSION = "2.51.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -53,6 +53,9 @@ class ValidationError(Exception):
 
 
 # ------------------------------------------------------------------ database
+# 2.51: 数据库模板中参与趋势与基线的指标（各引擎同名标识含义一致：连接、会话、锁、慢查询、事务）
+DB_TREND_ITEMS = ("threads", "running", "conns", "conn_pct", "sessions", "sess_pct", "active", "idle_tx", "long_tx",
+                  "waiting", "blocked", "lock_waits", "lock_cur", "deadlocks", "slow", "max_conn")
 TREND_KEYS = ("mem_pct", "load1", "disk_pct", "cpu_pct", "net_rx_rate", "net_tx_rate", "tcp_est")
 
 
@@ -68,6 +71,17 @@ def trend_metrics(d):
         mx = v if mx is None else max(mx, v)
     if mx is not None:
         out["disk_max"] = mx
+    fgt = d.get("fgt") if isinstance(d.get("fgt"), dict) else {}
+    if isinstance(fgt.get("sessions"), (int, float)):     # 2.51: 防火墙会话数、VPN 在线隧道数进 7 天基线（设备基线）
+        out["i.fw_sess"] = fgt["sessions"]
+    if fgt.get("vpn"):
+        out["i.vpn_up"] = sum(1 for v in fgt["vpn"] if isinstance(v, dict) and v.get("state") == "up")
+    for x in d.get("items") or []:                       # 2.51: 数据库关键指标进趋势与 7 天基线（偏离基线、趋势预测）
+        if not isinstance(x, dict) or x.get("key") not in DB_TREND_ITEMS or x.get("error") or "rows" in x:
+            continue
+        v = x.get("value")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out["i." + x["key"]] = round(float(v), 3)
     return json.dumps(out, separators=(",", ":"))
 
 
@@ -96,6 +110,51 @@ def connect():
     except sqlite3.DatabaseError:
         pass
     return conn
+
+
+def _upgrade_db_items(c, dbtemplates):
+    """2.51: 给已存在的内置数据库模板补上新增指标（保留用户改过的阈值与自定义项），
+    并为已在监控的对象自动勾选新指标；每个版本只做一次。"""
+    for ver, engines in sorted(dbtemplates.UPGRADE_ITEMS.items()):
+        mk = "db_items_" + ver
+        if c.execute("SELECT v FROM meta WHERE k=?", (mk,)).fetchone() is not None:
+            continue
+        for eid, keys in engines.items():
+            e = dbtemplates.engine(eid)
+            tid = dbtemplates.template_id(eid)
+            row = c.execute("SELECT items FROM templates WHERE id=? AND builtin=1", (tid,)).fetchone()
+            if not e or not row:
+                continue
+            try:
+                cur = json.loads(row[0] or "[]")
+            except ValueError:
+                continue
+            have = {i.get("key"): i for i in cur if isinstance(i, dict)}
+            if all(k in have for k in keys):
+                continue
+            want = [i["key"] for i in e["items"]]
+            merged = [have.get(k) or i for k, i in zip(want, e["items"]) if k in have or k in keys]
+            merged += [i for i in cur if isinstance(i, dict) and i.get("key") not in want]
+            c.execute("UPDATE templates SET items=?, updated_at=? WHERE id=?",
+                      (json.dumps(merged, ensure_ascii=False), int(time.time()), tid))
+        auto = dbtemplates.AUTO_ON.get(ver) or {}
+        for r in c.execute("SELECT id, snmp FROM servers").fetchall():
+            try:
+                sn = json.loads(r[1] or "{}")
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(sn, dict):
+                continue
+            eng = (sn.get("db") or {}).get("engine") if isinstance(sn.get("db"), dict) else None
+            keys = auto.get(eng or "")
+            on = sn.get("items_on")
+            if not keys or not on or sn.get("template") != dbtemplates.template_id(eng):
+                continue
+            add = [k for k in keys if k not in on]
+            if add:
+                sn["items_on"] = list(on) + add
+                c.execute("UPDATE servers SET snmp=? WHERE id=?", (json.dumps(sn, ensure_ascii=False), r[0]))
+        c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, '1')", (mk,))
 
 
 def init_db():
@@ -198,6 +257,7 @@ def init_db():
             c.execute("INSERT OR IGNORE INTO templates(id,name,descr,items,builtin,created_by,created_at,updated_at) "
                       "VALUES(?,?,?,?,1,'system',?,?)", (t["id"], t["name"], t["descr"], json.dumps(t["items"], ensure_ascii=False), now, now))
         c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('db_templates_seeded', ?)", (dbtemplates.SEED_VERSION,))
+    _upgrade_db_items(c, dbtemplates)
     c.execute("""CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
         expires INTEGER NOT NULL, ip TEXT, ua TEXT, device TEXT, how TEXT, ver INTEGER NOT NULL DEFAULT 0,

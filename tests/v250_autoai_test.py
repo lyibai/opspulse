@@ -226,7 +226,7 @@ def t_aiops_auto():
     c = wait_idle(cid) if cid else None
     tools = MODEL.seen[0]["tools"] if MODEL.seen else []
     check("自动分析只提供只读工具（不含任何配置修改工具）", c and c["status"] == "idle" and tools
-          and not (set(tools) & set(ai.CONFIG_NAMES)) and not (set(tools) & set(ai.DEVICE_NAMES)), tools)
+          and not (set(tools) & set(ai.CONFIG_NAMES)) and not (set(tools) & (set(ai.DEVICE_NAMES) - {"db_locks"})), tools)     # 2.51：只读锁链例外
     set_tuning(aiops_auto={"enabled": False, "ai_handle": False})
 
 

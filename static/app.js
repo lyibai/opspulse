@@ -1172,6 +1172,7 @@ function renderDrawer(){
     <div class="btn-group">
       <button type="button" class="btn" data-trend="mem">查看历史趋势</button>
       ${ME.term && kind !== 'net' && kind !== 'device' && (kind !== 'windows' || ME.term === 'full') ? `<button type="button" class="btn" data-term>${ME.term === 'full' ? '打开终端' : '只读命令行'}</button>` : ''}
+      ${isAdmin() && kind === 'device' && d.db && d.db.ok && DB_LOCK_ENGINES.test(d.db.engine || '') ? `<button type="button" class="btn" data-dblocks>锁与长事务</button>` : ''}
       ${ME.ai ? `<a class="btn" href="#/ai?ctx=${encodeURIComponent('server:' + s.id)}" data-go>✦ AI 诊断</a>` : ''}
       ${isAdmin() && kind === 'linux' ? `<a class="btn" href="#/uploads?server=${encodeURIComponent(s.id)}" data-go>上传文件</a>` : ''}
       ${canManage(s.group_id) ? `<a class="btn" href="#/servers?edit=${encodeURIComponent(s.id)}" data-go>管理此服务器</a>` : ''}
@@ -1193,6 +1194,8 @@ $('drawerBody').addEventListener('click', e=>{
   if(e.target.closest('[data-go]')) closeDrawer();
   const sv = e.target.closest('[data-svc],[data-ctr]');
   if(sv){ hideTip(); openService(drawerSid, sv.dataset.ctr || sv.dataset.svc, sv.dataset.ctr ? 'container' : 'service', sv); return; }
+  const dl = e.target.closest('[data-dblocks]');
+  if(dl){ openDbLocks(drawerSid, dl); return; }
   if(e.target.closest('[data-maint]') && window.MonMaint){ window.MonMaint.quick(drawerSid); return; }
   const tm = e.target.closest('[data-term]');
   if(tm && window.MonTerm) window.MonTerm.open(latestCache[drawerSid], tm);
@@ -1318,6 +1321,48 @@ function openService(sid, name, kind, opener){
   if(ME.term && window.MonTerm) btns.push({label: ME.term === 'full' ? '打开终端' : '只读命令行', onClick:d=>{ d.close(true); window.MonTerm.open(s, opener); }});
   btns.push({label:'关闭', cls:'primary'});
   const d = dialog({title, wide:true, html:'', buttons:btns});
+  load(d);
+}
+
+/* ---------------- 2.51 数据库锁与长事务（只读查询，语句字面量已脱敏） ---------------- */
+const DB_LOCK_ENGINES = /^(mysql|mariadb|tdsql|goldendb|postgresql|opengauss|timescaledb|pgvector)$/;
+function dbRowsHtml(rows, cols, empty){
+  if(!rows || !rows.length) return `<div class="empty">${empty}</div>`;
+  return `<div class="table-wrap"><table class="dbl-table"><thead><tr>${cols.map(c=>`<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>
+    `<tr>${cols.map(c=>`<td data-l="${c[1]}" class="${c[2] || ''}">${r[c[0]] == null ? '<span class="muted">-</span>' : esc(String(r[c[0]]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function openDbLocks(sid, opener){
+  const s = latestCache[sid]; if(!s) return;
+  const load = async d => {
+    d.body.innerHTML = '<div class="empty">正在查询…（用监控账号执行只读查询，约需几秒）</div>';
+    try{
+      const r = await api('/api/admin/servers/' + encodeURIComponent(sid) + '/db-locks');
+      if(dlgState !== d) return;
+      if(r.error){ d.body.innerHTML = `<div class="callout danger">${esc(r.error)}</div>` + (r.hint ? `<pre class="code">${esc(r.hint)}</pre>` : ''); return; }
+      const waitSecs = r.waits.length && r.waits[0].wait_age_secs !== undefined ? 'wait_age_secs' : 'wait_secs';
+      const roots = (r.root || []).map(x=>`<span class="badge err">会话 ${esc(x.pid)}</span> 阻塞了 ${x.blocked} 个会话`).join('<br>');
+      d.body.innerHTML = `
+        <div class="dbl-sum">
+          <div><b>${r.waits.length}</b><span>正在等锁</span></div>
+          <div><b>${(r.root || []).length}</b><span>阻塞源会话</span></div>
+          <div><b>${r.trx.length ? esc(String(r.trx[0].trx_secs)) + ' 秒' : '-'}</b><span>最长事务</span></div>
+        </div>
+        ${roots ? `<div class="callout warn">${roots}<br><span class="muted">确认后可由 DBA 结束阻塞源会话，例如 <span class="mono">${esc(r.kill_hint || '')}</span>（平台不执行）。</span></div>` : ''}
+        <div class="grp">谁阻塞了谁</div>
+        ${dbRowsHtml(r.waits, [['waiting_pid','等待会话'],[waitSecs,'已等待（秒）'],['blocking_pid','阻塞会话'],['waiting_query','等待的语句','mono dbl-q'],['blocking_query','阻塞方语句','mono dbl-q']], '当前没有锁等待')}
+        <div class="grp">运行最久的事务</div>
+        ${dbRowsHtml(r.trx, [['pid','会话'],['trx_secs','已运行（秒）'],['state','状态'],['query','当前语句','mono dbl-q']], '当前没有进行中的事务')}
+        <p class="muted" style="font-size:12px;margin-top:10px">${r.demo ? '<span class="badge">演示数据</span> ' : ''}查询时间 ${esc(fmtFull(r.ts))} · 语句中的字符串和数字已替换为 ?，不显示业务数据。</p>`;
+    }catch(e){
+      if(dlgState !== d) return;
+      if(e instanceof AuthError){ d.close(true); handleError(e); return; }
+      d.body.innerHTML = `<div class="callout danger">${esc(e.message)}</div>`;
+    }
+  };
+  const btns = [{label:'刷新', onClick:d=>load(d)}];
+  if(ME.ai) btns.push({label:'✦ 交给 AI 分析', onClick:d=>{ d.close(true); location.hash = '#/ai?q=' + encodeURIComponent('请调用 db_locks 查看「' + s.name + '」的锁链和长事务，分析阻塞原因并给出处理建议（只建议，不执行）。'); }});
+  btns.push({label:'关闭', cls:'primary'});
+  const d = dialog({title:'锁与长事务 · ' + s.name, wide:true, html:'', buttons:btns});
   load(d);
 }
 
