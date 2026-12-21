@@ -3,6 +3,17 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.50.3 — 21/12/2026
+
+- Security page opens without waiting: an expired scan-node status (older than 10 minutes) is shown at once and refreshed in the background, so the page no longer waits for an SSH round trip to the scan node; the PDF report status no longer loads the CJK font (it is loaded only when a report is generated); nmap and pdftotext version checks are cached for 10 minutes.
+  安全检查页打开不再等待：扫描节点状态超过 10 分钟时先显示上次结果、后台刷新，页面不再等扫描节点的 SSH 往返；PDF 报告状态不再加载中文字体（生成报告时才加载）；nmap、pdftotext 版本检查缓存 10 分钟。
+- Phone layout: in the security detail the score and trend share one row, scan and action buttons line up in equal-width groups, the auto-check labels align with their drop-downs, and each finding's level badge sits on the same line as its title.
+  手机端排版：安全详情的评分与趋势同行，扫描与处理按钮等宽成组，自动检查各项标签与下拉框对齐，问题级别标签与标题同行。
+- Light theme: the floating AI assistant drawer is now near opaque with a blur, so the page behind it no longer shows through.
+  浅色主题：悬浮 AI 助手抽屉改为接近不透明并加模糊，不再透出底下的页面。
+- No database or configuration change. Added `tests/v2503_test.py`.
+  无数据库与配置变更；新增 `tests/v2503_test.py`。
+
 ## 2.50.2 — 21/12/2026
 
 - One-command upgrade keeps the installed product line: `get.sh --upgrade` reads the installation folder and downloads Scale 1000 or Scale 5000 again instead of Standard. The installer now refuses to replace the code with an older version or a lower product line and explains why (add `--force` to override); the old code is still backed up first.

@@ -1423,3 +1423,32 @@ body[data-page="ai"] .content{padding-bottom:16px}
 .voice-tts .aid-msg.ai{position:relative;padding-right:42px}
 .aid .ai-msg-files{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
 .aid.ai-drop{outline:2px dashed var(--accent);outline-offset:-6px}
+
+/* 2.50.3：手机端安全详情排版（评分与趋势一行、操作按钮等宽成组、自动检查标签与下拉对齐、问题级别与标题同行） */
+@media (max-width:640px){
+  .sec-head{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px 14px}
+  .sec-big{font-size:36px}
+  .sec-meta{min-width:0}
+  .sec-spark{width:100%}
+  .sec-scan{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:auto;margin:0}
+  .sec-scan .btn{width:100%;justify-content:center;margin:0}
+  .sec-scan .btn.primary{grid-column:1/-1}
+  .sec-selbar{flex-direction:column;align-items:stretch;gap:8px}
+  .sec-selbtns{display:grid;grid-template-columns:auto auto 1fr;gap:8px 14px;align-items:center}
+  .sec-selbtns .btn{grid-column:1/-1;width:100%;justify-content:center}
+  .sec-pol{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+  .sec-polk{display:grid;grid-template-columns:5.5em minmax(0,1fr);align-items:center;gap:4px 8px}
+  .sec-polk select.input{width:100%}
+  .sec-polk .sub{grid-column:2}
+  .sec-find{display:block}
+  .sec-find .sec-lv{display:inline-flex;align-items:center;margin-right:6px;vertical-align:middle}
+  .sec-find .sec-lv + div{display:inline}
+  .sec-find .sec-lv + div .t{display:inline;line-height:1.7}
+  .sec-find .sec-lv + div .t > *{margin-right:4px;vertical-align:middle}
+  .sec-find .sec-lv + div .d{display:block;margin-top:2px}
+  .sec-find .a{margin-top:4px}
+  .sec-acts{margin-top:8px}
+  .sec-acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .sec-acts .btn{width:100%;justify-content:center;padding-left:4px;padding-right:4px;white-space:nowrap}
+  .sec-acts .btn.primary{grid-column:1/-1}
+}

@@ -266,8 +266,28 @@ def node_error(res, folder=""):
     return t % (folder if "%s/" in t else (res.get("detail") or "")) if "%s" in t else t
 
 
+_NODE_REFRESH = threading.Lock()
+
+
+def _node_refresh_bg():
+    """2.50.3: refresh the scan-node status in the background (one at a time)."""
+    if not _NODE_REFRESH.acquire(False):
+        return
+
+    def run():
+        try:
+            node_status(refresh=True)
+        except Exception:
+            pass
+        finally:
+            _NODE_REFRESH.release()
+    threading.Thread(target=run, name="scan-node-status", daemon=True).start()
+
+
 def node_status(refresh=False):
-    """Cached status of the scan node (Trivy version, database date, memory); refreshed at most every 10 minutes."""
+    """Cached status of the scan node (Trivy version, database date, memory); refreshed at most every 10 minutes.
+    2.50.3: an expired cache is returned at once and refreshed in the background, so opening the security page
+    never waits for an SSH round trip to the scan node; only the very first check (no cache yet) waits."""
     conn = mdb.connect()
     try:
         cfg = load_settings(conn)
@@ -275,7 +295,9 @@ def node_status(refresh=False):
     finally:
         conn.close()
     key = "%s|%s" % (cfg["scan_node"], cfg["node_dir"])
-    if cached and cached.get("key") == key and not refresh and time.time() - cached.get("ts", 0) < 600:
+    if cached and cached.get("key") == key and not refresh:
+        if time.time() - cached.get("ts", 0) >= 600:
+            _node_refresh_bg()
         return cached
     res = node_call(cfg, {"mode": "status", "min_mem": cfg["min_mem_mb"]}, timeout=60)
     srv, folder = node_target(cfg)
@@ -390,7 +412,20 @@ def nmap_bin():
     return p if os.access(p, os.X_OK) else shutil.which("nmap")
 
 
+_NMAP_VER = {"ts": 0, "bin": None, "v": None}
+
+
 def nmap_version():
+    """2.50.3: cached for 10 minutes (was a new process on every security page load)."""
+    b = nmap_bin()
+    if _NMAP_VER["bin"] == b and time.time() - _NMAP_VER["ts"] < 600:
+        return _NMAP_VER["v"]
+    v = _nmap_version()
+    _NMAP_VER.update(ts=time.time(), bin=b, v=v)
+    return v
+
+
+def _nmap_version():
     b = nmap_bin()
     if not b:
         return None
