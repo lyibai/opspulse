@@ -79,7 +79,8 @@ Options
   --no-firewall       do not open 80/443 in firewalld / ufw
   --rewrite-units     on --upgrade, also rewrite the systemd units
   --reconfigure-web   on --upgrade, also rewrite the Nginx site
-  --force             continue although another Nginx site already uses the domain
+  --force             continue although another Nginx site already uses the domain; on --upgrade, also
+                      allow installing an older version or a lower product line
   --dry-run           show what would be done, change nothing
   -y, --yes           do not ask questions
   -h, --help          this help
@@ -174,6 +175,12 @@ ask() {                      # ask "question" -> 0 yes / 1 no
   case "$a" in n|N|no|NO) return 1 ;; *) return 0 ;; esac
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+line_of() {   # 产品线：按代码目录中的专属模块识别（五千台版有 nodes.py，千台版有 apicache.py）
+  if [ -f "$1/nodes.py" ]; then echo 5000; elif [ -f "$1/apicache.py" ]; then echo 1000; else echo standard; fi
+}
+line_rank() { case "$1" in 5000) echo 3 ;; 1000) echo 2 ;; *) echo 1 ;; esac; }
+line_name() { case "$1" in 5000) echo "五千台版" ;; 1000) echo "千台版" ;; *) echo "标准版" ;; esac; }
+line_arg()  { case "$1" in 5000) echo 5000 ;; 1000) echo 1000 ;; *) echo standard ;; esac; }
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }   # ver_ge A B: A >= B
 
 # ---- 1. environment -------------------------------------------------------------------------------------------------
@@ -827,6 +834,16 @@ do_upgrade() {
   local old; old="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$DIR/monitor_db.py" 2>/dev/null || echo "?")"
   local new; new="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC/monitor_db.py")"
   info "安装目录：$DIR；$old → $new"
+  if [ "$old" != "?" ] && [ -n "$new" ] && ! ver_ge "$new" "$old"; then
+    [ "$FORCE" = 1 ] || die "要安装的代码（$new）比已安装的（$old）旧。回退请用升级时生成的代码备份（见升级文档）；确认要换成旧版本可加 --force"
+    warn "按 --force 安装旧版本：$old → $new"
+  fi
+  local oline nline; oline="$(line_of "$DIR")"; nline="$(line_of "$SRC")"
+  info "产品线：$(line_name "$oline") → $(line_name "$nline")"
+  if [ "$(line_rank "$nline")" -lt "$(line_rank "$oline")" ]; then
+    [ "$FORCE" = 1 ] || die "已安装$(line_name "$oline")，要安装的代码是$(line_name "$nline")，换成低一级产品线会失去该产品线的调度、缓存或采集节点能力。请用对应产品线升级（一键部署加 --line $(line_arg "$oline")）；确认要换可加 --force"
+    warn "按 --force 换成低一级产品线：$(line_name "$oline") → $(line_name "$nline")"
+  fi
   ensure_python
   if [ -f "$MON_ETC/monitor.env" ]; then
     PORT="$(sed -n 's/^MONITOR_PORT=//p' "$MON_ETC/monitor.env" | head -1)"; PORT="${PORT:-8899}"

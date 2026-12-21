@@ -200,6 +200,80 @@ class DeployScriptsTest(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def _fake_install(self, tmp, version, extra=()):
+        inst = os.path.join(tmp, "inst")
+        os.makedirs(inst)
+        open(os.path.join(inst, "webapp.py"), "w").close()
+        with open(os.path.join(inst, "monitor_db.py"), "w") as f:
+            f.write('VERSION = "%s"\n' % version)
+        for name in extra:
+            open(os.path.join(inst, name), "w").close()
+        return inst
+
+    def _installer_upgrade(self, inst):
+        tmp = os.path.dirname(inst)
+        osr = os.path.join(tmp, "os-release")
+        with open(osr, "w") as f:
+            f.write('ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22.04"\n')
+        env = dict(os.environ, REQUIRE_ROOT="0", SKIP_PKG="1", OS_RELEASE=osr, MON_ETC=os.path.join(tmp, "etc"),
+                   SYSTEMD_DIR=os.path.join(tmp, "systemd"), LOG_FILE=os.path.join(tmp, "install.log"))
+        return run(["bash", os.path.join(DEPLOY, "install.sh"), "--upgrade", "--dir", inst, "-y"], env=env)
+
+    def test_upgrade_refuses_older_version(self):
+        tmp = tempfile.mkdtemp(prefix="downgrade_")
+        try:
+            inst = self._fake_install(tmp, "99.0.0", ("apicache.py", "nodes.py") if os.path.isfile(os.path.join(ROOT, "nodes.py")) else
+                                      (("apicache.py",) if os.path.isfile(os.path.join(ROOT, "apicache.py")) else ()))
+            rc, out, err = self._installer_upgrade(inst)
+            self.assertNotEqual(rc, 0, out + err)
+            self.assertIn("比已安装的（99.0.0）旧", out + err)
+            self.assertIn("--force", out + err)
+            self.assertFalse(os.path.isdir(os.path.join(inst, "backups")), "must stop before any change")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_upgrade_refuses_lower_product_line(self):
+        if os.path.isfile(os.path.join(ROOT, "nodes.py")):
+            self.skipTest("the 5000 line is the highest product line")
+        higher = ("apicache.py", "nodes.py") if os.path.isfile(os.path.join(ROOT, "apicache.py")) else ("apicache.py",)
+        tmp = tempfile.mkdtemp(prefix="lineguard_")
+        try:
+            inst = self._fake_install(tmp, VERSION, higher)
+            rc, out, err = self._installer_upgrade(inst)
+            self.assertNotEqual(rc, 0, out + err)
+            self.assertIn("低一级产品线", out + err)
+            self.assertIn("--line", out + err)
+            self.assertFalse(os.path.isdir(os.path.join(inst, "backups")), "must stop before any change")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_get_upgrade_keeps_installed_line(self):
+        if os.geteuid() != 0 or not shutil.which("systemctl") or shutil.disk_usage("/root").free < 600 * 1024 * 1024:
+            self.skipTest("needs root, systemctl and 500 MB under /root")
+        for extra, branch in (((), "main"), (("apicache.py",), "scale-1000"), (("apicache.py", "nodes.py"), "scale-5000")):
+            tmp = tempfile.mkdtemp(prefix="getline_")
+            try:
+                inst = self._fake_install(tmp, VERSION, extra)
+                unitdir = os.path.join(tmp, "systemd")
+                os.makedirs(unitdir)
+                with open(os.path.join(unitdir, "opspulse-webapp.service"), "w") as f:
+                    f.write("[Service]\nWorkingDirectory=%s\n" % inst)
+                bindir = os.path.join(tmp, "bin")
+                os.makedirs(bindir)
+                log = os.path.join(tmp, "curl.log")
+                with open(os.path.join(bindir, "curl"), "w") as f:      # stand-in: record the address, download fails
+                    f.write('#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %s\nexit 22\n' % log)
+                os.chmod(os.path.join(bindir, "curl"), 0o755)
+                script = os.path.join(tmp, "get.sh")                    # outside a git clone: download mode
+                shutil.copy2(os.path.join(DEPLOY, "get.sh"), script)
+                env = dict(os.environ, SYSTEMD_DIR=unitdir, PATH=bindir + os.pathsep + os.environ.get("PATH", ""))
+                rc, out, err = run(["bash", script, "--upgrade", "-y"], env=env)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("按", out)
+                self.assertIn("/tar.gz/%s" % branch, read(log), out + err)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
     @unittest.skipUnless(os.geteuid() == 0 and shutil.which("curl") and shutil.which("python3"), "need root, curl, python3")
     def test_verify_script(self):
         tmp = tempfile.mkdtemp(prefix="verify_")

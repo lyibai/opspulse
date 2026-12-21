@@ -121,6 +121,7 @@ function build(){
   el.addEventListener('drop', e => { if(!e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); el.classList.remove('ai-drop'); addFiles([...e.dataTransfer.files]); });
   el.querySelector('#aidMic').addEventListener('click', () => K.listen(el.querySelector('#aidText'), el.querySelector('#aidMic'), voiceButtons));
   el.querySelector('#aidAuto').addEventListener('click', () => K.setAuto(!V.auto, K.lastAnswer(S.data)));
+  S.el = el;                                       // 2.50.2: set before drawing the voice buttons (icon was empty until toggled)
   V.autoFns.push(voiceButtons);
   voiceButtons();
   el.addEventListener('click', e => {

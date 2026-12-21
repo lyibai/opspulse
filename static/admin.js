@@ -2064,7 +2064,7 @@ async function loadAiops(){
         <span class="muted" style="font-size:12px">置信度 ${Math.round((x.confidence || 0) * 100)}%</span>
         ${x.ticket_no ? `<span class="badge info">${esc(x.ticket_no)}</span>` : ''}
         ${x.ai_chat ? `<a class="badge info" href="#/ai?c=${esc(x.ai_chat)}" title="查看 AI 处理对话">AI 已处理</a>` : ''}
-        <span class="muted" style="font-size:12px;margin-left:auto">对象 ${esc(x.target_name || x.target)} · ${esc(M.fmtAgo(x.last_seen))}</span>
+        <span class="muted" style="font-size:12px;margin-left:auto">对象 ${esc(x.target_name || x.target)} · ${esc(M.fmtAgo(M.nowSec() - x.last_seen))}</span>
       </div>
       <div style="margin-top:6px;font-size:13px">
         <div><span class="muted">证据：</span>${(x.evidence || []).map(e=>esc(e)).join('；') || '-'}</div>

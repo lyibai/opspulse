@@ -1,6 +1,10 @@
 # OpsPulse Installation
 
-Applies to Standard (`main`, current version 2.50.1), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
+Applies to Standard (`main`, current version 2.50.2), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
+
+> **See it first**: two live demo sites with the same content, Seoul <https://mdemo.sel.lyibai.com> (outside mainland China) and Guangzhou <https://mdemo.can.lyibai.com> (mainland China). The demo account and today's password are on the sign-in page; data is simulated and reset every night at 3:00. This is what your console will look like once installed.
+
+![Overview](../images/en-overview.webp)
 
 ## 1. Before you start
 
@@ -8,7 +12,7 @@ Applies to Standard (`main`, current version 2.50.1), Scale 1000 (`scale-1000`) 
 
 | Line | Monitored objects | One-command option | Recommended server |
 |---|---|---|---|
-| Standard (`main`, current 2.50.1) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
+| Standard (`main`, current 2.50.2) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
 | Scale 1000 (`scale-1000`) | up to 1,000 | `--line 1000` (downloads `scale-1000`) | 4 vCPU, 8 GB RAM, 40–60 GB SSD |
 | Scale 5000 (`scale-5000`) | 1,000–5,000, several sites | `--line 5000` (downloads `scale-5000`) | central 4–8 vCPU, 8–16 GB, 80–120 GB SSD; collector node 2 vCPU 2 GB per ~1,000 objects |
 
@@ -48,13 +52,15 @@ The script:
 
 Add `--dry-run` to any command to list the steps without changing anything.
 
+Upgrading is one command too (`--upgrade`): the script recognises the installed product line from the installation folder (Scale 1000 and Scale 5000 are never swapped for Standard), the installer refuses to replace the code with an older version or a lower product line (add `--force` if you really mean it), and the old code is backed up before it is overwritten. See [Upgrade, backup and recovery](upgrade.md).
+
 Inside a git clone of this repository, `sudo bash deploy/get.sh ...` uses the current checkout and calls `deploy/install.sh` directly when `--line`, `--ref`, `--package` and `--url` are all absent; otherwise it fetches from the requested source. Run `bash deploy/get.sh --help` for the entry-script options and see [deploy/README.md](../../deploy/README.md) for examples.
 
 ### 2.2 Options of the one-command script
 
 | Option | Meaning |
 |---|---|
-| `--line standard \| 1000 \| 5000` | product line, Standard by default |
+| `--line standard \| 1000 \| 5000` | product line; Standard for a new installation, and with `--upgrade` the line already installed |
 | `--domain`, `--email` | site domain and certificate e-mail (asked when missing) |
 | `--ref <tag or commit>` | install that version instead of the line's latest |
 | `--package <file>` | install from a release package on the server, no download |
@@ -70,7 +76,7 @@ Inside a git clone of this repository, `sudo bash deploy/get.sh ...` uses the cu
 Get the release package on a machine with internet access (from your supplier, or run `bash deploy/package.sh` in the code folder, which writes `dist/opspulse-<line>-<version>.tar.gz`, its `.sha256` and `get.sh`). Copy the three files into one folder on the server, then:
 
 ```bash
-sudo bash get.sh --package opspulse-standard-2.50.1.tar.gz --domain monitor.example.com --email admin@example.com
+sudo bash get.sh --package opspulse-standard-2.50.2.tar.gz --domain monitor.example.com --email admin@example.com
 ```
 
 The script checks the SHA-256 and stops on a mismatch. You can also unpack the package into an empty folder and run `sudo bash deploy/install.sh --domain …` from it.

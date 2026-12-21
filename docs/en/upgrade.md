@@ -1,6 +1,6 @@
 # OpsPulse Upgrade, Backup and Recovery
 
-Applies to Standard (`main`, current 2.50.1), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch (1.6.x). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version. `deploy/get.sh --upgrade` upgrades Standard `main` by default.
+Applies to Standard (`main`, current 2.50.2), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch (1.6.x). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version. `deploy/get.sh --upgrade` keeps the installed product line (from 2.50.2): Scale 1000 stays on Scale 1000 and Scale 5000 on Scale 5000; when no installation is found it upgrades Standard `main`.
 
 ## 1. Upgrade paths
 
@@ -10,7 +10,7 @@ Applies to Standard (`main`, current 2.50.1), Scale 1000 (`scale-1000`) and Scal
 | Standard 1.6 | Scale 1000 · 1.7 | in place (add `--line 1000`) |
 | Scale 1000 · 1.7 | Scale 5000 · 2.0 | in place (add `--line 5000`), then collector nodes as needed ([installation](installation.md), section 6) |
 
-Minor versions of the same line upgrade directly; the current Standard `main` line uses one version number (2.50.1) and needs no `--line` when upgrading.
+Minor versions of the same line upgrade directly; the current Standard `main` line uses one version number (2.50.2) and needs no `--line` when upgrading.
 
 ## 2. Before upgrading
 
@@ -36,7 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --upgrade --dry-run       # preview only
 ```
 
-- The install folder is found automatically; add `--instance <name>` for a second copy and `--ref <tag or commit>` for a given version.
+- Downgrade protection (from 2.50.2): if the code to be installed is older than the installed version, or belongs to a lower product line (for example Scale 5000 to Standard), the installer stops, explains why and changes nothing. Use the code backup in section 5 to roll back; add `--force` if you really mean it.
+- The install folder and product line are found automatically; add `--instance <name>` for a second copy and `--ref <tag or commit>` for a given version.
 - The current code is backed up to `<install folder>/backups/code-<time>.tar.gz` (last five kept), the new code is copied, only this installation's services restart, and `/api/version` is checked.
 - The upgrade prints a rollback command at the end; keep it.
 - To rewrite the Nginx site from the current template as well (the old file is backed up), add `--reconfigure-web --domain <domain>`.
@@ -102,14 +103,14 @@ acme.sh checks the certificate daily and renews it automatically. To issue it ag
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --renew-cert --domain <domain>
 ```
 
-## Upgrading from the console (1.12+)
+## 9. Upgrading from the console (1.12+)
 
 "System → System upgrade" accepts an offline package: the platform verifies the RSA-SHA256 signature and every file hash,
 runs pre-checks, asks for the password / authenticator code again, then backs up the database and code, runs the installer,
 and restarts the services. Status and log are shown on the same page; "code backups and rollback" restores the previous
 version (database backups in `backups/db-*.sqlite`). Online update checking is reserved and disabled by default.
 
-## Choosing a database (installer 1.12+, runtime since 2.30)
+## 10. Choosing a database (installer 1.12+, runtime since 2.30)
 
 `deploy/install.sh --db sqlite|postgres|mysql` (with `--db-host`, `--db-name`, `--db-user`, `--db-pass` or `--db-url`)
 validates connectivity, creates the schema, copies existing SQLite data with `python3 dbstore.py migrate --url …`

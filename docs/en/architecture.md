@@ -1,6 +1,6 @@
 # Architecture and Code Guide
 
-Applies to OpsPulse 1.6 / 1.7 / 2.0. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
+Applies to OpsPulse 2.50.x (Standard, Scale 1000 and Scale 5000); version numbers in brackets show when a feature was added. For maintainers, integrators and anyone reviewing the code: what the parts are, what each file does, where data lives and how to change things safely.
 Installation: [installation](installation.md) · Features: [user guide](user-guide.md) · AI integration: [AI integration](ai-integration.md) · Licensing: [licensing](licensing.md).
 
 ## 1. Overview

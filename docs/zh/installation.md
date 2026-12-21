@@ -1,6 +1,10 @@
 # OpsPulse 安装部署
 
-适用于标准版（`main`，当前版本 2.50.1）、千台版（`scale-1000`）和五千台版（`scale-5000`）；`release/1.6` 为历史标准版分支，保留 1.6.x。三条产品线用同一个一键部署脚本 `deploy/get.sh` 和安装程序 `deploy/install.sh`，命令相同，只有产品线参数不同。下面的命令都以 root 执行（或加 `sudo`）。
+适用于标准版（`main`，当前版本 2.50.2）、千台版（`scale-1000`）和五千台版（`scale-5000`）；`release/1.6` 为历史标准版分支，保留 1.6.x。三条产品线用同一个一键部署脚本 `deploy/get.sh` 和安装程序 `deploy/install.sh`，命令相同，只有产品线参数不同。下面的命令都以 root 执行（或加 `sudo`）。
+
+> **装之前先看看**：广州 <https://mdemo.can.lyibai.com>（中国大陆）和首尔 <https://mdemo.sel.lyibai.com>（海外）两套在线演示站内容相同，演示账号和当天密码显示在登录页，数据为模拟数据，每天凌晨 3:00 重置。装好后的控制台就是这个样子。
+
+![监控总览](../images/zh-overview.webp)
 
 ## 1. 准备
 
@@ -8,7 +12,7 @@
 
 | 产品线 | 适用规模 | 一键部署参数 | 推荐配置 |
 |---|---|---|---|
-| 标准版（`main`，当前 2.50.1） | 约 200 个监控对象以内 | `--line standard`（默认，下载 `main`） | 2 核、2–4 GB 内存、20–40 GB 磁盘 |
+| 标准版（`main`，当前 2.50.2） | 约 200 个监控对象以内 | `--line standard`（默认，下载 `main`） | 2 核、2–4 GB 内存、20–40 GB 磁盘 |
 | 千台版（`scale-1000`） | 1000 个以内 | `--line 1000`（下载 `scale-1000`） | 4 核、8 GB 内存、40–60 GB SSD |
 | 五千台版（`scale-5000`） | 1000–5000 个，多站点 | `--line 5000`（下载 `scale-5000`） | 中心 4–8 核、8–16 GB、80–120 GB SSD；采集节点每约 1000 台 2 核 2 GB |
 
@@ -48,13 +52,15 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 任何命令都可以先加 `--dry-run` 预览，只列出步骤，不做改动。
 
+升级同样一条命令（`--upgrade`）：脚本按已安装目录识别产品线（千台版、五千台版不会被换成标准版），安装程序会拒绝把代码换成更旧的版本或更低的产品线（确需如此时加 `--force`），并在覆盖前备份旧代码，详见 [升级、备份与恢复](upgrade.md)。
+
 在仓库克隆目录内执行 `sudo bash deploy/get.sh …`，且未指定 `--line`、`--ref`、`--package`、`--url` 时，直接使用当前克隆的代码并调用 `deploy/install.sh`，不再下载；指定了这些参数时按对应来源获取。入口脚本的参数（含 `--help`）与本地克隆模式见 [deploy/README.md](../../deploy/README.md)。
 
 ### 2.2 一键部署的参数
 
 | 参数 | 说明 |
 |---|---|
-| `--line standard \| 1000 \| 5000` | 产品线，默认标准版 |
+| `--line standard \| 1000 \| 5000` | 产品线；新安装默认标准版，`--upgrade` 时默认沿用已安装的产品线 |
 | `--domain`、`--email` | 网站域名、证书通知邮箱（不填时交互询问） |
 | `--ref <标签或提交>` | 安装指定版本，而不是该产品线的最新版本 |
 | `--package <文件>` | 用服务器上的离线发布包安装，不下载 |
@@ -70,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 在能上网的电脑上取得发布包（向供应商索取，或在代码目录执行 `bash deploy/package.sh`，生成 `dist/opspulse-<产品线>-<版本>.tar.gz`、同名 `.sha256` 和 `get.sh`），把这三个文件传到服务器同一目录，然后：
 
 ```bash
-sudo bash get.sh --package opspulse-standard-2.50.1.tar.gz --domain monitor.example.com --email admin@example.com
+sudo bash get.sh --package opspulse-standard-2.50.2.tar.gz --domain monitor.example.com --email admin@example.com
 ```
 
 脚本先校验 SHA-256，不一致就停止。也可以把发布包解压到一个空目录，直接运行其中的 `sudo bash deploy/install.sh --domain …`。
