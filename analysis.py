@@ -142,22 +142,33 @@ def _mean(xs):
     return round(sum(xs) / len(xs), 2) if xs else None
 
 
-def summarize(conn, servers, sites, gnames, start, end, now, cfg, compare=True):
-    """servers / sites：调用方已按权限过滤的对象（dict）；gnames：{分组 id: 名称}。"""
+def _summ(conn, kind, ids, start, end, now, cfg, days, source):
+    if source is None:
+        return rollup.summary(conn, kind, ids, start, end, now, cfg, days=days)
+    per, pday = source(kind, start, end)                   # 全部对象（调用方缓存），这里按可见对象过滤
+    objs = {str(i) for i in ids}
+    if days is not None:
+        rollup.add_days(days, pday, objs)
+    return {k: v for k, v in per.items() if k in objs}
+
+
+def summarize(conn, servers, sites, gnames, start, end, now, cfg, compare=True, source=None):
+    """servers / sites：调用方已按权限过滤的对象（dict）；gnames：{分组 id: 名称}。
+    source(kind, start, end)：可选，返回全部对象的 rollup.summary_raw 结果（大规模版本按时间段缓存后按用户过滤）。"""
     sdays, wdays = {}, {}
     strip = end - start <= DAY_STRIP_MAX
     sids = [s["id"] for s in servers]
     wids = [str(x["id"]) for x in sites]
-    ss = rollup.summary(conn, "s", sids, start, end, now, cfg, days=sdays if strip else None)
-    ws = rollup.summary(conn, "w", wids, start, end, now, cfg, days=wdays if strip else None)
+    ss = _summ(conn, "s", sids, start, end, now, cfg, sdays if strip else None, source)
+    ws = _summ(conn, "w", wids, start, end, now, cfg, wdays if strip else None, source)
     alerts = alert_counts(conn, start, end)
     span = end - start
     pstart = start - span
     oldest = rollup.oldest(conn)
     prev_ok = compare and oldest is not None and oldest < start
     if prev_ok:
-        ps = rollup.summary(conn, "s", sids, pstart, start, now, cfg)
-        pw = rollup.summary(conn, "w", wids, pstart, start, now, cfg)
+        ps = _summ(conn, "s", sids, pstart, start, now, cfg, None, source)
+        pw = _summ(conn, "w", wids, pstart, start, now, cfg, None, source)
         palerts = alert_counts(conn, pstart, start)
     else:
         ps, pw, palerts = {}, {}, {}

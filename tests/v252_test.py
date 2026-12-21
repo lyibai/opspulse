@@ -221,6 +221,19 @@ d2 = analysis.summarize(mdb.connect(), servers, sites, {}, start, end, now, cfg,
 check("关闭对比时不返回上期", d2["prev"] is None and d2["pkpi"] is None and busy["p"] and
       next(r for r in d2["servers"] if r["id"] == "busy")["p"] is None)
 
+allsrv = servers + [{"id": "other-tenant", "name": "其他租户", "enabled": 1, "group_id": 3}]
+c3 = mdb.connect()
+raw_cache = {}
+def source(kind, a, b):                                    # 大规模版本：全部对象算一次，按用户过滤
+    ids = [x["id"] for x in allsrv] if kind == "s" else [str(x["id"]) for x in sites]
+    return raw_cache.setdefault((kind, a, b), rollup.summary_raw(c3, kind, ids, a, b, now, cfg))
+sub = [x for x in servers if x["group_id"] == 1]
+d3 = analysis.summarize(c3, sub, [], {1: "总部"}, start, end, now, cfg, source=source)
+d4 = analysis.summarize(c3, sub, [], {1: "总部"}, start, end, now, cfg)
+c3.close()
+check("source 缓存全量后按用户过滤，与直接计算一致", json.dumps(d3, sort_keys=True) == json.dumps(d4, sort_keys=True)
+      and len(raw_cache) == 4)
+
 brief = analysis.ai_brief(d)
 raw = json.dumps(brief, ensure_ascii=False)
 check("AI 数据：总览、上期、处置、发现、对象", all(x in brief for x in ("kpi", "previous_kpi", "incident_handling", "insights",
