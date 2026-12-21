@@ -122,6 +122,57 @@ def latest_cache_clear():
     with LATEST_LOCK:
         LATEST_CACHE.clear()
 GZIP_MIN = 1024
+RE_STATIC_REF = re.compile(rb'((?:src|href)=")/static/([A-Za-z0-9_][A-Za-z0-9_.-]{0,80})(")')
+HTML_CACHE = {}                         # 2.51.1: html etag -> (fingerprint key, bytes, gzip bytes, etag)
+
+
+def static_entry(path, ext):
+    """(bytes, gzip bytes, etag) of a static file, read and compressed once per (mtime, size)."""
+    st = os.stat(path)
+    ent = STATIC_CACHE.get(path)
+    if not ent or ent[0] != (st.st_mtime, st.st_size):        # v2.13: read and compress each file once
+        with open(path, "rb") as f:
+            raw = f.read()
+        etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
+        gz = gzip.compress(raw, 9) if ext in (".js", ".css", ".html", ".svg") and len(raw) > GZIP_MIN else None
+        ent = STATIC_CACHE[path] = ((st.st_mtime, st.st_size), raw, gz, etag)
+    return ent[1], ent[2], ent[3]
+
+
+def static_version(name):
+    """Content fingerprint of static/<name>, or "" when it is not a plain static file."""
+    try:
+        name = name.decode() if isinstance(name, bytes) else name
+        ext = os.path.splitext(name)[1].lower()
+        path = os.path.join(STATIC_DIR, name)
+        if ext not in STATIC_TYPES or ext == ".html" or not os.path.isfile(path):
+            return ""
+        return static_entry(path, ext)[2].strip('"')
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def versioned_html(raw):
+    """2.51.1: /static/x.js in a page becomes /static/x.js?v=<fingerprint>; such URLs are cached for a year, and a
+    deployment changes the fingerprint, so the browser no longer re-checks every file on each visit."""
+    refs = sorted(set(m.group(2) for m in RE_STATIC_REF.finditer(raw)))
+    vers = [(r, static_version(r)) for r in refs]
+    key = (hashlib.sha1(raw).hexdigest(), tuple(vers))
+    ent = HTML_CACHE.get(key[0])
+    if ent and ent[0] == key:
+        return ent[1], ent[2], ent[3]
+    vmap = dict(vers)
+
+    def sub(m):
+        v = vmap.get(m.group(2))
+        return m.group(1) + b"/static/" + m.group(2) + ((b"?v=" + v.encode()) if v else b"") + m.group(3)
+    out = RE_STATIC_REF.sub(sub, raw)
+    gz = gzip.compress(out, 9) if len(out) > GZIP_MIN else None
+    etag = '"%s"' % hashlib.sha1(out).hexdigest()[:16]
+    if len(HTML_CACHE) > 64:
+        HTML_CACHE.clear()
+    HTML_CACHE[key[0]] = (key, out, gz, etag)
+    return out, gz, etag
 GZIP_TYPES = ("application/json", "text/html", "text/css", "application/javascript", "text/javascript", "image/svg+xml",
               "text/plain")
 SECRET_FILE = os.path.join(mdb.BASE_DIR, "secret.key")
@@ -1781,25 +1832,24 @@ class Handler(BaseHTTPRequestHandler):
         path = os.path.realpath(os.path.join(STATIC_DIR, name))
         if not path.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(path):
             raise HttpError(404, "not found")
-        st = os.stat(path)
-        ent = STATIC_CACHE.get(path)
-        if not ent or ent[0] != (st.st_mtime, st.st_size):        # v2.13: read and compress each file once
-            with open(path, "rb") as f:
-                raw = f.read()
-            etag = '"%s"' % hashlib.sha1(raw).hexdigest()[:16]
-            gz = gzip.compress(raw, 9) if ext in (".js", ".css", ".html", ".svg") and len(raw) > GZIP_MIN else None
-            ent = STATIC_CACHE[path] = ((st.st_mtime, st.st_size), raw, gz, etag)
-        _, raw, gz, etag = ent
-        # revalidate every time (no-cache) so a deployment is picked up at once; unchanged files answer 304
+        raw, gz, etag = static_entry(path, ext)
+        cache = "no-cache"
+        if ext == ".html":                                          # 2.51.1: 页面里的静态文件带内容指纹
+            raw, gz, etag = versioned_html(raw)
+        else:
+            v = parse_qs(urlsplit(self.path).query).get("v", [""])[0]
+            if v and v == etag.strip('"'):                         # 指纹与当前内容一致：浏览器长期缓存，不再每次确认
+                cache = "public, max-age=31536000, immutable"
+        # otherwise revalidate every time (no-cache) so a deployment is picked up at once; unchanged files answer 304
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", cache)
             for k, v in dict(SECURITY_HEADERS, **(headers or {})).items():
                 self.send_header(k, v)
             self.end_headers()
             return
-        self.send(200, raw, STATIC_TYPES[ext], headers=dict(headers or {}, ETag=etag), cache="no-cache", gz=gz)
+        self.send(200, raw, STATIC_TYPES[ext], headers=dict(headers or {}, ETag=etag), cache=cache, gz=gz)
 
     def twin_view(self, path):
         """1.6.2: the full-screen digital twin display for a site (layout page from static/twinx/)."""
@@ -3229,10 +3279,21 @@ class Handler(BaseHTTPRequestHandler):
                 if path == "/api/admin/twins/order":
                     twin.reorder(conn, data.get("ids") or [])
                     return self.send(200, {"ok": True})
-                m = re.match(r"^/api/admin/twins/([a-z0-9]{2,20})(/delete)?$", path)
+                m = re.match(r"^/api/admin/twins/([a-z0-9]{2,20})(/delete|/copy)?$", path)
                 if not m:
                     raise HttpError(404, "not found")
+                if m.group(2) == "/copy":                                     # 2.51.1: 复制站点
+                    src = twin.get_site(conn, m.group(1))
+                    if not src:
+                        raise HttpError(404, "站点不存在")
+                    name = (str(data.get("name") or "").strip() or src["name"] + " 副本")[:40]
+                    sid = twin.save_site(conn, {"name": name, "cfg": src["cfg"]}, u["username"])
+                    self.audit(u, "twin_create", sid, "复制自 %s：%s" % (m.group(1), name))
+                    return self.send(200, {"ok": True, "id": sid})
                 if m.group(2):
+                    if not twin.get_site(conn, m.group(1)):
+                        raise HttpError(404, "站点不存在")
+                    self.verify_again(u, data, fresh=True)                    # 2.51.1: 删除站点每次都要验证码 / 通行密钥
                     if not twin.delete_site(conn, m.group(1)):
                         raise HttpError(404, "站点不存在")
                     self.audit(u, "twin_delete", m.group(1), "")

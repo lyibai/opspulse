@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.51.1 — 21/12/2026
+
+- Digital twin site cards now carry buttons like the big-screen cards: Open, Display mode (layout sites), Drag to edit (custom sites), Copy, Share, AI design and Delete. Deleting a site, from the card or inside the site, asks for a verification code, recovery code or passkey every time; accounts without two-step verification enter their login password.
+  数字孪生站点卡片新增操作按钮（与监控大屏一致）：打开、大屏模式（展示布局站点）、拖拽编辑（自定义站点）、复制、分享、AI 设计、删除。无论在卡片上还是站点内删除站点，每次都要输入验证码 / 恢复码或使用通行密钥；未开启二次验证的账号输入登录密码。
+- Faster page opening: pages that used to wait for one request before sending the next (accounts, system settings, traces, websites, cloud resources, big screens) now send them together, saving one or two network round trips each. Static files referenced by the pages carry a content fingerprint and are cached by the browser for a year; a deployment changes the fingerprint, so reopening the console no longer re-checks about thirty files.
+  页面打开提速：账号管理、系统设置、调用链、网站与证书、云资源、监控大屏等原来要等上一批接口返回才发下一批的页面，改为一起发出，各省去一到两次网络往返；页面引用的静态文件带内容指纹，浏览器缓存一年，部署后指纹变化自动换新，重新打开控制台不再逐个确认约 30 个文件。
+- No database or configuration change. Added `tests/v2511_test.py`.
+  无数据库与配置变更；新增 `tests/v2511_test.py`。
+
 ## 2.51.0 — 21/12/2026
 
 - Database lock monitoring: the MySQL, MariaDB, TDSQL and GoldenDB templates add current lock waits, deadlocks (per minute) and the longest transaction (seconds). Existing MySQL and MariaDB objects get these three items and the maximum connections item switched on during the upgrade; TDSQL and GoldenDB connect through a proxy, so the new items stay off there.

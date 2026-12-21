@@ -129,7 +129,8 @@ def main():
         st, r = a.req("POST", "/api/admin/twins/%s" % mixed, {"name": "bad", "cfg": {"w": 12, "h": 8, "racks": [{"name": "X", "u": 42, "x": 1, "y": 1,
             "items": [{"obj": "a", "u": 5, "h": 3}, {"obj": "b", "u": 6, "h": 1}]}]}})
         check("update refuses U overlap", st == 400 and "重叠" in r.get("error", ""), r)
-        check("delete site", a.req("POST", "/api/admin/twins/%s/delete" % mixed, {})[0] == 200 and a.req("GET", "/api/twins/%s" % mixed)[0] == 404)
+        check("delete site", a.req("POST", "/api/admin/twins/%s/delete" % mixed, {})[0] == 403                     # 2.51.1: 删除需验证
+              and a.req("POST", "/api/admin/twins/%s/delete" % mixed, {"password": "Pass-admin-12345"})[0] == 200 and a.req("GET", "/api/twins/%s" % mixed)[0] == 404)
         st, r = a.req("POST", "/api/admin/twins/generate", {"replace": True})
         check("regenerate (replace)", st == 200 and len(r["ids"]) == 4, r)
         st, d = a.req("GET", "/api/admin/audit")

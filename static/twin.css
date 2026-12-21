@@ -22,7 +22,7 @@ html[data-theme="light"], html[data-theme="glacier"]{--tw-floor-a:#f4f8fe; --tw-
 .tw-tabs a{display:inline-block;padding:5px 16px;border-radius:6px;color:var(--muted);font-size:13px}
 .tw-tabs a.active{background:var(--panel3);color:var(--text)}
 .tw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
-.tw-card{display:block;padding:16px;color:var(--text);position:relative;overflow:hidden;transition:transform .15s, box-shadow .15s}
+.tw-card{display:flex;flex-direction:column;padding:16px;color:var(--text);position:relative;overflow:hidden;transition:transform .15s, box-shadow .15s}
 .tw-card:hover{transform:translateY(-2px);box-shadow:0 10px 30px rgba(0,0,0,.25)}
 .tw-card::after{content:"";position:absolute;inset:auto -30% -60% auto;width:180px;height:180px;border-radius:50%;
   background:radial-gradient(circle, color-mix(in srgb, var(--st, var(--tw-accent)) 28%, transparent), transparent 70%);pointer-events:none}
@@ -162,3 +162,7 @@ html[data-theme="light"], html[data-theme="glacier"]{--tw-floor-a:#f4f8fe; --tw-
 .tw-xwrap .tw-bar-top .badge{margin-left:4px}
 .tw-xframe{flex:1;width:100%;min-height:0;border:0;border-radius:var(--radius, 8px);background:#050a11;box-shadow:0 0 0 1px var(--line, #1e3140)}
 .tw-xframe:fullscreen{border-radius:0}
+/* 2.51.1：站点卡片操作按钮 */
+.tw-card-main{display:block;color:inherit;text-decoration:none;flex:1}
+.tw-act{margin-top:12px;position:relative;z-index:1}
+@media (max-width:640px){.tw-act .btn{flex:1 1 calc(33.33% - 6px);justify-content:center;min-height:36px}}
