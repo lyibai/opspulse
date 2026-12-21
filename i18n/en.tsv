@@ -4720,3 +4720,5 @@ AI 自动巡检 => Automatic AIOps scan
 倍 => ×
 且超出 => and by
 演示数据 => Demo data
+拖动摆放房间、机柜和设备 => Drag rooms, racks and devices into place
+删除站点“%s”后不能恢复，只删除数字孪生布局，不影响监控对象；分享链接中的这个站点也会失效。请完成身份验证后删除。 => Deleting site “%s” cannot be undone. Only the digital twin layout is removed; monitored objects are not affected, and this site stops working in share links. Verify your identity to delete it.

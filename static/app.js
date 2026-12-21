@@ -103,7 +103,21 @@ function prettyUptime(u){
 
 /* ======================== 3 接口 / 登录 / 路由 ======================== */
 class AuthError extends Error{}
-async function api(path, body, method){
+/* 2.51.1：页面打开时把后面才会用到的接口一起发出去（并行），省掉一次次等待往返；8 秒内被同一路径的请求取用一次 */
+const PREF = new Map();
+function prefetch(paths){
+  const now = Date.now();
+  (paths || []).forEach(p=>{ const e = PREF.get(p); if(e && now - e.t < 8000) return;
+    const pr = apiFetch(p); pr.catch(()=>{}); PREF.set(p, {p: pr, t: now}); });
+}
+function api(path, body, method){
+  if(body === undefined && method !== 'POST'){
+    const e = PREF.get(path);
+    if(e){ PREF.delete(path); if(Date.now() - e.t < 8000) return e.p; }
+  }
+  return apiFetch(path, body, method);
+}
+async function apiFetch(path, body, method){
   /* 2.50：概览接口带 ETag，浏览器每次向服务器确认，数据未变时收到 304 并直接用本地副本 */
   const opts = {credentials:'same-origin', cache: path === '/api/latest' ? 'no-cache' : 'no-store', headers:{'X-Requested-With':'monitor'}};
   if(body !== undefined || method === 'POST'){
@@ -193,6 +207,26 @@ function stepUpBody(root, body){
   if(root.__assertion){ body.assertion = root.__assertion; root.__assertion = null; }
   else { const c = root.querySelector('#su_code'); if(c) body.code = c.value.trim(); }
   return body;
+}
+
+/* 2.51.1：删除等不能恢复的操作，每次都要验证：验证码 / 恢复码 / 通行密钥；没有开启二次验证的账号输入登录密码 */
+function verifyAction(title, text, okLabel, onOk){
+  const d = dialog({title, html:`<p style="margin:0 0 10px">${text}</p>
+    ${ME.mfa ? stepUpHtml() : '<div class="field"><label for="va_pw">请输入你的登录密码</label><input class="input" id="va_pw" type="password" autocomplete="current-password"></div>'}
+    <div class="form-err" id="va_err"></div>`,
+    buttons:[{label:'取消'}, {label:okLabel || '确认', cls:'danger', onClick:(dd, btn)=>go(dd, btn)}]});
+  const foot = ()=>document.querySelector('#dlgFoot .danger');
+  async function go(dd, btn){
+    const body = {}, pw = dd.body.querySelector('#va_pw'), err = dd.body.querySelector('#va_err');
+    if(pw){ if(!pw.value){ pw.focus(); return; } body.password = pw.value; }
+    else{ stepUpBody(dd.body, body); if(!body.assertion && !body.code){ const c = dd.body.querySelector('#su_code'); if(c) c.focus(); return; } }
+    if(btn) btn.disabled = true; err.textContent = '';
+    try{ await onOk(body); dd.close(true); }
+    catch(e){ if(e instanceof AuthError){ dd.close(true); handleError(e); return; } err.textContent = e.message; if(btn) btn.disabled = false; }
+  }
+  if(ME.mfa) wireStepUp(d.body, ()=>go(d, foot()));
+  const first = d.body.querySelector('#su_code, #va_pw'); if(first) setTimeout(()=>first.focus(), 50);
+  return d;
 }
 
 /* 登录分步：pw 密码 → code 验证码 / setup 首次设置 → recovery 保存恢复码 */
@@ -505,7 +539,17 @@ function setAi(on){
   document.querySelectorAll('.ai-nav').forEach(el=>{ el.hidden = !(ME.ai || isAdmin()); });   // 管理员未开启时也能进入设置
   setTerm(ME.term);
 }
-const views = {};                       // admin.js 注册：views.servers = {enter(el, params){}}
+const views = {};
+/* 2.51.1：各页面第二批接口（原来要等第一批返回后才发），进入页面时并行预取 */
+const ROUTE_PREFETCH = {
+  users: ()=>['/api/admin/sessions', '/api/admin/scim/tokens'],
+  system: ()=>['/api/admin/branding', '/api/admin/license', '/api/admin/auth', '/api/admin/upgrade/status', '/api/admin/api', '/api/admin/servers', '/api/admin/storage'],
+  traces: ()=>['/api/traces/list?hours=24&service=', '/api/traces/errors?hours=24&service='],
+  sites: ()=>['/api/sites'],
+  ai: ()=>['/api/ai/pending'],
+  cloud: ()=>['/api/cloud/resources'],
+  screens: ()=>isManager() ? ['/api/admin/screens/shares'] : [],
+};                       // admin.js 注册：views.servers = {enter(el, params){}}
 function route(){
   if($('shell').hidden) return;
   const [name, qs] = (location.hash.replace(/^#\/?/,'') || 'overview').split('?');
@@ -523,6 +567,7 @@ function route(){
   document.title = ROUTES[r].title + ' · ' + brandName();
   document.body.classList.remove('nav-open');
   document.body.dataset.page = r;
+  const pf = ROUTE_PREFETCH[r]; if(pf && views[r]) prefetch(pf());
   if(r !== 'overview' && views[r]) views[r].enter($('view-'+r), new URLSearchParams(qs || ''));
   if(window.applyFieldTips) window.applyFieldTips($('view-'+r));
   window.scrollTo(0, 0);
@@ -2102,7 +2147,7 @@ window.Mon = {api, setCollectInterval, AuthError, esc, fmtFull, fmtDate, fmtAgo,
               applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,
-              passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, latestSites:()=>sitesCache,
+              passkeySupported, pkCreate, pkGet, pkErr, stepUpHtml, wireStepUp, stepUpBody, verifyAction, latestSites:()=>sitesCache,
               handleError, refresh, latest:()=>latestCache, serverStatus, enterApp, setAi, setTerm, route, isTouch: IS_TOUCH,
               applyBranding, brand:()=>BRAND.b, THEMES, applyTheme, setMyTheme, themeDefault, ssoStart,
               PERIOD, openTrend, fmtPt, RES_LABEL};

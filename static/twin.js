@@ -58,12 +58,20 @@ async function overview(){
   const r = await guard(()=>M.api('/api/twins')); if(!r) return;
   T.list = r;
   const card = s => { const c = s.counts, tot = Object.values(c).reduce((a, b) => a + b, 0) || 1, w = worst(Object.keys(c).filter(k => c[k]));
-    return `<a class="panel tw-card st-${w}" href="#/twin?site=${esc(s.id)}">
+    const lay = s.layout && s.layout !== 'custom', href = '#/twin?site=' + esc(s.id);
+    return `<div class="panel tw-card st-${w}"><a class="tw-card-main" href="${href}">
       <div class="tw-card-h"><b>${esc(s.name)}</b>${s.layout && s.layout !== 'custom' ? `<span class="badge info" style="margin-left:6px">${esc(LAYOUT_LABEL[s.layout] || s.layout)}</span>` : ''}<span class="tw-dot st-${w}"></span></div>
       <div class="tw-card-m"><span><b class="num">${s.objects}</b> 个对象</span><span><b class="num">${s.racks}</b> 个机柜</span>
         ${c.crit + c.offline ? `<span class="tw-bad"><b class="num">${c.crit + c.offline}</b> 严重 / 离线</span>` : ''}${c.warn ? `<span class="tw-warn"><b class="num">${c.warn}</b> 警告</span>` : ''}</div>
       <div class="tw-bar">${['ok','warn','crit','offline','maint','pending'].map(k => c[k] ? `<i class="st-${k}" style="width:${(c[k] / tot * 100).toFixed(1)}%"></i>` : '').join('')}</div>
-      <div class="dim tw-rooms">${esc(s.rooms.join(' · ') || '—')}</div></a>`; };
+      <div class="dim tw-rooms">${esc(s.rooms.join(' · ') || '—')}</div></a>
+      <div class="sc-act tw-act"><a class="btn sm primary" href="${href}">打开</a>
+        ${lay ? `<a class="btn sm" href="/twin-view/${esc(s.id)}" target="_blank" rel="noopener" title="在新窗口全屏展示，适合挂在电视墙上">大屏模式</a>` : ''}
+        ${r.can_edit ? `${lay ? '' : `<a class="btn sm" href="${href}&edit=1" title="拖动摆放房间、机柜和设备">拖拽编辑</a>`}
+        <button class="btn sm" type="button" data-tw-copy="${esc(s.id)}">复制</button>
+        <a class="btn sm" href="#/screens?share=twin-${esc(s.id)}" title="生成不用登录就能打开的链接，可设访问密码和有效期">分享</a>
+        <a class="btn sm" href="#/ai?q=${encodeURIComponent('请帮我修改数字孪生站点「' + s.name + '」（ID：' + s.id + '）。先用 get_twin 读取当前布局，按下面的要求修改后用 save_twin 提交完整的 cfg' + (lay ? '（保留 layout）' : '') + '：\n')}" title="让 AI 助手按你的描述修改（提交前需要你确认）">AI 设计</a>
+        <button class="btn sm danger" type="button" data-tw-del="${esc(s.id)}">删除</button>` : ''}</div></div>`; };
   T.el.innerHTML = tabsHtml('twin') + `<div class="section"><div class="section-head"><h2>数字孪生</h2>
       <span class="muted" style="font-size:12px">按站点还原机房、机柜和现场设备，实时显示每台设备的状态</span>
       <div class="tools">${r.can_edit ? `<button class="btn" type="button" id="twGen">按分组自动生成</button>
@@ -73,6 +81,20 @@ async function overview(){
       : `<div class="empty">${r.can_edit ? '还没有站点。点“按分组自动生成”，按现有分组一键生成每个站点的机房和机柜布局，之后可以拖动调整。' : '还没有可查看的站点'}</div>`}</div>`;
   const g = T.el.querySelector('#twGen'); if(g) g.addEventListener('click', ()=>generate(g));
   const n = T.el.querySelector('#twNew'); if(n) n.addEventListener('click', newSite);
+  const grid = T.el.querySelector('.tw-grid');
+  if(grid) grid.addEventListener('click', async e=>{
+    const b = e.target.closest('button'); if(!b) return;
+    const s = r.sites.find(x => x.id === (b.dataset.twCopy || b.dataset.twDel)); if(!s) return;
+    if(b.dataset.twCopy){
+      const c = await guard(()=>M.api('/api/admin/twins/' + encodeURIComponent(s.id) + '/copy', {name:(s.name + ' 副本').slice(0, 40)}), b);
+      if(c){ M.toast('已复制'); overview(); }
+    }else deleteSite(s, ()=>overview());
+  });
+}
+/* 2.51.1：删除站点需要验证码 / 通行密钥（没有开启二次验证的账号输入登录密码） */
+function deleteSite(s, done){
+  M.verifyAction('删除站点', `删除站点“${esc(s.name)}”后不能恢复，只删除数字孪生布局，不影响监控对象；分享链接中的这个站点也会失效。请完成身份验证后删除。`, '删除',
+    async body=>{ await M.api('/api/admin/twins/' + encodeURIComponent(s.id) + '/delete', body); M.toast('已删除'); done(); });
 }
 async function generate(btn){
   const has = T.list && T.list.sites.length;
@@ -123,10 +145,7 @@ function layoutFrame(){
     if(b.dataset.x === 'full'){ const f = T.el.querySelector('#twX'); if(f.requestFullscreen) f.requestFullscreen().catch(()=>{}); }
     else if(b.dataset.x === 'spec') specDialog();
     else if(b.dataset.x === 'link') linkDialog();
-    else if(b.dataset.x === 'del'){
-      if(!await M.confirmDlg('删除站点', `删除站点“${s.name}”？分享链接中的这个站点也会失效。`, '删除', true)) return;
-      if(await guard(()=>M.api('/api/admin/twins/' + encodeURIComponent(s.id) + '/delete', {}), b)){ M.toast('已删除'); location.hash = '#/twin'; }
-    }
+    else if(b.dataset.x === 'del') deleteSite(s, ()=>{ location.hash = '#/twin'; });
   });
 }
 async function saveLayout(spec, name){
@@ -501,8 +520,7 @@ async function onTool(e){
     const r = await guard(()=>M.api('/api/admin/twins/generate', {replace:true}), b); if(r){ M.toast('已重新生成'); T.site = null; openSite(location.hash.match(/site=([a-z0-9]+)/)[1]); } return;
   }
   else if(a === 'del-site'){
-    if(!(await M.confirmDlg(`删除站点“${T.site.name}”？只删除数字孪生布局，不影响监控对象。`, '删除'))) return;
-    if(await guard(()=>M.api('/api/admin/twins/' + T.site.id + '/delete', {}), b)){ M.toast('已删除'); T.site = null; location.hash = '#/twin'; } return;
+    deleteSite(T.site, ()=>{ T.site = null; T.dirty = false; location.hash = '#/twin'; }); return;
   }
   else if(a === 'save'){
     const r = await guard(()=>M.api('/api/admin/twins/' + T.site.id, {name:T.site.name, cfg:T.draft}), b);
