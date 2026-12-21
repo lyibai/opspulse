@@ -3,6 +3,17 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.50.2 — 21/12/2026
+
+- One-command upgrade keeps the installed product line: `get.sh --upgrade` reads the installation folder and downloads Scale 1000 or Scale 5000 again instead of Standard. The installer now refuses to replace the code with an older version or a lower product line and explains why (add `--force` to override); the old code is still backed up first.
+  一键升级自动沿用已安装的产品线：`get.sh --upgrade` 按安装目录识别千台版 / 五千台版，不会被换成标准版；安装程序拒绝把代码换成更旧的版本或更低的产品线并说明原因（确需如此加 `--force`），覆盖前照常备份旧代码。
+- Fixed: AIOps inspection list showed a wrong “last seen” time; a big screen bound to a group returned an internal error; the auto-read icon in the floating AI drawer stayed empty until it was toggled.
+  修复：智能运维巡检列表“最近出现”时间显示错误；绑定分组的大屏打开时报服务器内部错误；悬浮 AI 抽屉的自动朗读图标在切换前显示为空。
+- Documentation: README and guides rewritten with screenshots from the public demo sites (Guangzhou and Seoul) and links to them; upgrade guide covers product-line detection and downgrade protection; supported-version table updated to 2.50.x.
+  文档：README 与使用文档重写，配在线演示站（广州、首尔）截图并公开地址；升级文档补充产品线识别与防误降级；支持版本表更新为 2.50.x。
+- No database or configuration change. Added `tests/v2502_fix_test.py` and deployment tests for the upgrade guards.
+  无数据库与配置变更；新增 `tests/v2502_fix_test.py` 与升级保护的部署测试。
+
 ## 2.50.1 — 21/12/2026
 
 - The floating “✦ AI” assistant on every page now has the same abilities as the AI chat page: attachments (button, pasted screenshots, drag and drop; pictures, PDF, Word, Excel, logs; 10 MB each, 5 at a time), voice input, a read-aloud button on every reply and auto-read (one switch shared with the chat page). Attachments sent from the drawer appear in the message. Both use one shared implementation, `static/aikit.js`.

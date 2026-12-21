@@ -1,6 +1,6 @@
 # OpsPulse 升级、备份与恢复
 
-适用于标准版（`main`，当前 2.50.1）、千台版（`scale-1000`）和五千台版（`scale-5000`）；`release/1.6` 为历史标准版分支（1.6.x）。升级保留数据库、账号、设置、密钥和许可证；数据库在新版本首次启动时自动扩展，不需要手动改库。`deploy/get.sh --upgrade` 默认升级标准版 `main`。
+适用于标准版（`main`，当前 2.50.2）、千台版（`scale-1000`）和五千台版（`scale-5000`）；`release/1.6` 为历史标准版分支（1.6.x）。升级保留数据库、账号、设置、密钥和许可证；数据库在新版本首次启动时自动扩展，不需要手动改库。`deploy/get.sh --upgrade` 自动沿用已安装的产品线（2.50.2 起）：千台版继续升级千台版，五千台版继续升级五千台版；识别不到安装时升级标准版 `main`。
 
 ## 1. 升级路径
 
@@ -10,7 +10,7 @@
 | 标准版 1.6 | 千台版 1.7（`scale-1000`） | 原地升级（加 `--line 1000`） |
 | 千台版 1.7 | 五千台版 2.0（`scale-5000`） | 原地升级（加 `--line 5000`），之后按需部署采集节点（[安装部署](installation.md) 第 6 节） |
 
-同一产品线内的小版本直接升级；当前标准版 `main` 统一版本号（2.50.1），升级时不需要 `--line`。
+同一产品线内的小版本直接升级；当前标准版 `main` 统一版本号（2.50.2），升级时不需要 `--line`。
 
 ## 2. 升级前
 
@@ -36,7 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --upgrade --dry-run       # 只预览
 ```
 
-- 自动找到安装目录；第二套平台加 `--instance <名称>`；指定版本加 `--ref <标签或提交>`。
+- 自动找到安装目录并识别产品线；第二套平台加 `--instance <名称>`；指定版本加 `--ref <标签或提交>`。
+- 防误降级（2.50.2 起）：要安装的代码比已安装的旧，或产品线比已安装的低（如五千台版换成标准版）时，安装程序停止并说明原因，不改动任何文件。回退请用下面第 5 节的代码备份；确认要换时加 `--force`。
 - 当前代码备份到 `<安装目录>/backups/code-<时间>.tar.gz`（保留最近 5 份），复制新代码，只重启本实例的服务，然后检查 `/api/version`。
 - 结束时打印一行回退命令，请原样记下。
 - 同时按新模板重写 Nginx 站点（原文件自动备份）：加 `--reconfigure-web --domain <域名>`。
@@ -103,7 +104,7 @@ python3 tools/mfa_reset.py <账号>                    # 手机和恢复码都�
 curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- --renew-cert --domain <域名>
 ```
 
-## 5. 在控制台里升级（1.12 起）
+## 9. 在控制台里升级（1.12 起）
 
 “系统设置 → 系统升级”可以上传离线升级包，不需要登录服务器：平台先验签（manifest.sig，RSA-SHA256）并逐个文件核对 sha256，
 再做预检（目录可写、Python 版本、磁盘空间、服务），确认应用时要求再次输入密码 / 验证码；随后自动备份数据库与代码、
@@ -122,7 +123,7 @@ python3 tools/build_upgrade.py --version <版本> --key /secure/upgrade-signing-
 - 在线升级：打开并填好地址后，平台拉取 `<地址>/latest.json` 并用同一把公钥验签；发现新版本可一键“下载并校验”，安装仍需管理员确认。只允许 https，走系统代理环境变量。发布时用 `--feed --base-url` 生成 latest.json。
 - 升级期间服务重启，采集中断约 10~60 秒；建议先在“告警历史与维护”安排维护窗口。
 
-## 6. 选择数据库（1.12 起，2.30 起运行时可用）
+## 10. 选择数据库（1.12 起，2.30 起运行时可用）
 
 ```bash
 sudo bash deploy/install.sh --domain <域名> --db postgres \

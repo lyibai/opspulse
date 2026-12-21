@@ -7,14 +7,15 @@
 #      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash
 #      curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- \
 #           --domain monitor.example.com --email admin@example.com [--line standard|1000|5000]
-#  Upgrade / 升级:        ... | sudo bash -s -- --upgrade
+#  Upgrade / 升级:        ... | sudo bash -s -- --upgrade [--instance NAME]   (keeps the installed product line / 自动沿用已安装的产品线)
 #  Uninstall / 卸载:      ... | sudo bash -s -- --uninstall [--purge]
 #  Offline / 离线:        sudo bash get.sh --package opspulse-<line>-<version>.tar.gz --domain ...
 #  Preview / 预览:        add --dry-run
 #
 #  Options of this script / 本脚本参数:
 #    --line L        product line: standard (main, up to ~200 objects), 1000 (scale-1000, up to 1,000),
-#                    5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main).
+#                    5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main);
+#                    on --upgrade, the product line already installed.
 #    --ref R         a branch, tag or commit to install instead of the line's latest version
 #    --package F     install from a release package on this server (no download); checked with F.sha256 if present
 #    --url U         download the code from this address instead of GitHub (a mirror of the release package)
@@ -50,7 +51,7 @@ OpsPulse one-command deployment / 一键部署
   curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash
   curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh | sudo bash -s -- \
        --domain monitor.example.com --email admin@example.com [--line standard|1000|5000]
-  Upgrade / 升级:     ... | sudo bash -s -- --upgrade [--instance NAME] [--line 1000|5000]
+  Upgrade / 升级:     ... | sudo bash -s -- --upgrade [--instance NAME]   (keeps the installed product line / 自动沿用已安装的产品线)
   Uninstall / 卸载:   ... | sudo bash -s -- --uninstall [--purge]
   Offline / 离线:     sudo bash get.sh --package opspulse-<line>-<version>.tar.gz --domain ...
   Preview / 预览:     add --dry-run
@@ -58,7 +59,8 @@ OpsPulse one-command deployment / 一键部署
 
 Options of this script / 本脚本参数:
   --line L        product line: standard (main, up to ~200 objects), 1000 (scale-1000, up to 1,000),
-                  5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main).
+                  5000 (scale-5000, 1,000-5,000, collector nodes, standby). Default: standard (main);
+                  on --upgrade, the product line already installed.
   --ref R         a branch, tag or commit to install instead of the line's latest version
   --package F     install from a release package on this server (no download); checked with F.sha256 if present
   --url U         download the code from this address instead of GitHub (a mirror of the release package)
@@ -144,6 +146,26 @@ if [ "$LINE_SET" = 0 ] && [ "$REF_SET" = 0 ] && [ -z "$PKG" ] && [ -z "$URL" ] &
   VER="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$REPO_ROOT/monitor_db.py" | head -1)"
   say "使用当前仓库克隆 / using local checkout: $REPO_ROOT（版本 $VER）"
   exec bash "$SCRIPT_DIR/install.sh" ${ARGS[@]+"${ARGS[@]}"}
+fi
+
+# ---------------------------------------------------------------- 升级时沿用已安装的产品线
+# 不指定 --line / --ref / --package / --url 时，按已安装目录里的专属模块识别产品线（五千台版 nodes.py、千台版 apicache.py），
+# 避免用标准版入口命令把千台版 / 五千台版换成标准版。
+if [ "$ACTION" = upgrade ] && [ "$LINE_SET" = 0 ] && [ "$REF_SET" = 0 ] && [ -z "$PKG" ] && [ -z "$URL" ] && [ "$NODE" = 0 ]; then
+  IDIR=""; prev=""
+  for a in ${ARGS[@]+"${ARGS[@]}"}; do [ "$prev" = "--dir" ] && IDIR="$a"; prev="$a"; done
+  if [ -z "$IDIR" ]; then
+    unit="${SYSTEMD_DIR:-/etc/systemd/system}/opspulse${INSTANCE:+-$INSTANCE}-webapp.service"
+    [ -f "$unit" ] && IDIR="$(sed -n 's/^WorkingDirectory=//p' "$unit" | head -1)"
+  fi
+  if [ -n "$IDIR" ] && [ -f "$IDIR/monitor_db.py" ]; then
+    if [ -f "$IDIR/nodes.py" ]; then GOT="scale-5000"; elif [ -f "$IDIR/apicache.py" ]; then GOT="scale-1000"; else GOT="release/1.6"; fi
+    if [ "$GOT" != "$LINE" ]; then
+      LINE="$GOT"; case "$GOT" in release/1.6) BRANCH="main" ;; *) BRANCH="$GOT" ;; esac; REF="$BRANCH"
+    fi
+    case "$LINE" in scale-5000) NAME="五千台版" ;; scale-1000) NAME="千台版" ;; *) NAME="标准版" ;; esac
+    say "已安装$NAME（$IDIR），按$NAME升级 / upgrading the installed line: $BRANCH"
+  fi
 fi
 
 # ---------------------------------------------------------------- get the code / 获取代码
