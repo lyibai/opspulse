@@ -1,6 +1,6 @@
 # OpsPulse Security and Privacy
 
-For customer security reviews and privacy assessments. Applies to Standard (`main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`), currently release 2.51.2.
+For customer security reviews and privacy assessments. Applies to Standard (`main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`), currently release 2.52.0.
 
 ## 1. Security controls
 

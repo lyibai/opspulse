@@ -52,7 +52,7 @@ import time
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-VERSION = "2.51.2"
+VERSION = "2.52.0"
 IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"
@@ -86,7 +86,7 @@ def run(argv, timeout=8, env=None, text=True):
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:                                   # 2.51.2：结束整个进程组并回收，不留僵尸进程和管道
+        try:                                   # 2.52.0：结束整个进程组并回收，不留僵尸进程和管道
             if os.name != "nt":
                 os.killpg(p.pid, 9)
             else:

@@ -38,6 +38,7 @@ import ai
 import aiops
 import autoai
 import alerts
+import analysis
 import baseline
 import branding
 import secscan
@@ -639,35 +640,47 @@ def get_trend(q, scope=None):
     return out
 
 
+def _analysis_objects(conn, scope):
+    servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+    sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled FROM sites ORDER BY id")]
+    if scope is not None:
+        sites = [x for x in sites if scope.sees(x)]
+    gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
+    return servers, sites, gnames
+
+
 def get_trend_summary(q, scope=None):
-    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page)."""
+    """1.5.0: availability, average and peak of every visible server and website over a span (the analysis page).
+    2.52: with the previous span of the same length, incident handling (MTTR / MTTA), daily availability, groups and
+    insights - see analysis.py."""
     now = int(time.time())
     start, end = _span(q, now)
     conn = mdb.connect()
     try:
         cfg = storage.current(conn)
-        servers = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
-        sites = [dict(r) for r in conn.execute("SELECT id, name, url, group_id, enabled FROM sites ORDER BY id")]
-        if scope is not None:
-            sites = [x for x in sites if scope.sees(x)]
-        gnames = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM groups")}
-        ss = rollup.summary(conn, "s", [s["id"] for s in servers], start, end, now, cfg)
-        ws = rollup.summary(conn, "w", [str(x["id"]) for x in sites], start, end, now, cfg)
-        alerts = _alert_counts(conn, start, end)
-        oldest = rollup.oldest(conn)
+        servers, sites, gnames = _analysis_objects(conn, scope)
+        return analysis.summarize(conn, servers, sites, gnames, start, end, now, cfg, compare=q.get("compare") != "0")
     finally:
         conn.close()
-    none = {"n": 0, "av": None, "v": {}}
-    return {"from": start, "to": end, "oldest": oldest, "fy_start": cfg["fy_start"],
-            "servers": [dict(ss.get(s["id"]) or none, id=s["id"], name=s["name"], enabled=bool(s.get("enabled", 1)),
-                             group=gnames.get(s.get("group_id"), ""), alerts=alerts.get(s["id"], {"crit": 0, "warn": 0}))
-                        for s in servers],
-            "sites": [dict(ws.get(str(x["id"])) or none, id=x["id"], name=x["name"], url=x["url"], enabled=bool(x["enabled"]),
-                           group=gnames.get(x.get("group_id"), ""), alerts=alerts.get("site:%d" % x["id"], {"crit": 0, "warn": 0}))
-                      for x in sites]}
 
 
-ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
+def ai_analysis(start, end, scope=None):
+    """2.52: the analysis page's data for “AI 分析” (same numbers as the page, compacted)."""
+    now = int(time.time())
+    end = min(int(end), now + 60)
+    start = max(int(start), end - 11 * 366 * 86400)
+    if start >= end:
+        return {"error": "时间范围无效"}
+    conn = mdb.connect()
+    try:
+        cfg = storage.current(conn)
+        servers, sites, gnames = _analysis_objects(conn, scope)
+        return analysis.ai_brief(analysis.summarize(conn, servers, sites, gnames, start, end, now, cfg))
+    finally:
+        conn.close()
+
+
+ai.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope), analysis=ai_analysis)
 screens.register(latest=lambda scope=None: get_latest(scope), sites=lambda scope=None: get_sites(scope))
 twin.register(latest=lambda scope=None: get_latest(scope))
 
@@ -7140,8 +7153,11 @@ agentapi.register(config=apply_config, scan=agent_scan)
 
 
 def watchdog():
-    """Every minute: notify if the collector has stopped producing data (it cannot report itself)."""
+    """Every minute: notify if the collector has stopped producing data (it cannot report itself).
+    2.52: with several web replicas only the holder of the web_tasks lease runs the shared jobs (checks, AI
+    inspections, notifications, log rules); local file cleanup still runs on every replica."""
     n = 0
+    leader = ha.Leader("web_tasks", 150)
     while True:
         time.sleep(60)
         n += 1
@@ -7151,6 +7167,8 @@ def watchdog():
                 uploads.cleanup()
             except Exception as e:
                 print("upload cleanup error:", e, flush=True)
+        if not leader.held():
+            continue
         try:
             alerts.watchdog_check()
         except Exception as e:

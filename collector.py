@@ -13,6 +13,7 @@ import base64
 import json
 import re
 import shlex
+import sys
 import sqlite3
 import threading
 import time
@@ -375,6 +376,9 @@ def collect_one(server):
         return False, None, "%s: %s" % (type(e).__name__, e)
 
 
+HA_NODE = None                                              # 2.52: loop() 中的主备状态（单次运行时为 None）
+
+
 def collect_all():
     ts = int(time.time())
     conn = mdb.connect()
@@ -392,6 +396,9 @@ def collect_all():
     polled = [s for s in servers if s["id"] not in push_ids]
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         results = list(pool.map(collect_one, polled))
+    if HA_NODE is not None and not HA_NODE.active:         # 2.52：本轮中途失去租约（备机已接管），不写入，避免重复数据
+        print("lease lost during the cycle, results of this node discarded", flush=True)
+        return
     conn = mdb.connect()
     try:                                                    # 2.51.2：出错时也关闭连接，不占着写锁
         _store_cycle(conn, ts, polled, results, pushed, cpu_mode)
@@ -539,7 +546,10 @@ def loop():
     last = 0
     last_trace_rules = 0
     interval, interval_at = INTERVAL, 0
+    global HA_NODE
     node = ha.CollectorHA()                               # 2.40: 主备。同一批对象只由持租约的节点采集
+    HA_NODE = node
+    node.start_keepalive()                                # 2.52: 后台续租，长时间的一轮采集不会丢失租约
     try:
         while True:
             now = time.time()
@@ -574,6 +584,9 @@ def loop():
                     collect_all()
                 except Exception as e:
                     print("collect error:", e, flush=True)
+                if not node.active:                       # 2.52: 本轮中途已由备机接管，后续检查与通知交给它
+                    time.sleep(POLL)
+                    continue
                 try:
                     sites.check_all()
                 except Exception as e:
@@ -610,4 +623,6 @@ if __name__ == "__main__":
     if demo.DEMO:                                       # 1.4.1: demo installation, simulated data only
         demo.loop()
     print("collector started, interval=%ds" % tuning.collect_interval(), flush=True)
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))   # 2.52: systemctl stop 时走 finally 释放租约，备机立即接管
     loop()

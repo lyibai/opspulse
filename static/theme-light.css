@@ -295,3 +295,8 @@ html[data-theme="light"] .ai-fchip.sm{background:rgba(255,255,255,.18);border-co
 html[data-theme="light"] .aid{background:rgba(255,255,255,.97);backdrop-filter:blur(24px) saturate(1.15);-webkit-backdrop-filter:blur(24px) saturate(1.15);border-left:1px solid var(--glass-border);box-shadow:-14px 0 42px rgba(72,104,162,.22)}
 html[data-theme="light"] .aid-head,html[data-theme="light"] .aid-compose{background:rgba(255,255,255,.98)}
 html[data-theme="light"] .aid-msg.ai{background:rgba(236,242,250,.95)}
+/* 2.52 运行分析：重点发现卡片左侧级别色条（浅色主题的面板边框规则优先级更高） */
+html[data-theme="light"] .an-ins-card{border-left:3px solid var(--border2)}
+html[data-theme="light"] .an-ins-card.lv-crit{border-left-color:var(--err)}
+html[data-theme="light"] .an-ins-card.lv-warn{border-left-color:var(--warn)}
+html[data-theme="light"] .an-ins-card.lv-info{border-left-color:var(--accent)}

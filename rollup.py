@@ -364,17 +364,27 @@ def series(conn, kind, obj, start, end, now, cfg, res=None):
     return {"res": res, "points": pts}
 
 
-def summary(conn, kind, ids, start, end, now, cfg):
-    """Per object over the whole span: availability, average and peak per field."""
+def summary(conn, kind, ids, start, end, now, cfg, days=None):
+    """Per object over the whole span: availability, average and peak per field.
+    days (2.52): a dict to fill with {local midnight: [samples, successful, objects with failures]} from the same buckets."""
     res = DAY if end - start > 92 * DAY else HOUR
     if start < now - cfg["hourly_days"] * DAY:
         res = DAY
-    per = {}
+    per, pday = {}, {}
     for (obj, _ts), a in _collect(conn, kind, [str(i) for i in ids], start, end, res).items():
         t = per.get(obj)
         if t is None:
             t = per[obj] = Acc()
         t.add_summary(a.n, a.ok, a.values())
+        if days is not None:
+            c = pday.setdefault((day_start(_ts) if res < DAY else _ts, obj), [0, 0])
+            c[0] += a.n
+            c[1] += a.ok
+    for (d, _obj), (n, ok) in pday.items():
+        c = days.setdefault(d, [0, 0, 0])
+        c[0] += n
+        c[1] += ok
+        c[2] += 1 if ok < n else 0
     out = {}
     for obj, a in per.items():
         out[obj] = {"n": a.n, "av": round(100.0 * a.ok / a.n, 3) if a.n else None, "v": a.values()}
