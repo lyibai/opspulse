@@ -35,7 +35,7 @@ SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_CTL_DIR = os.environ.get("MONITOR_SSH_CTL") or os.path.join(os.path.dirname(KNOWN_HOSTS) or "/tmp", "monitor-cm")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.51.2"
+VERSION = "2.52.0"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -404,13 +404,22 @@ def get_meta(conn, k):
     return row[0]
 
 
+def db_now(conn):
+    """2.52: 数据库服务器的当前时间（秒）。主备节点的租约都按它判断，避免各节点时钟不一致时误判租约过期。"""
+    try:
+        return int(float(conn.execute("SELECT strftime('%s','now')").fetchone()[0]))
+    except Exception:                                   # noqa: BLE001
+        return int(time.time())
+
+
 def try_lease(name, ttl):
     """1.6.5: cross-process "only one at a time" (collector and web console are separate processes, an in-process lock
     does not see the other one). Returns a token, or None while someone else holds an unexpired lease."""
     import uuid
-    key, now, tok = "lease:" + name, int(time.time()), uuid.uuid4().hex[:12]
+    key, tok = "lease:" + name, uuid.uuid4().hex[:12]
     conn = connect()
     try:
+        now = db_now(conn)
         conn.execute("INSERT OR IGNORE INTO meta(k, v) VALUES(?, '0:')", (key,))
         n = conn.execute("UPDATE meta SET v=? WHERE k=? AND CAST(substr(v, 1, instr(v, ':') - 1) AS INTEGER) < ?",
                          ("%d:%s" % (now + int(ttl), tok), key, now)).rowcount
@@ -435,9 +444,9 @@ def renew_lease(name, tok, ttl):
     """2.40: 采集器主备续租。只有持有当前 token 的节点才能续期；租约易主后返回 False。"""
     if not tok:
         return False
-    now = int(time.time())
     conn = connect()
     try:
+        now = db_now(conn)
         n = conn.execute("UPDATE meta SET v=? WHERE k=? AND substr(v, instr(v, ':') + 1)=?",
                          ("%d:%s" % (now + int(ttl), tok), "lease:" + name, tok)).rowcount
         conn.commit()

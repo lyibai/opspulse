@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import sys
 import sqlite3
 import threading
 import time
@@ -443,6 +444,9 @@ def mark_pushed_agents(ts):
         conn.close()
 
 
+HA_NODE = None                                              # 2.52: loop() 中的主备状态（单次运行时为 None）
+
+
 def write_results(results):
     """results: [(server, ts, (ok, data, error))] - one transaction per batch (1.7.0)."""
     if not results:
@@ -543,6 +547,9 @@ class Scheduler(object):
     def flush(self):
         with self.lock:
             batch, self.done = self.done, []
+        if batch and HA_NODE is not None and not HA_NODE.active:   # 2.52：已失去租约（备机已接管），不写入，避免重复数据
+            print("lease lost, %d result(s) of this node discarded" % len(batch), flush=True)
+            return 0
         write_results(batch)
         return len(batch)
 
@@ -685,7 +692,10 @@ def loop():
     """1.7.0 async rounds (Scheduler) combined with 2.40 HA lease, 2.47 trace maintenance and 2.36 custom reports."""
     last, open_round, last_flush, last_trace_rules = 0, False, 0, 0
     interval, interval_at = INTERVAL, 0
+    global HA_NODE
     node = ha.CollectorHA()                               # 2.40: 主备。同一批对象只由持租约的节点采集
+    HA_NODE = node
+    node.start_keepalive()                                # 2.52: 后台续租，长时间的一轮采集不会丢失租约
     try:
         while True:
             now = time.time()
@@ -695,6 +705,11 @@ def loop():
                 print("ha lease error:", e, flush=True)
                 active = node.active if node.last_beat else True   # 租约异常时保持角色；首轮维持单实例行为
             if not active:
+                open_round = False                        # 2.52: 已由备机接管；本节点仍在跑的采集结果陆续丢弃
+                try:
+                    SCHED.flush()
+                except Exception as e:
+                    print("write error:", e, flush=True)
                 time.sleep(POLL)
                 continue
             try:
@@ -772,4 +787,6 @@ if __name__ == "__main__":
     if demo.DEMO:                                       # 1.4.1: demo installation, simulated data only
         demo.loop()
     print("collector started, interval=%ds" % tuning.collect_interval(), flush=True)
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))   # 2.52: systemctl stop 时走 finally 释放租约，备机立即接管
     loop()

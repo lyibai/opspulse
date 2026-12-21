@@ -13,6 +13,7 @@ Web 层无状态（会话在 sessions 表），多副本由 Nginx 负载均衡�
 import json
 import os
 import socket
+import threading
 import time
 
 import monitor_db as mdb
@@ -72,8 +73,13 @@ def ttl():
         return 45
 
 
+MAX_STALL = 1800                 # 主循环超过这么久没有前进（卡死），后台续租停止，让备机接管
+
+
 class CollectorHA(object):
-    """每个采集进程一个实例。tick() 返回本轮是否应当采集；备节点只心跳不采集。"""
+    """每个采集进程一个实例。tick() 返回本轮是否应当采集；备节点只心跳不采集。
+    2.52：主节点另有后台续租线程，一轮采集耗时超过租约时间也不会丢失租约（否则备机会在本轮中途接管，两边同时采集）；
+    主循环卡住超过 MAX_STALL 秒则停止续租。续租失败立即退为待命，采集器据此丢弃本轮结果。"""
 
     def __init__(self, name=LEASE, node=None, lease_ttl=None):
         self.name = name
@@ -83,8 +89,36 @@ class CollectorHA(object):
         self.active = False
         self.since = 0
         self.last_beat = 0
+        self.alive = time.time()
+        self._lock = threading.RLock()
+        self._keeper = None
+        self._stop = threading.Event()
+
+    def start_keepalive(self):
+        if self._keeper is None:
+            self._keeper = threading.Thread(target=self._keepalive, name="collector-lease", daemon=True)
+            self._keeper.start()
+
+    def _keepalive(self):
+        while not self._stop.wait(max(3, self.ttl // 3)):
+            try:
+                with self._lock:
+                    if not (self.active and self.tok) or time.time() - self.alive > max(MAX_STALL, 10 * self.ttl):
+                        continue
+                    if mdb.renew_lease(self.name, self.tok, self.ttl):
+                        self.last_beat = int(time.time())
+                        self._beat("active", self.last_beat)
+                    else:
+                        self.active, self.tok = False, None       # 租约已易主
+            except Exception as e:                                # noqa: BLE001
+                print("ha keepalive error:", type(e).__name__, e, flush=True)
 
     def tick(self, now=None):
+        with self._lock:
+            self.alive = time.time()
+            return self._tick(now)
+
+    def _tick(self, now=None):
         now = int(now or time.time())
         if self.active and self.tok:
             if now - self.last_beat < max(3, self.ttl // 3):
@@ -111,6 +145,7 @@ class CollectorHA(object):
 
     def stop(self):
         """进程正常退出时释放租约，备机可以立刻接管而不用等 TTL。"""
+        self._stop.set()
         if self.tok:
             mdb.release_lease(self.name, self.tok)
         self.tok, self.active = None, False
@@ -119,6 +154,7 @@ class CollectorHA(object):
     def _beat(self, role, ts):
         conn = mdb.connect()
         try:
+            ts = mdb.db_now(conn)                     # 2.52：心跳时间用数据库时间，状态页判断是否失联不受节点时钟影响
             mdb.set_meta(conn, NODE_PREFIX + self.node,
                          json.dumps({"node": self.node, "role": role, "ts": ts, "since": self.since,
                                      "ttl": self.ttl, "version": mdb.VERSION,
@@ -128,11 +164,29 @@ class CollectorHA(object):
             conn.close()
 
 
+class Leader(object):
+    """2.52：多副本时只让一个进程执行的周期任务（网页进程里的每分钟巡检、定时网络发现）。
+    held() 每轮调用一次：持有者续租，其他进程在租约过期后接手。"""
+
+    def __init__(self, name, lease_ttl):
+        self.name, self.ttl, self.tok = name, int(lease_ttl), None
+
+    def held(self):
+        try:
+            if self.tok and mdb.renew_lease(self.name, self.tok, self.ttl):
+                return True
+            self.tok = mdb.try_lease(self.name, self.ttl)
+        except Exception as e:                                    # noqa: BLE001
+            print("lease %s error:" % self.name, type(e).__name__, e, flush=True)
+            self.tok = None
+        return bool(self.tok)
+
+
 def cluster_status():
     """状态页数据：各节点角色与心跳、租约到期时间、最近接管事件。令牌不输出。"""
-    now = int(time.time())
     conn = mdb.connect()
     try:
+        now = mdb.db_now(conn)                        # 心跳与租约按数据库时间比较（2.52）
         nodes = []
         for k, v in conn.execute("SELECT k, v FROM meta WHERE k LIKE ? ORDER BY k", (NODE_PREFIX + "%",)):
             try:
@@ -148,8 +202,12 @@ def cluster_status():
         expires = int(lease.split(":", 1)[0] or 0)
         events = [{"ts": r[0], "target": r[1], "detail": r[2]} for r in conn.execute(
             "SELECT ts, target, detail FROM audit_log WHERE action='collector_takeover' ORDER BY ts DESC LIMIT 10")]
+        # 2.52：接管后旧主节点的心跳在过期前仍显示“active”；以最近一次接管的节点为准，其余标为失联
+        live = sorted([n for n in nodes if n["role"] == "active" and not n["stale"]], key=lambda n: -(n["since"] or 0))
+        for n in live[1:]:
+            n["stale"] = True
         return {"nodes": nodes, "lease_expires": expires, "lease_expired": expires < now,
-                "active_node": next((n["node"] for n in nodes if n["role"] == "active" and not n["stale"]), ""),
+                "active_node": live[0]["node"] if live else "",
                 "events": events, "ttl": ttl(), "node": node_id(),
                 "deployment": deployment_status(), "deployment_plan": deployment_plan()}
     finally:

@@ -2,7 +2,7 @@
 
 OpsPulse is a self-hosted operations monitoring platform: it monitors servers, network and facility devices, databases, cloud resources and websites, finds security problems and helps fix them, with a built-in AI assistant, big screens and a digital twin. Developer: [Lyibai.com](https://lyibai.com).
 
-The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.51.2, the same on all three product lines.
+The server side uses only the Python 3.6+ standard library, the front end has no build step, monitored systems need no agent by default, and one command installs it. Current release 2.52.0, the same on all three product lines.
 
 ![Global operations screen](../images/en-screen-global.webp)
 
@@ -36,7 +36,7 @@ The server side uses only the Python 3.6+ standard library, the front end has no
 | Application discovery | After a host is added, databases, web servers, services and containers on it are found and offered as separate monitors |
 | Cloud resources | Alibaba Cloud, Tencent Cloud, Baidu AI Cloud, Volcengine, AWS, Azure, Oracle Cloud and any HTTP API template: servers and databases, CPU / memory / network, monthly costs and budgets, expiry, idle resources; choose which resources are monitored; duplicates of manually added objects are detected |
 | Websites | Availability, status code, response time, keyword, certificate expiry |
-| Trends and analysis | Hourly and daily summaries kept for years, trend charts over any range (including financial-year quarters), operations analysis |
+| Trends and analysis | Hourly and daily summaries kept for years, trend charts over any range (including financial-year quarters); analysis compared with the previous period, MTTR / MTTA, key findings and charts, one-click AI analysis |
 | Alerts | Thresholds with per-object overrides, maintenance windows, upstream-device suppression, WeCom / DingTalk / Feishu / webhook / e-mail, weekly availability report |
 | Tickets and on-call | Built-in tickets with P1–P4 SLA, automatic tickets from alerts, on-call roster, external ticket systems |
 | Big screens | Drag-and-drop editor, AI-designed layouts, colour schemes, any resolution, password-protected share links with rotation; built-in cloud screen |

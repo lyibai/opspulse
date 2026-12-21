@@ -1139,10 +1139,13 @@ def start_scheduler():
 
 
 def _scheduler_loop():
+    import ha
+    leader = ha.Leader("discovery_scheduler", 900)      # 2.52: 多个网页副本时只由一个执行定时发现
     time.sleep(30)
     while True:
         try:
-            scheduler_tick()
+            if leader.held():
+                scheduler_tick()
         except Exception as e:                       # 2.51.2：定时发现出错要留日志，不能静默
             print("discovery scheduler:", type(e).__name__, e, flush=True)
         time.sleep(300)
