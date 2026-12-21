@@ -4458,14 +4458,14 @@ function editReport(def){
 }
 
 /* ============================== 运行与智能（2.50） ============================== */
-const TUN = {el:null, cfg:null};
+const TUN = {el:null, cfg:null, status:[]};
 function fmtSec(n){ return n < 60 ? n + ' 秒' : n % 3600 === 0 ? (n / 3600) + ' 小时' : (n / 60) + ' 分钟'; }
 M.views.tuning = {
   async enter(el){
     TUN.el = el;
     const r = await guard(()=>M.api('/api/admin/tuning'));
     if(!r) return;
-    TUN.cfg = r;
+    TUN.cfg = r; TUN.status = r.devbase_status || [];
     renderTuning();
   }
 };
@@ -4476,7 +4476,18 @@ function renderTuning(){
   const optMin = (list, cur) => list.map(n=>`<option value="${n}" ${n === cur ? 'selected' : ''}>${fmtSec(n * 60)}</option>`).join('');
   const num = (id, v, min, max, step) => `<input class="input sm" type="number" id="${id}" min="${min}" max="${max}" step="${step || 1}" value="${v}">`;
   const row = (title, body, note) => `<div class="thr-item"><label>${title}</label><div class="thr-pair">${body}</div>${note ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${note}</p>` : ''}</div>`;
-  const ai = c.ai_investigate, ag = c.aiops_auto, ng = c.notify_group;
+  const ai = c.ai_investigate, ag = c.aiops_auto, ng = c.notify_group, dbw = c.db_watch || {}, dv = c.devbase || {};
+  const st = (TUN.status || []).reduce((m, x)=>(m[x.id] = x, m), {});
+  const DVDESC = {network:'重启、接口反复上下线、接口错包增加、固件版本变化', firewall:'重启、并发会话数偏离平时、固件版本变化、管理口明文协议（主动检查）',
+    vpn:'隧道反复断开、在线隧道比平时少', web:'响应时间偏离平时、安全响应头与 HTTP 跳转 HTTPS（每个网站按间隔 GET 一次）',
+    camera:'成片离线（同一分组或上级设备）、反复掉线、时间偏差、管理口明文协议（主动检查）'};
+  const dvRow = (id, name) => { const x = st[id] || {count:0}, mode = dv[id] || 'auto';
+    const state = mode === 'off' ? '<span class="badge muted">已关闭</span>' : (mode === 'on' || x.count) ? '<span class="badge ok">运行中</span>' : '<span class="badge muted">未识别到设备，暂不运行</span>';
+    return `<div class="dvb-row"><div class="dvb-name"><b>${name}</b><span class="muted">识别到 ${x.count} ${id === 'web' ? '个网站' : '台'}</span></div>
+      <select class="input sm" id="tu_dv_${id}"><option value="auto" ${mode === 'auto' ? 'selected' : ''}>自动（有这类设备时启用）</option>
+      <option value="on" ${mode === 'on' ? 'selected' : ''}>开启</option><option value="off" ${mode === 'off' ? 'selected' : ''}>关闭</option></select>
+      <div class="dvb-state">${state}</div><p class="muted dvb-desc">${DVDESC[id]}</p></div>`; };
+  const ph = (o.probe_hours || [24]).map(n=>`<option value="${n}" ${n === dv.probe_hours ? 'selected' : ''}>${n < 24 ? n + ' 小时' : (n / 24) + ' 天'}</option>`).join('');
   TUN.el.innerHTML = `
     <div class="section"><div class="section-head"><h2>采集</h2></div><div class="panel panel-pad"><div class="thr-grid tu-grid">
       ${row('采集周期', `<select class="input sm" id="tu_iv">${opt(o.intervals, c.collect_interval)}</select>`,
@@ -4498,6 +4509,8 @@ function renderTuning(){
         '按近 7 天磁盘使用的增长趋势估算写满时间，不到 2 天为严重。')}
       ${row('偏离基线检测', `${sw('tu_an', c.anomaly.enabled, '启用')}<span>超出同时段均值</span>${num('tu_ans', c.anomaly.sigma, 1.5, 10, 0.5)}<span>倍标准差，且至少</span>${num('tu_and', c.anomaly.min_delta, 1, 100)}<span>个百分点</span>`,
         '与过去 7 天同一小时比较 CPU 和内存，未到告警阈值也能发现异常升高。')}
+      ${row('数据库风险预警', `${sw('tu_db', dbw.enabled, '启用')}<span class="tu-line"><span>高于平时</span>${num('tu_dbr', dbw.ratio, 1.2, 20, 0.1)}<span>倍</span></span><span class="tu-line"><span>且超出</span>${num('tu_dbs', dbw.sigma, 1.5, 10, 0.5)}<span>倍标准差</span></span><span class="tu-line"><span>连接数预计</span>${num('tu_dbh', dbw.hours, 1, 72)}<span>小时内用满时提醒</span></span>`,
+        '锁等待、被阻塞会话、死锁、长事务、活跃会话、慢查询与过去 7 天同一小时比较，未到告警阈值也能提前发现；等锁会话连续上升、长事务持锁不放、连接使用率按趋势将要用满时提醒。只读取已采集的数据，不额外连接数据库。')}
       ${row('AI 自动巡检', `${sw('tu_ag', ag.enabled, '启用')}<span>每</span><select class="input sm" id="tu_agm">${optMin(o.aiops_minutes, ag.minutes)}</select>
         ${sw('tu_agn', ag.notify, '发现严重问题时通知')}${sw('tu_agh', ag.ai_handle, '交给 AI 分析')}`,
         '按周期自动执行智能运维扫描（与“立即扫描”相同）；交给 AI 分析会消耗模型调用额度。')}
@@ -4508,6 +4521,16 @@ function renderTuning(){
       ${row('通知合并', `${sw('tu_ng', ng.enabled, '启用')}<span>等待</span>${num('tu_ngm', ng.minutes, 1, 30)}<span>分钟合并发送</span>${sw('tu_ngc', ng.crit_now, '严重告警立即发送')}`,
         '短时间内的多条告警合并成一条通知，减少打扰。')}
     </div></div></div>
+    <div class="section"><div class="section-head"><h2>设备基线（AI 巡检）</h2></div><div class="panel panel-pad">
+      <p class="muted" style="margin:0 0 10px"><span>按已监控的设备自动启用对应基线；也可以手动开启或关闭。被动检查只读取已采集的数据，几乎没有开销；主动检查在后台按间隔运行，巡检本身不等待。</span>
+        <span>识别不到的设备，在监控对象备注里写上 #网络设备、#防火墙、#VPN 或 #摄像头 即可。</span></p>
+      <div class="dvb-top">${sw('tu_dv', dv.enabled !== false, '启用设备基线')}</div>
+      <div class="dvb-list">${[['network','网络设备'],['firewall','防火墙'],['vpn','VPN'],['web','网站与应用'],['camera','摄像头与安防']].map(x=>dvRow(x[0], x[1])).join('')}</div>
+      <div class="thr-grid tu-grid" style="margin-top:12px">
+        ${row('主动检查间隔', `<select class="input sm" id="tu_dvh">${ph}</select>`, '网站安全响应头与管理口检测的间隔，结果缓存，到期后在后台重新检查。')}
+        ${row('管理口明文协议检测', sw('tu_dvx', dv.expose, '启用'), '从监控服务器（或探针）对防火墙、VPN、网络设备、摄像头测试 Telnet / FTP / HTTP 管理端口是否开放，每台每个间隔一次 TCP 连接。部分设备的入侵防御会记录这类连接，默认关闭。')}
+      </div>
+    </div></div>
     <div class="tools" style="margin:12px 0"><button class="btn primary" type="button" id="tu_save">保存</button></div>`;
   TUN.el.querySelector('#tu_save').addEventListener('click', e=>saveTuning(e.target));
 }
@@ -4519,7 +4542,10 @@ async function saveTuning(btn){
     forecast:{enabled:on('tu_fc'), days:n('tu_fcd')}, anomaly:{enabled:on('tu_an'), sigma:n('tu_ans'), min_delta:n('tu_and')},
     aiops_auto:{enabled:on('tu_ag'), minutes:n('tu_agm'), notify:on('tu_agn'), ai_handle:on('tu_agh')},
     ai_investigate:{enabled:on('tu_ai'), levels:levels.length ? levels : ['crit'], daily_limit:n('tu_ail')},
-    notify_group:{enabled:on('tu_ng'), minutes:n('tu_ngm'), crit_now:on('tu_ngc')}};
+    notify_group:{enabled:on('tu_ng'), minutes:n('tu_ngm'), crit_now:on('tu_ngc')},
+    db_watch:{enabled:on('tu_db'), ratio:n('tu_dbr'), sigma:n('tu_dbs'), hours:n('tu_dbh')},
+    devbase:{enabled:on('tu_dv'), expose:on('tu_dvx'), probe_hours:n('tu_dvh'), network:q('tu_dv_network').value, firewall:q('tu_dv_firewall').value,
+      vpn:q('tu_dv_vpn').value, web:q('tu_dv_web').value, camera:q('tu_dv_camera').value}};
   const r = await guard(()=>M.api('/api/admin/tuning', body), btn);
   if(!r) return;
   TUN.cfg = r.tuning; renderTuning();

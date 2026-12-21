@@ -644,6 +644,9 @@ def pick(cols, rows, parse, expr):
     count (number of rows), sum (sum of column `expr` / the last column)."""
     if parse == "count":
         return len(rows)
+    if parse == "table":                                         # 2.51: 锁链 / 长事务明细（最多 20 行，单元格最长 300 字）
+        return {"cols": [str(c) for c in cols], "rows": [[None if v is None else (v if isinstance(v, (int, float)) else str(v)[:300])
+                                                          for v in r] for r in rows[:20]]}
     lc = [c.lower() for c in cols]
     if parse == "kv":
         want = (expr or "").lower()

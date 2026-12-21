@@ -4,7 +4,7 @@
 
 A self-hosted, AI-native operations monitoring platform: servers, network and facility devices, databases, multi-cloud resources and websites in one place, with built-in security scanning, an AI assistant and AI agent, wall-screen dashboards and 3D digital twins. Nothing needs to be installed on monitored machines by default, deployment is one command, and your data stays on your own server.
 
-Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.50.3
+Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.51.0
 
 ![Global operations screen](docs/images/en-screen-global.webp)
 
@@ -88,6 +88,8 @@ Every new cloud account usually means another console to watch. OpsPulse **treat
 
 **AI Ops**: by default the platform inspects everything every 15 minutes. Each finding carries evidence, likely causes, suggested actions and a confidence level; new critical findings send a notification and can be handed to the AI for read-only analysis. With automatic alert investigation turned on, the AI looks at the scene as soon as an alert fires and sends its conclusion with the notification.
 
+The inspection also compares database lock waits, deadlocks, long transactions and connection usage with the same hour on previous days and warns before the connection limit is reached; administrators can open the lock chain of a MySQL or PostgreSQL instance (who blocks whom), with KILL only suggested. Device baselines cover network devices, firewalls, VPN, websites and cameras, and can follow the monitored devices automatically or be switched on and off by hand.
+
 **External AI access**: MCP, a REST API and a downloadable skill let the AI assistant you already use produce reports, handle routine administration and submit batch vulnerability fixes or change requests, which run after an administrator confirms them.
 
 ## Big screens and 3D digital twins
@@ -160,7 +162,7 @@ Add `--dry-run` to preview or `--uninstall` to remove; use an offline release pa
 | Scale 1000 | `scale-1000` | Up to 1,000 | Scheduler writes results as they arrive, adaptive concurrency, back-off, shared cache |
 | Scale 5000 | `scale-5000` | 1,000–5,000, multiple sites | Collector nodes per site, reader processes, standby server |
 
-All three product lines are at 2.50.3 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
+All three product lines are at 2.51.0 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
 
 | Edition | Monitored objects | Features |
 |---|---|---|

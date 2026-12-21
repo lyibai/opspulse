@@ -1456,3 +1456,38 @@ body[data-page="ai"] .content{padding-bottom:16px}
   .sec-acts .btn{width:100%;justify-content:center;padding-left:4px;padding-right:4px;white-space:nowrap}
   .sec-acts .btn.primary{grid-column:1/-1}
 }
+/* 2.51：数据库锁与长事务弹窗 */
+.dbl-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 12px}
+.dbl-sum>div{background:var(--panel2);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+.dbl-sum b{font-size:20px}
+.dbl-sum span{font-size:12px;color:var(--muted)}
+.dbl-table{width:100%;border-collapse:collapse}
+.dbl-table th,.dbl-table td{padding:6px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--border)}
+.dbl-table th{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.dbl-table td.dbl-q{max-width:420px;white-space:normal;word-break:break-all;font-size:12px}
+@media (max-width:640px){
+  .dbl-sum{gap:6px}
+  .dbl-sum>div{padding:8px}
+  .dbl-sum b{font-size:16px}
+  .dbl-table thead{display:none}
+  .dbl-table,.dbl-table tbody,.dbl-table tr,.dbl-table td{display:block;width:100%}
+  .dbl-table tr{border-bottom:1px solid var(--border);padding:6px 0}
+  .dbl-table td{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:8px;border:0;padding:3px 0}
+  .dbl-table td::before{content:attr(data-l);color:var(--muted);font-size:12px}
+  .dbl-table td.dbl-q{max-width:none}
+}
+/* 2.51：运行与智能 → 设备基线 */
+.dvb-top{margin:0 0 8px}
+.dvb-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}
+.dvb-row{border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center}
+.dvb-name{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dvb-name .muted{font-size:12px}
+.dvb-row select.input{max-width:210px}
+.dvb-state{grid-column:1/-1}
+.dvb-desc{grid-column:1/-1;margin:0;font-size:12px}
+@media (max-width:640px){
+  .dvb-list{grid-template-columns:minmax(0,1fr)}
+  .dvb-row{grid-template-columns:minmax(0,1fr)}
+  .dvb-row select.input{max-width:none;width:100%}
+}
+.tu-grid .thr-pair .tu-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-basis:100%}
