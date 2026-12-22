@@ -287,7 +287,7 @@ function csv(){
     if(PREV_OF[c[0]]) return v === -1e9 ? '' : v.toFixed(2);
     return v < 0 ? '' : c[0] === 'av' ? v.toFixed(3) : v.toFixed(2);
   })));
-  const text = '﻿' + out.map(r => r.map(x => /[",\n]/.test(String(x)) ? '"' + String(x).replace(/"/g, '""') + '"' : x).join(',')).join('\r\n');
+  const text = '﻿' + out.map(r => r.map(x => M.csvCell(x)).join(',')).join('\r\n');   // 2.52.1：统一转义，防公式注入
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], {type: 'text/csv;charset=utf-8'}));
   const d = new Date(A.data.from * 1000), p = n => String(n).padStart(2, '0');

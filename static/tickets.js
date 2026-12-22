@@ -79,7 +79,7 @@ async function listView(){
 function exportCsv(){
   const r = T.data; if(!r || !r.items.length) return M.toast('当前筛选下没有工单', 'err');
   const o = r.options, tn = {}; (r.targets || []).forEach(x => { tn[x.id] = x.name; });
-  const cell = v => { let s = String(v == null ? '' : v); if(/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const cell = M.csvCell;
   const ts = v => v ? M.fmtFull(v) : '';
   const head = ['编号', '标题', '优先级', '状态', '处理人', '来源', '外部编号', '关联对象', '创建时间', '更新时间', '响应期限', '解决期限'];
   const lines = [head.map(cell).join(',')].concat(r.items.map(t => [t.no, t.title, t.priority, o.statuses[t.status] || t.status, t.assignee, o.sources[t.source] || t.source,

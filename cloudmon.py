@@ -379,9 +379,22 @@ def get_account(conn, aid):
     return dict(r) if r else None
 
 
+
+def _id_arg(data):
+    """2.52.1：请求里的 id 类型不对时返回“参数无效”，不再报服务器内部错误。"""
+    v = data.get("id") if isinstance(data, dict) else None
+    if v in (None, "", 0):
+        return 0
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise ValidationError("id 无效")
+    try:
+        return int(v)
+    except ValueError:
+        raise ValidationError("id 无效")
+
 def save_account(conn, data, user):
     ensure_schema(conn)
-    aid = int(data.get("id") or 0)
+    aid = _id_arg(data)
     cur = get_account(conn, aid) if aid else None
     if aid and not cur:
         raise ValidationError("云账号不存在")
@@ -471,7 +484,7 @@ def fill_from_builtin(t, provider):
 
 def save_template(conn, data, user, origin="manual"):
     ensure_schema(conn)
-    tid = int(data.get("id") or 0)
+    tid = _id_arg(data)
     body = clean_template(data.get("body"), data.get("provider"))
     name = str(data.get("name") or "").strip()[:60].replace("<", "‹").replace(">", "›")
     if not name:
@@ -1280,7 +1293,7 @@ def ops(conn, limit=50):
 
 def test_account(conn, data):
     """Connection test with unsaved settings (credential reference resolved for this call only)."""
-    a = clean_account(data, get_account(conn, int(data.get("id") or 0)) if data.get("id") else None)
+    a = clean_account(data, get_account(conn, _id_arg(data)) if data.get("id") else None)
     a["id"] = int(data.get("id") or 0)
     ad = None
     try:

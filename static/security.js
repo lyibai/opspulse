@@ -78,6 +78,10 @@ function render(){
   const body = S.el.querySelector('#secBody');
   const run = S.data.running;
   S.el.querySelector('[data-act=exposure]').disabled = run.includes('exposure');
+  const ab = S.el.querySelector('[data-act=all-baseline]'), bt = S.data.batch || {};
+  if(ab){ const on = run.includes('baseline:all'); ab.disabled = on;
+    ab.textContent = on ? `检查中 ${bt.done || 0} / ${bt.total || 0}` : '全部重新检查';
+    ab.title = !on && bt.total && bt.done >= bt.total ? `上次全部检查：${bt.total} 台，失败 ${bt.failed || 0} 台` : ''; }
   ({assets:renderAssets, vulns:renderVulns, exposure:renderExposure, decisions:renderDecisions, tools:renderTools})[S.tab](body, run);
 }
 
@@ -579,10 +583,9 @@ async function onClick(e){
     }
   }else if(act === 'openscap-install' || act === 'openscap-uninstall'){
     openscapDialog(act === 'openscap-install' ? 'install' : 'uninstall');
-  }else if(act === 'all-baseline'){
-    t.disabled = true;
-    await Promise.all(S.data.assets.filter(a=>a.kind !== 'site').map(a=>M.api('/api/admin/security/run', {asset:a.id, kind:'baseline'}).catch(()=>null)));
-    t.disabled = false; M.toast('已开始检查'); load();
+  }else if(act === 'all-baseline'){                // 2.52.1：一个后台批任务逐台检查（原来并发请求大多被拒）
+    const r = await guard(()=>M.api('/api/admin/security/run', {kind:'baseline-all'}), t);
+    if(r){ M.toast(`已开始检查 ${r.total} 台，完成后自动刷新`); load(); }
   }else if(act === 'save'){
     const q = s => S.el.querySelector(s);
     const body = {auto_db:q('#setDb').checked, kev_auto:q('#setKev').checked, min_mem_mb:+q('#setMem').value,

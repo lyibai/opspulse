@@ -108,16 +108,24 @@ async function assignDialog(g){
       <span><b>${esc(name)}</b> <span class="muted mono">${esc(sub)}</span>${where(gid) ? `<span class="muted" style="margin-left:10px;font-size:12px">${esc(where(gid))}</span>` : ''}</span></label>`;
   const d = M.dialog({title:'设备与网站：' + g.path, wide:true, html:`
     <p class="muted" style="font-size:12.5px;margin-top:0">勾选要放进这个分组的服务器、设备和网站。勾选其他分组里的对象会把它移过来；取消勾选的会移到${g.parent_id ? '上级分组' : '“未分组”'}。</p>
-    <input class="input search" id="as_q" type="search" style="margin-bottom:10px">
+    <div class="list-tools"><input class="input search" id="as_q" type="search" placeholder="搜索名称、ID、网址、当前分组" aria-label="搜索设备与网站">
+      <button class="btn sm" type="button" id="as_all">勾选显示的</button><button class="btn sm ghost" type="button" id="as_none">取消勾选显示的</button>
+      <span class="muted" id="as_n" style="font-size:12px"></span></div>
     <div class="grp">服务器与设备（${servers.length}）</div>
     <div class="assign-list" id="as_srv">${servers.map(s=>row('server', s.id, s.name, s.id + ' · ' + (CT[s.conn_type] || s.conn_type), s.group_id)).join('') || '<div class="empty">没有可调整的服务器</div>'}</div>
     <div class="grp">网站（${sites.length}）</div>
     <div class="assign-list" id="as_site">${sites.map(x=>row('site', x.id, x.name, x.url, x.group_id)).join('') || '<div class="empty">没有可调整的网站</div>'}</div>
     <div class="form-err" id="as_err"></div>`});
+  // 2.52.1：对象多时可搜索后一次勾选 / 取消当前显示的，并显示已勾选数量
+  const cnt = ()=>{ d.body.querySelector('#as_n').textContent = `已勾选 ${d.body.querySelectorAll('.assign-row input:checked').length} 项`; };
   d.body.querySelector('#as_q').addEventListener('input', e=>{
     const v = e.target.value.trim().toLowerCase();
     d.body.querySelectorAll('.assign-row').forEach(r=>{ r.hidden = !!v && !r.textContent.toLowerCase().includes(v); });
   });
+  d.body.querySelector('#as_all').addEventListener('click', ()=>{ d.body.querySelectorAll('.assign-row:not([hidden]) input').forEach(i=>{ i.checked = true; }); cnt(); });
+  d.body.querySelector('#as_none').addEventListener('click', ()=>{ d.body.querySelectorAll('.assign-row:not([hidden]) input').forEach(i=>{ i.checked = false; }); cnt(); });
+  d.body.addEventListener('change', e=>{ if(e.target.matches('.assign-row input')) cnt(); });
+  cnt();
   d.setButtons([{label:'取消'}, {label:'保存', cls:'primary', onClick: async (dd, btn)=>{
     const pick = kind => [...d.body.querySelectorAll(`input[data-kind=${kind}]:checked`)].map(i=>i.value);
     btn.disabled = true; d.body.querySelector('#as_err').textContent = '';
