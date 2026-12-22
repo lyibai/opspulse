@@ -10,9 +10,8 @@ Please do not open a public issue for security problems. Use GitHub's **private 
 
 | Version | Supported |
 |---|---|
-| 1.6.x (Standard / 标准版) | Yes |
-| 1.7.x (Scale 1000 / 千台版) | Yes |
-| 2.0.x (Scale 5000 / 五千台版) | Yes |
+| 2.52.x (Standard, Scale 1000, Scale 5000 / 标准版、千台版、五千台版) | Yes |
+| 1.6.x (`release/1.6`, former Standard / 历史标准版) | No longer updated; upgrade to 2.52.x / 停止更新，请升级到 2.52.x |
 | ≤ 1.5 | Security fixes until 07/12/2027 / 安全修复至 07/12/2027 |
 
 ## Built-in protections / 内置的安全措施

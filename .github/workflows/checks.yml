@@ -1,0 +1,36 @@
+name: checks
+
+on:
+  push:
+    branches: [main, scale-1000, scale-5000]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python syntax
+        run: python -m compileall -q -x '(^|/)(tests/fixtures|sectools)/' .
+      - name: JavaScript syntax
+        run: for f in static/*.js; do node --check "$f"; done
+      - name: Text check
+        run: python tools/check_text.py
+      - name: English dictionary is up to date
+        run: |
+          python tools/build_i18n.py
+          git diff --exit-code -- static/lang-en.js
+      - name: Tests
+        run: |
+          python -W ignore tests/v2521_test.py
+          python -W ignore tests/deploy_test.py

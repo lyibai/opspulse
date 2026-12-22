@@ -5053,3 +5053,4 @@ SNMP 设备 => SNMP device
 已勾选 %d 项 => %d checked
 id 无效 => Invalid id
 全部重新检查正在进行（%d / %d） => A full check is already running (%d / %d)
+使用说明 => User guide
