@@ -22,10 +22,7 @@ const ST = {pending:['warn','待确认'], approved:['info','已确认，排队�
 const mdHtml = s => M.md ? M.md(s) : `<pre class="ai-code">${esc(s)}</pre>`;
 
 function copy(text){
-  if(navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(()=>M.toast('已复制'));
-  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-  try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
-  ta.remove(); return Promise.resolve();
+  return M.copyText(text);                       // 2.52.1：统一走 app.js 的复制（含兜底）
 }
 async function guard(fn, btn){
   if(btn) btn.disabled = true;

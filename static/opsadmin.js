@@ -475,7 +475,7 @@ function showToken(token){
     <button class="btn sm" type="button" id="tk_copy">复制令牌</button>`,
     buttons:[{label:'我已保存'}]});
   d.body.querySelector('#tk_copy').addEventListener('click', ()=>{
-    if(navigator.clipboard) navigator.clipboard.writeText(token).then(()=>M.toast('已复制'));
+    M.copyText(token);
   });
 }
 

@@ -1095,7 +1095,12 @@ function copy(text){
   const done = () => toast('已复制到剪贴板');
   if(navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => fallback());
   else fallback();
-  function fallback(){ const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try{ document.execCommand('copy'); done(); }catch(e){ toast('复制失败，请手动复制', true); } t.remove(); }
+  function fallback(){                     // 2.52.1：execCommand 失败时返回 false 而不抛异常，按返回值判断；iOS 需要设选区
+    if(window.Mon && window.Mon.copyText){ window.Mon.copyText(text, '已复制到剪贴板'); return; }
+    const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+    document.body.appendChild(t); let ok = false;
+    try{ t.focus(); t.select(); t.setSelectionRange(0, text.length); ok = document.execCommand('copy'); }catch(e){ ok = false; }
+    t.remove(); if(ok) done(); else toast('复制失败，请手动复制', true); }
 }
 async function save(){
   if(!S.dirty) return;

@@ -27,6 +27,20 @@ Versions are released together for the three actively maintained product lines: 
   英文界面：补齐恢复演练、高可用、调用链、日志、报表、Agent 接入、配置即代码、SCIM、待审批，以及系统设置的分区标题、系统升级、获取支持、对外 API、定制服务；页面里跨行的长段落现在也能匹配。用户手册以及 API / MCP 工具目录中的长说明仍为中文。
 - AIOps: the "Open" filter now lists findings taken over by someone (including those handled by the AI after an inspection), matching the "Open" count at the top. Previously, once the AI had taken over findings, the count showed them but the list said there were none. "Not taken over" lists only findings nobody has taken over. The AI tool `aiops_findings` uses the same default.
   智能运维：“待处理”筛选包含已接手的发现（含巡检后交给 AI 处理的），与顶部“待处理”计数一致；原来 AI 接手后计数有数字、列表却显示“没有发现”。新增“未接手”筛选只看还没人接手的。AI 工具 `aiops_findings` 默认口径同步修改。
+- Day-to-day admin pages review: the weekly report preview no longer fails with HTTP 500 when a baseline record is incomplete; copy buttons now fall back from the clipboard API to selection copy and then to a manual-copy box instead of failing silently.
+  日常管理页复查：周报预览在基线记录不完整时报 500，改为按检查结果现算；复制按钮在浏览器拒绝剪贴板时报错或无反应，统一改为三级兜底（剪贴板 → 选区复制 → 手动复制浮层）。
+- Monitored objects: search, status / type / group filters, and bulk actions on selected rows (enable, disable, notifications off or on, change group, test), with per-object failure reasons. Reordering is hidden while a filter is active.
+  监控对象：新增搜索、状态 / 类型 / 分组筛选和勾选批量操作（启用、停用、关闭或恢复通知、改分组、批量测试），失败的逐台列出原因；筛选时隐藏上下移排序。
+- Templates: search and filters (in use, unused, built-in, custom, collection method); export a template as JSON and import it on another installation (overwrite is confirmed). Database collection methods now show readable names.
+  监控模板：新增搜索与筛选（使用中、未使用、内置、自定义、采集方式），单个模板可导出为 JSON 并在另一套平台导入（同 ID 先确认覆盖）；数据库模板的采集方式显示中文名。
+- Alerts and notifications: per-server override inputs show the global default as a grey placeholder, with search and "customised / notifications off" filters. Websites: search and "failing / certificates to watch / disabled" filters.
+  告警与通知：“按服务器覆盖”的输入框显示全局默认值作为灰色占位（说明里写了但原来没有），并可搜索、只看已单独设置或不发送通知的服务器。网站与证书：新增搜索和“异常 / 证书需关注 / 已停用”筛选。
+- Approvals: new decision history for the last 7 / 30 / 90 days with search and CSV export.
+  待审批：新增“处理记录”，列出近 7 / 30 / 90 天已确认、已拒绝的变更和执行结果，可搜索、导出 CSV（原来处理后条目直接消失）。
+- Tickets: status counts follow what the account can see; % and _ in search match literally; CSV export and a notice when the list is truncated; the SLA table no longer overflows on phones.
+  工单：状态按钮上的数字按可见范围计数（原来是全库数，分组管理员看到的数字比列表多）；搜索里的 % 和 _ 按字面匹配；新增导出 CSV 和“只显示前 N 条”提示；手机上“对接与 SLA”的表格不再撑出屏幕。
+- File upload: search target servers, select all shown, clear, and see how many are selected.
+  文件上传：目标服务器可搜索、全选显示的、清空，并显示已选数量。
 - No database or configuration change. Added `tests/v2521_test.py`.
   无数据库与配置变更；新增 `tests/v2521_test.py`。
 
