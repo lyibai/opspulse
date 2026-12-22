@@ -875,10 +875,12 @@ def scan_diff(conn, sid, against=""):
 def scan_csv(scan):
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["地址", "识别类型", "建议接入", "开放端口", "厂商", "名称", "MAC", "MAC 厂商",
+    import history                                      # 2.52.1：HTTP 标题、SNMP 位置来自被扫设备，导出时防公式注入
+    wr = lambda row: w.writerow(history.csv_row(row))
+    wr(["地址", "识别类型", "建议接入", "开放端口", "厂商", "名称", "MAC", "MAC 厂商",
                 "HTTP 标题", "SNMP 位置", "已存在对象"])
     for h in scan.get("hosts") or []:
-        w.writerow([h.get("host", ""), KIND_LABEL.get(h.get("kind"), h.get("kind", "")),
+        wr([h.get("host", ""), KIND_LABEL.get(h.get("kind"), h.get("kind", "")),
                     METHOD_LABEL.get(h.get("suggested"), h.get("suggested", "")),
                     " ".join(str(x) for x in (h.get("ports") or [])), h.get("vendor", ""), h.get("name", ""),
                     h.get("mac", ""), h.get("mac_vendor", ""), (h.get("http") or {}).get("title", ""),

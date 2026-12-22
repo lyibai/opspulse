@@ -507,10 +507,11 @@ def _sample_series(series, limit):
     n = len(series)
     if limit < 2 or n <= limit:
         return series
-    step = (n + limit - 1) // limit
+    # 2.52.1：按小数步长分段，正好返回 limit 个点。原来整数步长在 n 略大于 limit 时
+    # （如 24 小时 5 分钟桶因首尾不对齐得到 289 个）会变成每 2 个取 1 个，只剩一半精度。
     out = []
-    for start in range(0, n, step):
-        bucket = series[start:start + step]
+    for i in range(limit):
+        bucket = series[i * n // limit:(i + 1) * n // limit]
         if not bucket:
             continue
         off = next((p for p in bucket if p.get("ok") == 0), None)
@@ -2325,6 +2326,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "next": secscan.schedule_preview(cfg), "policy": policy,
                                    "groups": [{"id": g["id"], "path": gpaths.get(g["id"], g["name"])} for g in gl],
                                    "tools": secscan.tool_status(), "running": sorted(j for j in SEC_JOBS if j != "storage"),
+                                   "batch": dict(BASELINE_ALL),
                                    "exposure": {"ts": exp.get("ts"), "hosts": exp.get("hosts") or [], "sites": exp.get("sites") or []},
                                    "fixed": fixed, "decisions": decided, "ignored": ignored, "ignore_log": ilog})
         if path == "/api/admin/security/asset":
@@ -2381,13 +2383,14 @@ class Handler(BaseHTTPRequestHandler):
             conn = mdb.connect()
             try:
                 rows, total = history.audit_search(conn, filters, tenant_id=None if sc.platform_admin else sc.tenant_id)
+                facets = None if export else history.audit_facets(conn, tenant_id=None if sc.platform_admin else sc.tenant_id)
             finally:
                 conn.close()
             if demo.is_demo_user(u["username"]):
                 for r in rows:
                     r["ip"] = demo.mask_ip(r["ip"])
             if not export:
-                return self.send(200, {"items": rows, "total": total, "filters": filters})
+                return self.send(200, {"items": rows, "total": total, "filters": filters, "facets": facets})
             blob = history.audit_csv(rows)
             truncated = len(rows) < total
             safe_filters = {"days": filters["days"], "q": bool(filters["q"]),
@@ -3827,6 +3830,12 @@ class Handler(BaseHTTPRequestHandler):
     def security_run(self, u, data):
         """Start a scan in the background (deep scans take minutes); the page polls /api/admin/security."""
         kind, aid = str(data.get("kind") or ""), str(data.get("asset") or "")
+        if kind == "baseline-all":
+            ok, job = start_baseline_all()
+            if not ok:
+                raise HttpError(429, job)
+            self.audit(u, "security_scan", "all", "baseline-all")
+            return self.send(200, {"started": job, "total": BASELINE_ALL["total"]})
         if kind not in ("baseline", "lynis", "vuln", "exposure", "all", "kev", "db", "node"):
             raise HttpError(400, "未知的扫描类型")
         server = None
@@ -4777,6 +4786,8 @@ class Handler(BaseHTTPRequestHandler):
                                                                        AUTH_LABEL[row["auth_source"]]))
             if not mdb.check_password(old, row["pw_hash"]):
                 raise HttpError(400, "当前密码不正确")
+            if new == old:                                     # 2.52.1
+                raise HttpError(400, "新密码不能与当前密码相同")
             problem = mdb.password_problem(new, u["username"])
             if problem:
                 raise HttpError(400, problem)
@@ -7162,6 +7173,67 @@ def start_scan_job(kind, server, aid):
             with SEC_LOCK:
                 SEC_JOBS.discard(job)
     threading.Thread(target=work, daemon=True).start()
+    return True, job
+
+
+BASELINE_ALL = {"total": 0, "done": 0, "failed": 0, "started": 0}
+
+
+def start_baseline_all(workers=2):
+    """2.52.1：“全部重新检查”改为一个后台批任务，按 2 路并发逐台跑基线。
+    原来前端同时为每台服务器各发一个请求，超过 4 个并发上限的全部被拒（429），页面却提示“已开始”，大多数服务器其实没查。"""
+    job = "baseline:all"
+    with SEC_LOCK:
+        if job in SEC_JOBS:
+            return False, "全部重新检查正在进行（%d / %d）" % (BASELINE_ALL["done"], BASELINE_ALL["total"])
+        if len(SEC_JOBS) > 4 - workers:
+            return False, "同时进行的扫描较多，请稍后"
+        SEC_JOBS.add(job)
+    conn = mdb.connect()
+    try:
+        todo = [s for s in mdb.list_servers(conn, enabled_only=True) if s["conn_type"] in baseline.SUPPORTED]
+    finally:
+        conn.close()
+    BASELINE_ALL.update(total=len(todo), done=0, failed=0, started=int(time.time()))
+    q_lock = threading.Lock()
+
+    def worker():
+        while True:
+            with q_lock:
+                if not todo:
+                    return
+                s = todo.pop(0)
+            key = "baseline:" + s["id"]
+            with SEC_LOCK:
+                busy = key in SEC_JOBS
+                if not busy:
+                    SEC_JOBS.add(key)
+            ok = True
+            if not busy:                                   # 这台正被单独检查：不重复跑，计为完成
+                try:
+                    ok = bool((secscan.scan(s, "baseline").get("baseline") or {}).get("ok"))
+                except Exception as e:  # noqa: BLE001
+                    ok = False
+                    print("baseline-all error:", s["id"], e, flush=True)
+                finally:
+                    with SEC_LOCK:
+                        SEC_JOBS.discard(key)
+            with q_lock:
+                BASELINE_ALL["done"] += 1
+                if not ok:
+                    BASELINE_ALL["failed"] += 1
+
+    def run():
+        try:
+            ts = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, workers))]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        finally:
+            with SEC_LOCK:
+                SEC_JOBS.discard(job)
+    threading.Thread(target=run, daemon=True).start()
     return True, job
 
 

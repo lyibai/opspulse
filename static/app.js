@@ -709,6 +709,13 @@ function copyManual(text){
   document.body.appendChild(box);
   const ta = box.querySelector('textarea'); ta.focus(); ta.select();
 }
+/* 2.52.1：CSV 单元格统一转义：加引号；以 = + - @ 制表符 回车开头的文字前加 '，防止 Excel 当公式执行（纯数字不加） */
+function csvCell(v){
+  if(typeof v === 'number') return String(v);
+  let s = String(v == null ? '' : v);
+  if(/^[=+\-@\t\r]/.test(s.trimStart()) && !/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?%?$/.test(s.trim())) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
 async function copyText(text, okMsg){
   text = String(text == null ? '' : text);
   if(navigator.clipboard && window.isSecureContext){
@@ -2176,7 +2183,7 @@ views.guide = {
 };
 
 /* ============================== 12 启动 ============================== */
-window.Mon = {api, setCollectInterval, AuthError, copyText, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
+window.Mon = {api, setCollectInterval, AuthError, copyText, csvCell, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
               applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,

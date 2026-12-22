@@ -41,6 +41,24 @@ Versions are released together for the three actively maintained product lines: 
   工单：状态按钮上的数字按可见范围计数（原来是全库数，分组管理员看到的数字比列表多）；搜索里的 % 和 _ 按字面匹配；新增导出 CSV 和“只显示前 N 条”提示；手机上“对接与 SLA”的表格不再撑出屏幕。
 - File upload: search target servers, select all shown, clear, and see how many are selected.
   文件上传：目标服务器可搜索、全选显示的、清空，并显示已选数量。
+- Security: "Re-check all" now runs as one background job (2 servers at a time) with live progress on the button; before, servers beyond the 4 concurrent scans were rejected while the page reported success.
+  安全检查：“全部重新检查”改为一个后台批任务（同时 2 台），按钮显示进度；之前超过 4 个并发的服务器会被拒绝，页面却提示已开始。
+- Account: the change-password form checks empty fields and mismatches before sending, and reusing the current password is refused.
+  个人设置：修改密码先在页面上检查必填与两次输入一致，且不能与当前密码相同。
+- Accounts: search by username, email or note; filter by role and by status (disabled, 2FA off, no sign-in for 90 days, never signed in); CSV export.
+  账号管理：按用户名、邮箱、备注搜索，按角色和状态（已停用、未开启二次验证、90 天未登录、从未登录）筛选，可导出 CSV。
+- Alert history: content search; the table and CSV export follow the search, the period statistics stay unchanged.
+  告警历史：增加内容搜索，表格与导出跟随搜索，上方统计仍按整个时段。
+- Audit log: filter by account and by action (the API already supported both); `%` and `_` in the search match literally.
+  操作日志：增加按账号、按操作类型筛选（接口原已支持）；搜索中的 `%`、`_` 按字面匹配。
+- Groups: the device and site assignment dialog can check or uncheck all shown items and shows the checked count.
+  分组：设备与网站分配弹窗可一次勾选 / 取消当前显示的对象，并显示已勾选数量。
+- CSV exports (alert history, analysis, custom reports, network discovery, accounts, approvals, tickets) prefix text that starts with `=`, `+`, `-` or `@`, so spreadsheet programs do not run it as a formula; plain numbers are unchanged.
+  各处 CSV 导出（告警历史、运行分析、自定义报表、内网发现、账号、审批、工单）对以 `=`、`+`、`-`、`@` 开头的文字加前缀，避免表格软件当作公式执行；纯数字不变。
+- Cloud accounts and templates: an `id` of the wrong type now returns 400 instead of an internal error. Long paths in security hints wrap instead of overflowing.
+  云账号与云模板：`id` 类型不对时返回 400，不再报服务器内部错误；安全检查提示里的长路径可自动换行。
+- Trend charts: down-sampling now returns exactly the requested number of points. Before, a series slightly over the limit (such as 289 five-minute buckets for 24 hours) was halved.
+  趋势图：抽样正好返回所需点数；之前点数略超上限（如 24 小时 5 分钟桶因首尾不对齐得到 289 个）时会减半。
 - No database or configuration change. Added `tests/v2521_test.py`.
   无数据库与配置变更；新增 `tests/v2521_test.py`。
 

@@ -2031,11 +2031,14 @@ M.views.history = {
             <select class="input" id="h_server"><option value="">全部对象</option></select>
             <select class="input" id="h_level"><option value="">全部级别</option><option value="crit">严重</option><option value="warn">警告</option></select>
             <select class="input" id="h_status"><option value="">全部状态</option><option value="open">进行中</option><option value="resolved">已恢复</option></select>
+            <input class="input" id="h_q" type="search" placeholder="搜索内容、对象、确认人" aria-label="搜索告警" style="width:200px">
+            <span class="muted" id="h_shown" style="font-size:12px"></span>
           </div>
           <div class="stat-row" id="histStats"></div>
           <div class="panel table-wrap" id="histTable"></div></div>`;
       ['days','server','level','status'].forEach(k=>el.querySelector('#h_'+k).addEventListener('change', e=>{ HX.f[k] = e.target.value; loadHistory(); }));
       el.querySelector('#histCsv').addEventListener('click', exportCsv);
+      el.querySelector('#h_q').addEventListener('input', renderHistTable);
       el.querySelector('#newMaint').addEventListener('click', ()=>maintForm(''));
       el.querySelectorAll('.admin-only').forEach(x=>{ x.hidden = !M.isManager(); });
       el.querySelector('#maintTable').addEventListener('click', async e=>{
@@ -2336,8 +2339,19 @@ async function loadHistory(){
     ['平均确认', fmtDur(sm.avg_ack_seconds)], ['平均持续', fmtDur(sm.avg_duration)],
     ['维护期间', sm.silenced], ['最多', sm.top.length ? `${sm.top[0][0]}（${sm.top[0][1]}）` : '-']]
     .map(x=>`<div class="stat"><b>${esc(String(x[1]))}</b><span>${x[0]}</span></div>`).join('');
-  HX.el.querySelector('#histTable').innerHTML = r.incidents.length
-    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th><th>确认</th></tr></thead><tbody>${r.incidents.map(i=>`<tr>
+  renderHistTable();
+}
+/* 2.52.1：按内容 / 对象 / 确认人搜索；只筛表格，上方统计仍是整个时间段，所以显示“显示 x / y” */
+function histShown(){
+  const q = (HX.el.querySelector('#h_q').value || '').trim().toLowerCase(), all = (HX.data && HX.data.incidents) || [];
+  return q ? all.filter(i=>[i.server_name, i.message, i.ack_by, i.ack_note].join(' ').toLowerCase().includes(q)) : all;
+}
+function renderHistTable(){
+  if(!HX.el || !HX.data) return;
+  const r = HX.data, list = histShown();
+  HX.el.querySelector('#h_shown').textContent = list.length !== r.incidents.length ? `显示 ${list.length} / ${r.incidents.length}` : '';
+  HX.el.querySelector('#histTable').innerHTML = list.length
+    ? `<table class="tbl stack"><thead><tr><th>级别</th><th>对象</th><th>内容</th><th>开始</th><th>恢复</th><th>持续</th><th>确认</th></tr></thead><tbody>${list.map(i=>`<tr>
         <td data-l="级别"><span class="badge ${(LVH[i.level]||LVH.info)[0]}">${(LVH[i.level]||LVH.info)[1]}</span></td>
         <td data-l="对象"><b>${esc(i.server_name)}</b>${i.silenced ? ' <span title="维护期间，未发通知">🔕</span>' : ''}</td>
         <td data-l="内容">${esc(i.message)}</td>
@@ -2347,7 +2361,7 @@ async function loadHistory(){
         <td data-l="确认">${i.ack_at ? `<span class="badge info">${esc(i.ack_by || '已确认')}</span><span class="sub">${esc(M.fmtDate(i.ack_at))}${i.ack_note ? ' · ' + esc(i.ack_note) : ''}</span>` :
           (i.end ? '<span class="muted">-</span>' : '<span class="badge warn">待确认</span>')}
           ${i.can_ack ? `<button class="btn sm" type="button" data-ack="1" data-sid="${esc(i.server_id)}" data-key="${esc(i.key)}">确认</button>` : ''}</td></tr>`).join('')}</tbody></table>`
-    : '<div class="empty">这段时间没有告警</div>';
+    : `<div class="empty">${r.incidents.length ? '没有符合搜索条件的告警' : '这段时间没有告警'}</div>`;
 }
 function ackForm(sid, key){
   const d = M.dialog({title:'确认告警', html:`
@@ -2365,9 +2379,9 @@ function ackForm(sid, key){
 }
 function exportCsv(){
   if(!HX.data) return;
-  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const q = M.csvCell;                                   // 2.52.1：防公式注入；导出跟随搜索结果
   const t = ts => ts ? new Date(ts*1000).toLocaleString('zh-CN', {hour12:false}) : '';
-  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间','确认人','确认时间','确认耗时（秒）','确认备注']].concat(HX.data.incidents.map(i=>[
+  const rows = [['级别','对象','内容','开始','恢复','持续（秒）','维护期间','确认人','确认时间','确认耗时（秒）','确认备注']].concat(histShown().map(i=>[
     (LVH[i.level]||LVH.info)[1], i.server_name, i.message, t(i.start), i.end ? t(i.end) : '进行中', i.duration, i.silenced ? '是' : '',
     i.ack_by || '', t(i.ack_at), i.ack_at && i.start ? i.ack_at - i.start : '', i.ack_note || '']));
   const blob = new Blob(['﻿' + rows.map(r=>r.map(q).join(',')).join('\r\n')], {type:'text/csv;charset=utf-8'});
@@ -2409,8 +2423,13 @@ M.views.users = {
       el.__init = true;
       el.innerHTML = `
         <div class="section-head"><h2>控制台账号</h2><span class="badge muted" id="userCount"></span>
-          <div class="tools"><button class="btn primary" type="button" id="addUser">＋ 新增账号</button></div></div>
+          <div class="tools"><button class="btn" type="button" id="userCsv">导出 CSV</button><button class="btn primary" type="button" id="addUser">＋ 新增账号</button></div></div>
         <div class="callout">管理员可以管理服务器和账号；二次验证可在“系统设置 → 登录安全”中设为必须；只读账号只能查看监控数据、服务运行详情和修改自己的密码（开启网页终端后还可使用只读命令行）。停用或重置密码后，该账号已登录的会话立即失效。</div>
+        <div class="list-tools" id="userTools" hidden>
+          <input class="input sm" id="userQ" type="search" placeholder="搜索用户名、邮箱、备注" aria-label="搜索账号">
+          <select class="input sm" id="userRole" aria-label="角色"><option value="">全部角色</option><option value="admin">管理员</option><option value="mgr">分组管理员</option><option value="ro">只读</option></select>
+          <select class="input sm" id="userSt" aria-label="状态"><option value="">全部状态</option><option value="on">启用</option><option value="off">停用</option><option value="nomfa">未开启二次验证</option><option value="idle">90 天未登录</option><option value="never">从未登录</option></select>
+          <span class="muted" id="userShown" style="font-size:12px"></span></div>
         <div class="panel table-wrap" id="userTable"></div>
         <div class="section" style="margin-top:22px" id="sesSec"><div class="section-head"><h2>当前登录会话</h2><span class="badge muted" id="sesCount"></span></div>
           <div class="panel table-wrap" id="sesTable"></div></div>
@@ -2429,6 +2448,10 @@ M.views.users = {
         if(await guard(()=>M.api(`/api/admin/sessions/${b.dataset.revoke}/revoke`, {}), b)){ M.toast('已结束'); loadSessionsAdmin(); }
       });
       el.querySelector('#userTable').addEventListener('click', onUserTableClick);
+      el.querySelector('#userQ').addEventListener('input', renderUsers);
+      el.querySelector('#userRole').addEventListener('change', renderUsers);
+      el.querySelector('#userSt').addEventListener('change', renderUsers);
+      el.querySelector('#userCsv').addEventListener('click', usersCsv);
     }
     el.querySelector('#sesSec').hidden = !M.isPlatformAdmin();
     el.querySelector('#scimSec').hidden = !M.isPlatformAdmin();
@@ -2532,7 +2555,36 @@ async function loadUsers(){
   const r = await guard(()=>M.api('/api/admin/users')); if(!r) return;
   U.list = r.users; U.me = r.me; U.tenants = r.tenants || [];
   U.el.querySelector('#userCount').textContent = `${U.list.length} 个账号`;
-  const rows = U.list.map(u=>`<tr data-u="${esc(u.username)}">
+  renderUsers();
+}
+/* 2.52.1：账号多了以后搜索、按角色 / 状态筛选；“90 天未登录 / 从未登录 / 未开启二次验证”便于定期清理账号；导出 CSV 供账号审计 */
+const userRole = u => u.role === 'admin' ? 'admin' : (u.groups || []).some(g=>g.level === 'manage') ? 'mgr' : 'ro';
+const USER_ROLE_LABEL = {admin:'管理员', mgr:'分组管理员', ro:'只读'};
+function usersShown(){
+  const q = (U.el.querySelector('#userQ').value || '').trim().toLowerCase(), role = U.el.querySelector('#userRole').value, st = U.el.querySelector('#userSt').value;
+  const idle = M.nowSec() - 90 * 86400;
+  return U.list.filter(u=>(!role || userRole(u) === role)
+    && (!st || (st === 'on' ? u.enabled : st === 'off' ? !u.enabled : st === 'nomfa' ? !u.mfa : st === 'never' ? !u.last_login : u.enabled && (u.last_login || u.created_at || 0) < idle))
+    && (!q || [u.username, u.email, u.ext_name, u.note].join(' ').toLowerCase().includes(q)));
+}
+function usersCsv(){
+  const list = usersShown(); if(!list.length) return M.toast('没有可导出的账号', 'err');
+  const cell = M.csvCell;
+  const lines = [['用户名', '角色', '可见范围', '状态', '登录方式', '邮箱', '二次验证', '最近登录', '创建时间', '备注'].map(cell).join(',')].concat(list.map(u=>[
+    u.username, USER_ROLE_LABEL[userRole(u)], u.role === 'admin' ? (+(u.tenant_id || 0) ? '本租户全部' : '平台全部') : u.all_groups ? '全部分组' : (u.groups || []).map(g=>(g.path || '') + (g.level === 'manage' ? '（管理）' : '')).join('；'),
+    u.enabled ? '启用' : '停用', AUTH_SRC[u.auth_source] || '本地密码', u.email || '', u.mfa ? '已开启' : '未开启',
+    u.last_login ? M.fmtFull(u.last_login) : '从未登录', u.created_at ? M.fmtFull(u.created_at) : '', u.note || ''].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+  a.download = 'accounts-' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function renderUsers(){
+  if(!U.el || !U.list) return;
+  const shown = usersShown();
+  U.el.querySelector('#userTools').hidden = U.list.length < 2;
+  U.el.querySelector('#userShown').textContent = shown.length !== U.list.length ? `显示 ${shown.length} / ${U.list.length}` : '';
+  const rows = shown.map(u=>`<tr data-u="${esc(u.username)}">
     <td data-l="用户名"><b>${esc(u.username)}</b>${u.username===U.me ? ' <span class="badge info">当前</span>' : ''}<span class="sub">${esc(tenantLabel(u.tenant_id, U.tenants))}</span></td>
     <td data-l="角色">${u.role==='admin' ? '<span class="badge warn">管理员</span>' : (u.groups||[]).some(g=>g.level==='manage') ? '<span class="badge info">分组管理员</span>' : '<span class="badge muted">只读</span>'}</td>
     <td data-l="可见范围">${u.role==='admin' ? (+(u.tenant_id || 0) ? '本租户全部' : '平台全部') : `${u.all_groups ? '全部分组' : (u.groups||[]).length ? '' : '<span class="badge err">无</span>'}${(u.groups||[]).map(g=>`<span class="sub">📁 ${esc(g.path)}${g.level==='manage' ? '（管理）' : ''}</span>`).join('')}`}</td>
@@ -2549,7 +2601,7 @@ async function loadUsers(){
       ${u.mfa && u.username!==U.me ? '<button class="btn sm" type="button" data-act="resetmfa">重置二次验证</button>' : ''}
       ${u.username!==U.me ? '<button class="btn sm" type="button" data-act="kick">强制下线</button>' : ''}
       ${u.username===U.me ? '' : '<button class="btn sm danger" type="button" data-act="delete">删除</button>'}</div></td></tr>`).join('');
-  U.el.querySelector('#userTable').innerHTML = `<table class="tbl stack"><thead><tr><th>用户名</th><th>角色</th><th>可见范围</th><th>状态</th><th>登录方式</th><th>二次验证</th><th>最近登录</th><th>创建时间</th><th>备注</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+  U.el.querySelector('#userTable').innerHTML = `<table class="tbl stack"><thead><tr><th>用户名</th><th>角色</th><th>可见范围</th><th>状态</th><th>登录方式</th><th>二次验证</th><th>最近登录</th><th>创建时间</th><th>备注</th><th class="actions">操作</th></tr></thead><tbody>${rows || '<tr><td colspan="10" class="empty">没有符合条件的账号</td></tr>'}</tbody></table>`;
 }
 async function onUserTableClick(e){
   const b = e.target.closest('button[data-act]'); if(!b) return;
@@ -2693,7 +2745,9 @@ M.views.audit = {
         <div class="tools"><select class="input" id="auditDays" aria-label="时间范围">
           <option value="0" selected>全部时间</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option>
           <option value="90">最近 90 天</option><option value="180">最近 180 天</option></select>
-        <input class="input search" id="auditSearch" type="search">
+        <select class="input" id="auditUser" aria-label="操作人"><option value="">全部账号</option></select>
+        <select class="input" id="auditAction" aria-label="操作类型" style="max-width:180px"><option value="">全部操作</option></select>
+        <input class="input search" id="auditSearch" type="search" placeholder="搜索账号、IP、对象、详情">
         <button class="btn" type="button" id="auditExport">导出 CSV</button>
         <button class="btn" type="button" id="auditRefresh">刷新</button></div></div>
         <div class="panel table-wrap" id="auditTable"></div>
@@ -2703,19 +2757,30 @@ M.views.audit = {
         A.q = e.target.value.trim(); clearTimeout(A.timer); A.timer = setTimeout(loadAudit, 300);
       });
       el.querySelector('#auditExport').addEventListener('click', exportAudit);
+      el.querySelector('#auditUser').addEventListener('change', e=>{ A.user = e.target.value; loadAudit(); });
+      el.querySelector('#auditAction').addEventListener('change', e=>{ A.action = e.target.value; loadAudit(); });
       el.querySelector('#auditRefresh').addEventListener('click', loadAudit);
     }
     await loadAudit();
   }
 };
 async function loadAudit(){
-  const seq = ++A.seq, params = new URLSearchParams({days:A.days, q:A.q, limit:'500'});
+  const seq = ++A.seq, params = new URLSearchParams({days:A.days, q:A.q, username:A.user || '', action:A.action || '', limit:'500'});
   const r = await guard(()=>M.api('/api/admin/audit?' + params.toString()));
-  if(r && seq === A.seq){ A.items = r.items; A.total = r.total; A.filters = r.filters; renderAudit(); }
+  if(r && seq === A.seq){ A.items = r.items; A.total = r.total; A.filters = r.filters; auditFacets(r.facets); renderAudit(); }
+}
+/* 2.52.1：后端早已支持按账号 / 操作类型筛选，界面补上入口（下拉按出现次数排序） */
+function auditFacets(f){
+  if(!f || !A.el) return;
+  const fill = (id, list, label, cur)=>{ const s = A.el.querySelector(id);
+    s.innerHTML = `<option value="">${label}</option>` + list.map(v=>`<option value="${esc(v)}">${esc(id === '#auditAction' ? (ACTIONS[v] || v) : v)}</option>`).join('');
+    s.value = list.includes(cur) ? cur : ''; };
+  fill('#auditUser', f.users || [], '全部账号', A.user || '');
+  fill('#auditAction', f.actions || [], '全部操作', A.action || '');
 }
 async function exportAudit(e){
   await guard(async ()=>{
-    const params = new URLSearchParams({days:A.days, q:A.q});
+    const params = new URLSearchParams({days:A.days, q:A.q, username:A.user || '', action:A.action || ''});
     const r = await fetch('/api/admin/audit/export.csv?' + params.toString(), {credentials:'same-origin', cache:'no-store'});
     if(r.status === 401) throw new M.AuthError('unauthorized');
     if(!r.ok){
@@ -2962,6 +3027,9 @@ M.views.account = {
       e.preventDefault();
       const q = sel => el.querySelector(sel), err = q('#a_err'), btn = e.submitter || q('button[type=submit]');
       err.textContent = '';
+      if(!q('#a_old').value){ err.textContent = '请输入当前密码'; q('#a_old').focus(); return; }       // 2.52.1：空表单不再发到服务器
+      if(!q('#a_new').value){ err.textContent = '请输入新密码'; q('#a_new').focus(); return; }
+      if(q('#a_new').value === q('#a_old').value){ err.textContent = '新密码不能与当前密码相同'; q('#a_new').focus(); return; }
       if(q('#a_new').value !== q('#a_new2').value){ err.textContent = '两次输入的新密码不一致'; return; }
       btn.disabled = true;
       try{ await M.api('/api/me/password', {old_password:q('#a_old').value, new_password:q('#a_new').value});

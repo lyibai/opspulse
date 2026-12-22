@@ -562,18 +562,19 @@ def text_lines(result):
 def csv_bytes(result):
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["报表", result["title"]])
-    w.writerow(["统计周期", time.strftime("%Y-%m-%d %H:%M", time.localtime(result["period"]["start"])),
+    wr = lambda row: w.writerow(history.csv_row(row))     # 2.52.1：防 CSV 公式注入
+    wr(["报表", result["title"]])
+    wr(["统计周期", time.strftime("%Y-%m-%d %H:%M", time.localtime(result["period"]["start"])),
                 time.strftime("%Y-%m-%d %H:%M", time.localtime(result["period"]["end"]))])
-    w.writerow(["生成时间", time.strftime("%Y-%m-%d %H:%M", time.localtime(result["generated_at"]))])
+    wr(["生成时间", time.strftime("%Y-%m-%d %H:%M", time.localtime(result["generated_at"]))])
     for sec in result["sections"]:
-        w.writerow([])
-        w.writerow(["### " + sec["title"]])
-        w.writerow(sec["columns"])
+        wr([])
+        wr(["### " + sec["title"]])
+        wr(sec["columns"])
         for row in sec["rows"]:
-            w.writerow(row)
+            wr(row)
         if sec.get("note"):
-            w.writerow(["说明", sec["note"]])
+            wr(["说明", sec["note"]])
     return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 

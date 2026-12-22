@@ -1587,3 +1587,5 @@ body[data-page="ai"] .content{padding-bottom:16px}
 ul.plain{margin:0;padding-left:18px;font-size:13px;line-height:1.7}
 @media (max-width:640px){ .list-tools input[type=search]{max-width:none;flex-basis:100%} .list-tools select{flex:1 1 30%} }
 .list-tools .input.sm,.section-head .tools .input.sm{padding:5px 8px;font-size:12.5px;min-height:30px}
+/* 2.52.1：提示文字里的长路径 / 命令允许断行，不撑出页面 */
+.sec-hint .mono,.hint .mono,.callout .mono,.muted .mono,.dim .mono,.sub.mono{overflow-wrap:anywhere;word-break:break-word}
