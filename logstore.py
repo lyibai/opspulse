@@ -570,8 +570,8 @@ def _where(args, now, allowed):
     params = [frm, to]
     source = str(args.get("source") or "").strip()
     if source:
-        where.append("(source = ? OR source LIKE ?)")
-        params.extend([source, source + "/%"])
+        where.append("(source = ? OR source LIKE ? ESCAPE '\\')")       # 2.52.1：来源里的 % _ 按字面匹配
+        params.extend([source, re.sub(r"([%_\\])", r"\\\1", source) + "/%"])
     level = str(args.get("level") or "").strip().lower()
     if level in LEVELS:
         where.append("level = ?")
@@ -934,7 +934,8 @@ def run_rules(conn, now=None):
         for s in samples:
             lines.append("%s %s｜%s" % (time.strftime("%m-%d %H:%M:%S", time.localtime(int(s["ts"]))),
                                         s["source"], (s["message"] or "")[:200]))
-        title = "【服务器监控】日志规则命中：%s" % rule["name"]
+        import branding
+        title = "【%s】日志规则命中：%s" % (branding.DEFAULTS["notify_tag"], rule["name"])
         stamp = time.strftime("%d/%m/%Y %H:%M", time.localtime(now))
         if rule["tenant_id"]:
             import copy

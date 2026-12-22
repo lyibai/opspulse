@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import monitor_db as mdb
@@ -35,6 +36,8 @@ REQUIRED_TABLES = {
 }
 COUNT_TABLES = ("servers", "users", "sites", "snapshots", "groups", "templates")
 SEAL_RE = re.compile(r"enc1:[A-Za-z0-9_\-=]{10,}")
+KEEP_COPIES = 2                      # 2.52.1：只保留最近 2 次演练的数据库副本（报告全部保留），避免多次演练占满磁盘
+_DRILL_LOCK = threading.Lock()       # 同一时间只跑一次演练
 
 # 在子进程里跑：独立的 MONITOR_DB / MONITOR_VAULT_KEY，绝不影响本进程的 vault 缓存与生产连接。
 # refuse_create 保证"缺 vault.key"会报错而不是在备份旁边生成一把新钥匙。
@@ -279,6 +282,15 @@ def _live_counts():
 
 def drill(name, key=None, by=""):
     """隔离目录里的真实恢复演练。预检有阻塞项时直接返回报告，不做任何恢复动作。"""
+    if not _DRILL_LOCK.acquire(False):
+        raise RestoreError("已有一次恢复演练在进行，请稍后再试")
+    try:
+        return _drill(name, key, by)
+    finally:
+        _DRILL_LOCK.release()
+
+
+def _drill(name, key, by):
     report = precheck(name, key)
     rid = time.strftime("drill-%Y%m%d%H%M%S") + "-" + hashlib.sha256(os.urandom(8)).hexdigest()[:4]
     report.update({"id": rid, "by": by, "kind": "restore-drill"})
@@ -316,7 +328,8 @@ def drill(name, key=None, by=""):
         else:
             live = _live_counts()
             report["live_counts"] = live
-            notes = ["恢复产物位于 %s（权限 0700），可下载核对；生产数据库与 vault.key 未被修改" % report["workdir"]]
+            notes = ["恢复副本位于服务器 %s（权限 0700），保留最近 %d 次演练的副本；校验用的 vault.key 副本已删除；"
+                     "生产数据库与 vault.key 未被修改" % (report["workdir"], KEEP_COPIES)]
             cur = (probe.get("counts") or {}).get("servers", 0)
             if live.get("servers") is not None and cur != live["servers"]:
                 notes.append("备份中有 %d 个监控对象，现网有 %d 个：恢复后对象数量会回到备份时点" % (cur, live["servers"]))
@@ -327,10 +340,33 @@ def drill(name, key=None, by=""):
         report["ok"] = False
         report["blocking"] = True
         report["notes"] = [str(e)]
+    finally:
+        # 2.52.1：vault.key 只用于当次校验，校验完立即删除副本目录里的钥匙，不在磁盘上多留一份
+        try:
+            os.remove(os.path.join(workdir, "vault.key"))
+        except OSError:
+            pass
     report["duration_ms"] = int((time.time() - started) * 1000)
     report["backup_sha256"] = _sha256(src)
     _save_report(rid, report)
+    prune()
     return report
+
+
+def prune(keep=KEEP_COPIES):
+    """2.52.1：较早演练只留 report.json；删除其数据库副本和旧版本留下的 vault.key 副本。"""
+    d = drills_dir()
+    ids = sorted((x for x in os.listdir(d) if REPORT_RE.match(x)), reverse=True)
+    removed = 0
+    for i, rid in enumerate(ids):
+        for fn in (["vault.key"] if i < keep else ["vault.key", "restored.sqlite", "restored.sqlite-wal",
+                                                    "restored.sqlite-shm", "restored.sqlite-journal"]):
+            try:
+                os.remove(os.path.join(d, rid, fn))
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 def _save_report(rid, report):

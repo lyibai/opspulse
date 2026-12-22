@@ -1,6 +1,6 @@
 # OpsPulse Upgrade, Backup and Recovery
 
-Applies to Standard (`main`, current 2.52.0), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch (1.6.x). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version. `deploy/get.sh --upgrade` keeps the installed product line (from 2.50.2): Scale 1000 stays on Scale 1000 and Scale 5000 on Scale 5000; when no installation is found it upgrades Standard `main`.
+Applies to Standard (`main`, current 2.52.1), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch (1.6.x). An upgrade keeps the database, accounts, settings, keys and licence; the database is extended automatically on first start of the new version. `deploy/get.sh --upgrade` keeps the installed product line (from 2.50.2): Scale 1000 stays on Scale 1000 and Scale 5000 on Scale 5000; when no installation is found it upgrades Standard `main`.
 
 ## 1. Upgrade paths
 
@@ -10,7 +10,7 @@ Applies to Standard (`main`, current 2.52.0), Scale 1000 (`scale-1000`) and Scal
 | Standard 1.6 | Scale 1000 · 1.7 | in place (add `--line 1000`) |
 | Scale 1000 · 1.7 | Scale 5000 · 2.0 | in place (add `--line 5000`), then collector nodes as needed ([installation](installation.md), section 6) |
 
-Minor versions of the same line upgrade directly; the current Standard `main` line uses one version number (2.52.0) and needs no `--line` when upgrading.
+Minor versions of the same line upgrade directly; the current Standard `main` line uses one version number (2.52.1) and needs no `--line` when upgrading.
 
 ## 2. Before upgrading
 

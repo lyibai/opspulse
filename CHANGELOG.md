@@ -3,6 +3,31 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.1 — 22/12/2026
+
+- Custom reports: server availability, check counts and CPU / memory / disk peaks now come from the same daily and hourly summaries as the Analysis page, so long ranges open faster and the figures match that page; "Alerts triggered" now also counts website alerts; alert counts per server use one query. A report ID that is not a number returns "not found" instead of a server error. Report titles, PDFs and notification tags use the configured brand name.
+  自定义报表：服务器可用率、采集次数和 CPU / 内存 / 磁盘峰值改为读取与运行分析相同的日 / 小时汇总，长时间范围打开更快，数字与运行分析一致；“告警触发”加上网站告警；每台服务器的告警次数一次查询完成。报表 ID 不是数字时返回“不存在”而不是服务器错误。报表标题、PDF 和通知标签使用已设置的品牌名称。
+- Restore drill: only one drill runs at a time (a second request is told to wait); the copy of vault.key used for verification is deleted right after the check; database copies are kept for the latest 2 drills and older ones are removed, while all reports are kept, so repeated drills no longer fill the disk.
+  恢复演练：同一时间只运行一次演练（再次发起会提示稍后再试）；校验用的 vault.key 副本校验后立即删除；只保留最近 2 次演练的数据库副本，较早的删除，报告全部保留，多次演练不再占满磁盘。
+- Traces (APM): token checks no longer rewrite the whole token list on every upload. Last-used time is written at most every 5 minutes, and only for that token, so a token deleted at the same moment is no longer written back; tokens are compared in constant time. Tail sampling reads only the traces that are due instead of every pending span every 5 seconds; alert rules count errors in SQL and read at most 50,000 durations for percentiles; trace depth is computed without recursion, so very deep traces open; table checks run once per process.
+  调用链（APM）：令牌校验不再在每次上报时整份重写令牌列表；最近使用时间最多 5 分钟写一次且只改这一个令牌，同时被删除的令牌不会被写回；令牌比较改为常量时间。尾部采样只读取到期的 Trace，不再每 5 秒读出全部待决策 span；告警规则用 SQL 计数，百分位最多读取 5 万条耗时；调用链层级改为非递归计算，层级很深的调用链也能打开；建表检查每个进程只做一次。
+- SCIM: the same token write-back fix as for traces (a token deleted or rotated at the same moment is no longer restored), with constant-time comparison.
+  SCIM：与调用链相同的令牌写回修复（同时删除或轮换的令牌不会被写回），并改为常量时间比较。
+- SLO: objects of the same type are looked up together for each time window instead of four lookups per objective.
+  SLO：同类型对象在每个时间窗内一次查完，不再每个目标单独查 4 次。
+- Logs: filtering by source prefix treats `%` and `_` in the source name literally.
+  日志：按来源前缀筛选时，来源名里的 `%` 和 `_` 按字面匹配。
+- Configuration as code: an import that would add more enabled objects than the licence allows is rejected with the reason, instead of being imported while the collector monitors only the first objects allowed.
+  配置即代码：导入会新增的已启用对象超出许可证允许数量时，整体拒绝并说明原因；原来会照常导入，而采集器只采集许可证允许的前若干台。
+- Monitored objects list no longer fails with a server error when `ssh-keygen` is missing on the monitoring server; an external command that cannot be started is reported as an error.
+  监控服务器上缺少 `ssh-keygen` 时，监控对象列表不再报服务器错误；无法启动的外部命令按错误返回。
+- Notification titles from log rules and network discovery use the product's default tag and are replaced by a custom tag when one is set.
+  日志规则和网络发现的通知标题使用产品默认标签，设置了自定义标签时替换为自定义标签。
+- English interface: the restore drill, high availability, traces, logs, reports, agent install, configuration as code, SCIM, approvals and the section headings, upgrade, support, external API and customisation parts of System settings are translated; paragraphs that span several lines in the page are now matched. The User guide and the long descriptions in the API and MCP tool catalogue are still in Chinese.
+  英文界面：补齐恢复演练、高可用、调用链、日志、报表、Agent 接入、配置即代码、SCIM、待审批，以及系统设置的分区标题、系统升级、获取支持、对外 API、定制服务；页面里跨行的长段落现在也能匹配。用户手册以及 API / MCP 工具目录中的长说明仍为中文。
+- No database or configuration change. Added `tests/v2521_test.py`.
+  无数据库与配置变更；新增 `tests/v2521_test.py`。
+
 ## 2.52.0 — 22/12/2026
 
 - Analysis page redesigned. Every range is compared with the previous period of the same length: overall availability, objects below 99.9%, alerts, mean time to recover (MTTR) and to acknowledge (MTTA), average CPU and memory, each with the change from the previous period. Charts show availability distribution, alerts per hour or per day, resource usage distribution, top CPU, memory and disk peaks, and daily availability. Key findings list objects by fixed rules: availability below 99.9%, CPU or memory peak at 90% or higher, disk peak at 85% or higher, CPU or memory average at least 10 points above the previous period, websites at least 50% and 100 ms slower, 5 or more alerts, and idle servers that could be downsized. Alert handling shows triggered, resolved and unresolved alerts, the longest one and the most frequent types; groups have their own summary; the detail table adds “vs previous” columns. Click any object to open its trend for the same range. Whole days are read from the daily summaries, so the page opens faster with many objects.
