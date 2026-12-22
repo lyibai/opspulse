@@ -283,6 +283,34 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 在交换机、防火墙或链路后面的设备（千台版、五千台版），在设备上设置“上游设备”：上游故障时只发一条告警。
 
+## 6a. 可选组件
+
+### OTLP gRPC
+
+调用链与 APM 默认通过 HTTPS 的 `/v1/traces`、`/v1/metrics` 接入（OTLP/HTTP JSON），不需要额外安装。需要标准 OTLP gRPC 服务时，在仓库或离线发布包解压目录执行（`deploy/` 不在安装目录内）：
+
+```bash
+python3 -m pip install -r deploy/requirements-otlp.txt
+sudo cp deploy/monitor-otlp-grpc.service /etc/systemd/system/monitor-otlp-grpc.service
+# 安装目录不是 /opt/opspulse 或使用 --instance 时，先修改单元里的 WorkingDirectory、EnvironmentFile 与 ExecStart
+sudo systemctl daemon-reload && sudo systemctl enable --now monitor-otlp-grpc
+```
+
+默认只监听 `127.0.0.1:4317`，认证与 HTTP 接入使用同一批调用链令牌。远程接入时用 Nginx gRPC 反向代理或防火墙限制可信来源，并在 `/etc/opspulse/monitor.env` 配置 `MONITOR_OTLP_GRPC_TLS_CERT`、`MONITOR_OTLP_GRPC_TLS_KEY`；不要把没有 TLS 的 4317 端口直接开放到公网。
+
+### 高可用备机
+
+主备必须连接同一个 PostgreSQL 或 MySQL（见[升级、备份与恢复](upgrade.md)“选择数据库”），备机上已用同一安装目录装好平台。数据库连接串放在发布机上权限为 600 的文件里，不要写在命令行：
+
+```bash
+python3 tools/ha_join.py plan  --node standby-b --install-dir /opt/opspulse \
+  --primary ops@10.0.0.1 --standby ops@10.0.0.2 --db-url-file /secure/path/monitor-db.env
+python3 tools/ha_join.py apply --node standby-b --install-dir /opt/opspulse \
+  --primary ops@10.0.0.1 --standby ops@10.0.0.2 --db-url-file /secure/path/monitor-db.env --yes
+```
+
+`plan` 只显示步骤、不连接远端；`apply` 通过 SSH 写入环境文件、调用安装程序升级备机并检查服务。完成后在控制台“系统 → 高可用”查看节点角色、心跳和接管记录。数据库本身的高可用、网页层负载均衡和真实的故障切换演练需要按机房环境另行设计；该工具不会把一台空机器从零装成备机。
+
 ## 7. 被监控端准备
 
 以下“平台 IP”指运行本平台的服务器公网 IP（内网设备经探针 / 跳板机时填探针 IP）。设备上的改动建议先在一台上试。

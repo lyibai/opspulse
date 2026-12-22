@@ -42,3 +42,7 @@ sectools/
 vault.key
 tests/last_sbom.json
 dist/
+
+# 合并补丁时留下的临时文件
+*.rej
+*.orig

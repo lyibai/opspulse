@@ -121,6 +121,17 @@
 
 ![安全检查](docs/images/zh-security.webp)
 
+## 企业运维所需的其余能力
+
+- **日志与调用链**：应用和 Agent 上报日志，按来源、级别、关键字检索并设关键字告警；接入 OpenTelemetry（OTLP/HTTP，可选 gRPC）查看服务错误率、P95 / P99、慢操作和依赖拓扑，日志与调用链可按 `trace_id` 互相跳转；
+- **SLO 与错误预算**：按对象设目标可用率，显示预算剩余和燃烧率；
+- **工单、值班与审批**：P1–P4 与 SLA、告警自动建单、值班表；AI 和外部智能体提出的变更集中在“待审批”，处理记录可搜索和导出；
+- **配置即代码与报表**：监控对象、阈值、通知、大屏等导出为 JSON（不含密钥），导入前先看差异；自定义报表按计划发送 CSV / PDF；
+- **恢复演练与高可用**：在隔离目录验证备份能否恢复并出报告；网页层多副本、采集器一主一备自动接管；
+- **多租户与账号同步**：租户隔离对象、账号、告警和报表并可设配额；SCIM 2.0 与 IdP 同步账号和分组。
+
+逐项用法见[使用说明](docs/zh/user-guide.md)。
+
 ## 你的数据，只在你自己手里
 
 运维平台握着全部服务器的钥匙，安全必须放在第一位。OpsPulse 的做法：
@@ -183,6 +194,8 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 | 升级、备份与恢复 | [upgrade](docs/zh/upgrade.md) | [upgrade](docs/en/upgrade.md) |
 | 使用说明 | [user-guide](docs/zh/user-guide.md) | [user-guide](docs/en/user-guide.md) |
 | AI 接入（MCP / REST / Skill） | [ai-integration](docs/zh/ai-integration.md) | [ai-integration](docs/en/ai-integration.md) |
+| 监控 Agent 接入 | [Agent接入](docs/Agent接入.md) | |
+| 参与开发 | [CONTRIBUTING.md](CONTRIBUTING.md) · [tests](tests/README.md) | |
 | 许可证 | [licensing](docs/zh/licensing.md) | [licensing](docs/en/licensing.md) |
 | 安全与隐私 | [security-privacy](docs/zh/security-privacy.md) | [security-privacy](docs/en/security-privacy.md) |
 | 技术支持 | [support](docs/zh/support.md) | [support](docs/en/support.md) |

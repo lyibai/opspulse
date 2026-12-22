@@ -277,7 +277,7 @@ fi
 section "结果 / summary"
 printf '  通过 %d / 失败 %d / 注意 %d\n' "$PASS" "$FAIL" "$WARN"
 if [ "$FAIL" -gt 0 ]; then
-  printf '自检未通过：请按上面 [FAIL] 项排查，常见原因见 docs/部署指南.md。\n' >&2
+  printf '自检未通过：请按上面 [FAIL] 项排查，常见原因见 docs/zh/installation.md“常见问题”。\n' >&2
   exit 1
 fi
 printf '自检通过。\n'

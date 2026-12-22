@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞 / Security vulnerability
+    url: https://github.com/lyibai/opspulse/blob/main/SECURITY.md
+    about: 请按 SECURITY.md 私密报告，不要公开提交 / Report privately as described in SECURITY.md
+  - name: 许可证、报价与部署咨询 / Licences, quotes and deployment
+    url: https://github.com/lyibai/opspulse/blob/main/docs/zh/support.md
+    about: 联系方式见技术支持文档 / Contact details are in the support document
