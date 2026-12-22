@@ -1690,7 +1690,7 @@ TOOLS = [
     ("get_aiops_findings", "read", t_aiops,
      "AI 原生运维（AIOps）主动巡检发现：告警风暴、反复告警、长期未确认、容量偏离 7 天基线、可用性下降、证书到期、"
      "采集链路异常、安全评分下降；每条含证据、根因候选、建议动作与置信度。诊断类问题先调用它。",
-     {"status": {"type": "string", "enum": ["open", "acked", "resolved", "dismissed", "all"]},
+     {"status": {"type": "string", "enum": ["live", "open", "acked", "resolved", "dismissed", "all"]},
       "kind": _S, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, []),
     ("get_aiops_digest", "read", t_aiops_digest, "AI 值班摘要：待处理发现、严重与注意数量、未确认告警、最该先看的几条。", {}, []),
     ("get_slo_status", "read", t_slo, "SLO 与错误预算：可用率、预算剩余、1h/6h/24h 燃烧率与预计耗尽时间。", {}, []),

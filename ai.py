@@ -548,8 +548,8 @@ TOOLS = [
         "name": "aiops_findings",
         "description": "2.33 AI 原生运维：平台主动巡检出的问题（告警风暴、反复告警、长期未确认、容量偏离基线、"
                        "可用性下降、证书到期、采集链路异常、安全评分下降），每条含证据、根因候选、建议动作与置信度。"
-                       "回答“为什么慢 / 为什么告警 / 现在该先处理什么”之前先调用它。status: open (默认) / acked / "
-                       "resolved / dismissed / all。",
+                       "回答“为什么慢 / 为什么告警 / 现在该先处理什么”之前先调用它。status: live（默认，待处理 = 未接手 + 已接手，"
+                       "与 aiops_digest 的待处理数一致）/ open（未接手）/ acked / resolved / dismissed / all。",
         "parameters": {"type": "object", "properties": {
             "status": {"type": "string"},
             "kind": {"type": "string", "description": "storm / flapping / unacked / capacity / degraded / availability / "
@@ -1601,8 +1601,8 @@ def tool_data(name, args, scope=None):
     if name == "aiops_findings":                                  # 2.33 AI 原生运维
         import aiops
         import groups as grp
-        status = str(args.get("status") or "open")
-        if status not in ("open", "acked", "resolved", "dismissed"):
+        status = str(args.get("status") or "live")
+        if status not in ("live", "open", "acked", "resolved", "dismissed"):
             status = ""
         try:
             limit = max(1, min(int(args.get("limit") or 30), 100))
