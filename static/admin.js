@@ -1947,7 +1947,7 @@ M.views.aiops = {
               <button class="btn primary" type="button" id="aoScan" hidden>立即巡检</button></div></div>
           <div class="stat-row" id="aoStats"></div>
           <div class="hist-filters">
-            <select class="input" id="aoStatus" aria-label="状态"><option value="open">待处理</option><option value="acked">已接手</option>
+            <select class="input" id="aoStatus" aria-label="状态"><option value="live">待处理</option><option value="open">未接手</option><option value="acked">已接手</option>
               <option value="resolved">已恢复</option><option value="dismissed">已忽略</option><option value="all">全部</option></select>
             <select class="input" id="aoKind" aria-label="类型"><option value="">全部类型</option></select>
             <span class="muted" style="font-size:12px">平台按规则持续巡检并给出证据、根因候选和建议动作；管理员可勾选部分发现交给 AI 处理，立即巡检后也会自动处理新发现</span>

@@ -984,11 +984,11 @@ class Handler(BaseHTTPRequestHandler):
             keep = self.aiops_scope(conn, sc)
             if path == "/api/aiops/digest":
                 return self.send(200, aiops.digest(conn, keep=keep))
-            status = str(q.get("status") or "open")
+            status = str(q.get("status") or "live")
             if status == "all":
                 status = ""
-            if status not in ("", "open", "acked", "resolved", "dismissed"):
-                status = "open"
+            if status not in ("", "live", "open", "acked", "resolved", "dismissed"):
+                status = "live"
             try:
                 limit = max(1, min(int(q.get("limit") or 200), 1000))
             except ValueError:

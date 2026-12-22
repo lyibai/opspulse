@@ -1015,7 +1015,9 @@ def _row(r):
 def list_findings(conn, status="open", kind="", target="", limit=200, now=None):
     ensure_schema(conn)
     where, params = [], []
-    if status:
+    if status == "live":                     # 2.52.1：待处理 = 未接手 + 已接手（与摘要里的“待处理”计数同一口径）
+        where.append("status IN ('open','acked')")
+    elif status:
         where.append("status=?")
         params.append(status)
     if kind:

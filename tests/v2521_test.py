@@ -281,6 +281,23 @@ if HAS_LIC:
 else:
     check("开源版没有许可证限制", "licensing" in src("configcode.py"))
 
+# ---------------------------------------------------------------- 9b. 智能运维“待处理”口径
+import aiops  # noqa: E402
+
+aiops.ensure_schema(conn)
+for i, st in enumerate(("open", "acked", "acked", "resolved", "dismissed")):
+    conn.execute("INSERT INTO aiops_findings(fp,kind,target,level,title,status,first_seen,last_seen) "
+                 "VALUES(?,?,?,?,?,?,?,?)", ("fp%d" % i, "capacity", "s0", "crit", "t%d" % i, st, NOW, NOW))
+conn.commit()
+live = aiops.list_findings(conn, status="live")
+dg = aiops.digest(conn, now=NOW)
+check("待处理列表包含已接手，与摘要计数一致", len(live) == 3 == dg["findings"]["live"], (len(live), dg["findings"]["live"]))
+check("未接手筛选只含 open", [f["status"] for f in aiops.list_findings(conn, status="open")] == ["open"])
+w = src("webapp.py")
+check("接口默认按待处理（live）查询", 'status = str(q.get("status") or "live")' in w)
+check("页面默认筛选为待处理（live）", '<option value="live">待处理</option><option value="open">未接手</option>' in src("static/admin.js"))
+check("AI 工具默认按待处理（live）查询", 'status = str(args.get("status") or "live")' in src("ai.py"))
+
 # ---------------------------------------------------------------- 10. 英文包
 i18n = src("static/i18n.js")
 check("英文包对换行缩进的段落做空白归一", "core.replace(/\\s+/g, ' ')" in i18n)
