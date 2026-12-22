@@ -3231,6 +3231,42 @@ def pending_list(conn, username, role="admin"):
     return out
 
 
+DECIDED_LABEL = {"running": "执行中", "done": "已完成", "failed": "失败", "error": "失败", "rejected": "已拒绝",
+                 "skipped": "已跳过", "approved": "已确认"}
+
+
+def decided_list(conn, username, role="admin", days=30, limit=200):
+    """2.52.1：待审批页的“处理记录”——已确认 / 已拒绝 / 已执行的 AI 变更（只列本人能确认的或本人处理过的），新的在前。"""
+    cfg = load_settings(conn)
+    since = int(time.time()) - max(1, min(int(days or 30), 365)) * 86400
+    out = []
+    for r in conn.execute("SELECT a.*, c.title AS chat_title FROM ai_actions a LEFT JOIN ai_chats c ON c.id=a.chat_id "
+                          "WHERE a.status!='pending' AND COALESCE(a.decided_at, a.created_at, 0)>=? "
+                          "ORDER BY COALESCE(a.decided_at, a.created_at, 0) DESC, a.id DESC LIMIT 2000", (since,)):
+        r = dict(r)
+        if r.get("decided_by") != username and not can_decide(cfg, r["username"], username, role):
+            continue
+        if r["kind"] == "config":
+            try:
+                args = json.loads(r.get("args") or "{}")
+            except ValueError:
+                args = {}
+            text = CONFIG_LABEL.get(r["command"], r["command"])
+            brief = json.dumps({k: v for k, v in args.items() if not is_secret_arg(k)}, ensure_ascii=False)[:300]
+        else:
+            text, brief = "执行命令", (r["command"] or "")[:300]
+        srv = mdb.get_server(conn, r["server_id"]) if r.get("server_id") else None
+        out.append({"id": r["id"], "chat_id": r["chat_id"], "chat_title": r.get("chat_title") or "", "kind": r["kind"],
+                    "label": text, "detail": brief, "server_name": (srv["name"] if srv else r.get("server_id") or ""),
+                    "owner": r["username"], "decided_by": r.get("decided_by") or "", "decided_at": r.get("decided_at") or 0,
+                    "created_at": r.get("created_at") or 0, "status": r["status"],
+                    "status_label": DECIDED_LABEL.get(r["status"], r["status"]), "rc": r.get("rc"),
+                    "output": (r.get("output") or "")[:500]})
+        if len(out) >= limit:
+            break
+    return out
+
+
 _chat_lock = threading.Lock()   # 1.6.8: results of approvals finishing at the same time are written one at a time
 
 

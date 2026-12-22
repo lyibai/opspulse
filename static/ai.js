@@ -110,14 +110,64 @@ M.views.approvals = {
             <button class="btn sm" type="button" data-ap-refresh>刷新</button></div></div>
         <div class="callout">集中收集 AI 助手（所有对话）与外部 AI 智能体等待确认的变更。确认前请核对服务器、命令或配置；涉及修改的命令按审批策略逐项执行并写入操作日志，需要输入密码 / 团体字的项目请在原对话中单独确认。</div>
         <div class="ap-bar" id="apBar"></div>
-        <div class="ap-list" id="apList"><div class="empty">加载中…</div></div>`;
+        <div class="ap-list" id="apList"><div class="empty">加载中…</div></div>
+        <div class="section" style="margin-top:20px"><div class="section-head"><h2>处理记录</h2>
+          <span class="muted" style="font-size:12px">已确认、已拒绝的变更及执行结果</span>
+          <div class="tools"><select class="input sm" id="apHistDays" aria-label="时间范围"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select>
+            <input class="input sm" id="apHistQ" type="search" placeholder="搜索命令、服务器、处理人" style="width:200px">
+            <button class="btn sm" type="button" data-ap-hist-csv>导出 CSV</button></div></div>
+          <div class="panel table-wrap" id="apHist"><div class="empty">加载中…</div></div></div>`;
       el.addEventListener('click', apClick);
       el.addEventListener('change', apChange);
+      el.querySelector('#apHistQ').addEventListener('input', ()=>renderApHist());
     }
     await loadApprovals();
+    loadApHist();
   },
   leave(){ clearTimeout(AP.timer); AP.timer = null; }
 };
+/* 2.52.1：处理记录（原来确认 / 拒绝后条目直接消失，页面上查不到谁在何时批了什么、结果如何） */
+const AP_HIST_CLS = {done:'ok', running:'info', approved:'info', failed:'err', error:'err', partial:'warn', rejected:'muted', skipped:'muted', cancelled:'muted', expired:'muted'};
+async function loadApHist(){
+  if(!AP.el) return;
+  const box = AP.el.querySelector('#apHist'); if(!box) return;
+  const days = AP.el.querySelector('#apHistDays').value || 30;
+  try{ AP.hist = await M.api('/api/ai/decided?days=' + encodeURIComponent(days)); }
+  catch(e){ if(e instanceof M.AuthError) return M.handleError(e); box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  renderApHist();
+}
+function apHistRows(){
+  const h = AP.hist || {items:[], fixes:[]};
+  const rows = (h.items || []).map(x=>({ts: x.decided_at || x.created_at, type: x.kind === 'config' ? '平台配置' : '命令', what: x.label + (x.detail ? '：' + x.detail : ''),
+      target: x.server_name || '', owner: x.owner, by: x.decided_by || '—', status: x.status, label: x.status_label, out: x.output || '', link: '#/ai?c=' + x.chat_id}))
+    .concat((h.fixes || []).map(f=>({ts: f.decided_at || f.created_at, type: f.kind === 'ops' ? '外部 AI 运维申请' : '外部 AI 修复申请', what: f.title || f.id,
+      target: f.servers ? f.servers + ' 台服务器' : '', owner: f.created_by || '', by: f.decided_by || '—', status: f.status, label: f.status_label, out: f.summary || '',
+      link: '/api/admin/agent/fixes/' + encodeURIComponent(f.id) + '/report.md'})));
+  rows.sort((a, b)=>(b.ts || 0) - (a.ts || 0));
+  const q = (AP.el.querySelector('#apHistQ').value || '').trim().toLowerCase();
+  return q ? rows.filter(r=>[r.type, r.what, r.target, r.owner, r.by, r.label, r.out].join(' ').toLowerCase().includes(q)) : rows;
+}
+function renderApHist(){
+  const box = AP.el && AP.el.querySelector('#apHist'); if(!box || !AP.hist) return;
+  const rows = apHistRows();
+  if(!rows.length){ box.innerHTML = '<div class="empty">这段时间没有处理记录</div>'; return; }
+  box.innerHTML = `<table class="tbl stack"><thead><tr><th>处理时间</th><th>类型</th><th>内容</th><th>对象</th><th>发起人</th><th>处理人</th><th>结果</th></tr></thead><tbody>${rows.slice(0, 300).map(r=>
+    `<tr><td data-l="处理时间" class="nowrap">${r.ts ? M.fmtFull(r.ts) : '—'}</td><td data-l="类型">${esc(r.type)}</td>
+      <td data-l="内容"><span class="mono" data-i18n-skip style="word-break:break-all">${esc(r.what.slice(0, 200))}</span>${r.out ? `<span class="sub" data-i18n-skip title="${esc(r.out)}">${esc(r.out.slice(0, 120))}</span>` : ''}</td>
+      <td data-l="对象">${esc(r.target || '—')}</td><td data-l="发起人">${esc(r.owner || '—')}</td><td data-l="处理人">${esc(r.by)}</td>
+      <td data-l="结果"><span class="badge ${AP_HIST_CLS[r.status] || 'muted'}">${esc(r.label)}</span> <a class="btn sm ghost" href="${esc(r.link)}" ${r.link[0] === '/' ? 'target="_blank" rel="noopener"' : ''}>详情</a></td></tr>`).join('')}</tbody></table>
+    ${rows.length > 300 ? '<div class="muted" style="font-size:12px;padding:8px">只显示最近 300 条，请用搜索或导出 CSV 查看全部</div>' : ''}`;
+}
+function apHistCsv(){
+  const rows = apHistRows(); if(!rows.length) return M.toast('没有可导出的记录', 'err');
+  const cell = v=>{ let s = String(v == null ? '' : v); if(/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const lines = [['处理时间', '类型', '内容', '对象', '发起人', '处理人', '结果', '输出摘要'].map(cell).join(',')]
+    .concat(rows.map(r=>[r.ts ? M.fmtFull(r.ts) : '', r.type, r.what, r.target, r.owner, r.by, r.label, r.out].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+  a.download = 'approvals-' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
 async function loadApprovals(){
   if(!AP.el) return;
   let r;
@@ -213,6 +263,7 @@ function apSyncSel(){
 function apChange(e){
   const t = e.target;
   if(t.matches('[data-ap-sel]')){ t.checked ? AP.sel.add(t.dataset.apSel) : AP.sel.delete(t.dataset.apSel); return apSyncSel(); }
+  if(t.id === 'apHistDays') return loadApHist();
   if(t.matches('[data-ap-all]')){
     AP.el.querySelectorAll('[data-ap-sel]:not(:disabled)').forEach(c=>{ c.checked = t.checked; t.checked ? AP.sel.add(c.dataset.apSel) : AP.sel.delete(c.dataset.apSel); });
     return apSyncSel();
@@ -251,7 +302,7 @@ async function apApprove(keys){
       M.toast(tt(`已确认 ${ok} 项`, `${ok} approved`)
         + (x.failed.length ? tt('，失败 ' + x.failed.length + ' 项：', ', ' + x.failed.length + ' failed: ') + x.failed.map(f=>f.id + ' ' + f.why).join('；').slice(0, 300) : '')
         + (x.skipped.length ? tt('，跳过 ' + x.skipped.length + ' 项（需在对话中单独确认）', ', ' + x.skipped.length + ' skipped') : ''), x.failed.length ? 'err' : '');
-      await loadApprovals();
+      await loadApprovals(); loadApHist();
     }catch(e){
       if(e instanceof M.AuthError){ dd.close(true); M.handleError(e); return; }
       err.textContent = e.message; if(pw) pw.select(); else if(code){ code.value = ''; code.focus(); }
@@ -272,11 +323,12 @@ async function apReject(keys){
     }catch(e){ if(e instanceof M.AuthError){ M.handleError(e); return; } bad.push(e.message); }
   }
   M.toast(tt(`已拒绝 ${ok} 项`, `${ok} rejected`) + (bad.length ? '；' + bad.join('；').slice(0, 200) : ''), bad.length ? 'err' : '');
-  await loadApprovals();
+  await loadApprovals(); loadApHist();
 }
 async function apClick(e){
   const t = e.target.closest('button'); if(!t || !AP.el || !AP.el.contains(t)) return;
-  if(t.matches('[data-ap-refresh]')) return loadApprovals();
+  if(t.matches('[data-ap-refresh]')){ loadApHist(); return loadApprovals(); }
+  if(t.matches('[data-ap-hist-csv]')) return apHistCsv();
   if(t.matches('[data-ap-approve]')){ const s = apSelected(); return apApprove([...s.keys]); }
   if(t.matches('[data-ap-reject-sel]')){ const s = apSelected(); return apReject([...s.keys]); }
   if(t.dataset.apOne) return apApprove([t.dataset.apOne]);

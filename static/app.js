@@ -271,9 +271,8 @@ function saveCodes(codes, btn){
   if(btn) btn.textContent = '已下载';
 }
 async function copyCodes(codes, btn){
-  try{ await navigator.clipboard.writeText(codes.join('\n')); toast('恢复码已复制'); }
-  catch(e){ toast('无法自动复制，请手动抄写', 'err'); }
-  if(btn) btn.textContent = '已复制';
+  const ok = await copyText(codes.join('\n'), '恢复码已复制');
+  if(btn && ok) btn.textContent = '已复制';
 }
 function showLogin(msg){
   stopRefresh(); closeAllLayers(); hideTip();
@@ -685,6 +684,40 @@ $('dlgClose').addEventListener('click', ()=>dlgState && dlgState.close());
 let dlgDown = false;
 $('dlg').addEventListener('pointerdown', e=>{ dlgDown = e.target === e.currentTarget; });
 $('dlg').addEventListener('click', e=>{ if(dlgDown && e.target === e.currentTarget && dlgState && !dlgState.busy) dlgState.close(); dlgDown = false; });
+
+/* 2.52.1：统一复制。安全上下文先用剪贴板接口；被拒绝或非 HTTPS 时用选区复制（含 iOS）；
+   仍失败则弹出可手动复制的小浮层（不占用通用弹窗，复制按钮在弹窗里时不会把原弹窗关掉）。 */
+function copyLegacy(text){
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;';
+  document.body.appendChild(ta);
+  let ok = false;
+  try{ ta.focus(); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand('copy'); }catch(e){ ok = false; }
+  ta.remove();
+  return ok;
+}
+function copyManual(text){
+  const old = document.getElementById('copyManual'); if(old) old.remove();
+  const box = document.createElement('div');
+  box.id = 'copyManual'; box.className = 'copy-manual';
+  box.innerHTML = '<div class="copy-manual-box"><b>请手动复制</b><span class="muted">浏览器不允许自动复制，长按或按 Ctrl+C 复制下面的内容</span>' +
+    '<textarea readonly rows="4"></textarea><div class="tools"><button type="button" class="btn primary">关闭</button></div></div>';
+  box.querySelector('textarea').value = text;
+  box.querySelector('button').addEventListener('click', ()=>box.remove());
+  box.addEventListener('click', e=>{ if(e.target === box) box.remove(); });
+  document.body.appendChild(box);
+  const ta = box.querySelector('textarea'); ta.focus(); ta.select();
+}
+async function copyText(text, okMsg){
+  text = String(text == null ? '' : text);
+  if(navigator.clipboard && window.isSecureContext){
+    try{ await navigator.clipboard.writeText(text); toast(okMsg || '已复制'); return true; }catch(e){ /* 权限被拒等：走下面的兜底 */ }
+  }
+  if(copyLegacy(text)){ toast(okMsg || '已复制'); return true; }
+  copyManual(text);
+  return false;
+}
 
 function confirmDlg(title, html, okLabel, danger){
   return new Promise(resolve=>{
@@ -2176,7 +2209,7 @@ views.guide = {
 };
 
 /* ============================== 12 启动 ============================== */
-window.Mon = {api, setCollectInterval, AuthError, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
+window.Mon = {api, setCollectInterval, AuthError, copyText, esc, fmtFull, fmtDate, fmtAgo, nowSec, validTs, toast, dialog, confirmDlg, ME, isAdmin, isPlatformAdmin, views,
               applyFieldTips,
               isManager, canManage, loadGroups, groups:()=>groupsCache, groupPath,
               pushLayer, popLayer, openService, recoveryHtml, copyCodes, saveCodes,
@@ -2215,7 +2248,7 @@ $('setupPasskey').addEventListener('click', e=>pkStep(e.currentTarget, async ()=
   else await finishLogin(res);
 }));
 $('loginBack').addEventListener('click', ()=>showLogin(''));
-$('copySecret').addEventListener('click', async e=>{ try{ await navigator.clipboard.writeText($('setupSecret').textContent.replace(/\s/g,'')); e.currentTarget.textContent = '已复制'; }catch(x){ toast('无法自动复制，请手动抄写', 'err'); } });
+$('copySecret').addEventListener('click', async e=>{ const b = e.currentTarget; if(await copyText($('setupSecret').textContent.replace(/\s/g,''))) b.textContent = '已复制'; });
 $('copyRecovery').addEventListener('click', e=>copyCodes([...$('recoveryList').children].map(x=>x.textContent), e.currentTarget));
 $('saveRecovery').addEventListener('click', e=>saveCodes([...$('recoveryList').children].map(x=>x.textContent), e.currentTarget));
 $('lostFactor').addEventListener('click', ()=>{ $('lostFactorBox').hidden = !$('lostFactorBox').hidden; });

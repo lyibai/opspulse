@@ -9,7 +9,7 @@ const HTTP_PARSE = [['json','JSON 字段'], ['regex','正则提取'], ['status',
 const CMD_PARSE = [['number','输出中的第一个数字'], ['regex','正则提取'], ['json','JSON 字段'], ['text','整段文本'], ['lines','非空行数']];
 const FC = [['3','03 保持寄存器'], ['4','04 输入寄存器'], ['1','01 线圈'], ['2','02 离散输入']];
 const DT = [['u16','无符号 16 位'], ['i16','有符号 16 位'], ['u32','无符号 32 位'], ['i32','有符号 32 位'], ['f32','32 位浮点'], ['bool','开关量']];
-const PROTO_LABEL = Object.fromEntries(PROTOS);
+const PROTO_LABEL = Object.assign({sql:'数据库 SQL', redis:'Redis', memcached:'Memcached', meta:'数据库内置指标'}, Object.fromEntries(PROTOS));   // 2.52.1：数据库模板的采集方式也显示中文名
 
 async function guard(fn, btn){
   try{ if(btn) btn.disabled = true; return await fn(); }
@@ -25,10 +25,21 @@ M.views.templates = {
       el.__init = true;
       el.innerHTML = `<div class="section-head"><h2>监控模板</h2><span class="badge muted" id="tplCount"></span>
           <div class="tools"><button class="btn" type="button" id="tplAi">✦ 让 AI 生成模板</button>
+            <button class="btn" type="button" id="tplImp">导入</button><input type="file" id="tplImpFile" accept=".json,application/json" hidden>
             <button class="btn primary" type="button" id="tplAdd">＋ 新建模板</button></div></div>
         <div class="callout">模板定义“通用设备”要采集哪些值、超过多少告警。每个监控项可以用 SNMP（OID，单值或表格）、HTTP / HTTPS（JSON 字段或正则，适用于 Redfish 带外管理和各类设备的 REST 接口）、Modbus TCP（电表、配电、空调控制器）或命令（在探针上执行只读命令，如 ipmitool、snmpget -v3、upsc）取值。内置模板可直接使用或修改；也可以让 AI 助手先读取设备、再起草模板，确认后生效。</div>
+        <div class="list-tools" id="tplTools">
+          <input class="input sm" id="tplQ" type="search" placeholder="搜索名称、ID、说明、设备" aria-label="搜索模板">
+          <select class="input sm" id="tplF" aria-label="筛选"><option value="">全部</option><option value="used">使用中</option><option value="unused">未使用</option><option value="builtin">内置</option><option value="custom">自定义</option></select>
+          <select class="input sm" id="tplP" aria-label="采集方式"><option value="">全部采集方式</option></select>
+          <span class="muted" id="tplShown" style="font-size:12px"></span></div>
         <div class="panel table-wrap" id="tplTable"></div>`;
       el.querySelector('#tplAdd').addEventListener('click', ()=>editor(null));
+      el.querySelector('#tplQ').addEventListener('input', render);
+      el.querySelector('#tplF').addEventListener('change', render);
+      el.querySelector('#tplP').addEventListener('change', render);
+      el.querySelector('#tplImp').addEventListener('click', ()=>el.querySelector('#tplImpFile').click());
+      el.querySelector('#tplImpFile').addEventListener('change', importTpl);
       el.querySelector('#tplAi').addEventListener('click', ()=>{
         location.hash = '#/ai?q=' + encodeURIComponent(window.I18N && I18N.lang === 'en'
           ? 'Help me build a monitoring template for device <device id or address>: inspect it first, then propose the template.'
@@ -45,8 +56,21 @@ async function load(){
   if(!r) return;
   T.list = r.templates; T.servers = s ? s.servers : [];
   T.el.querySelector('#tplCount').textContent = `${T.list.length} 个`;
+  const ps = [...new Set(T.list.flatMap(t=>t.items.map(i=>i.proto || 'snmp')))], sel = T.el.querySelector('#tplP'), pv = sel.value;
+  sel.innerHTML = '<option value="">全部采集方式</option>' + ps.map(p=>`<option value="${esc(p)}">${esc(PROTO_LABEL[p] || p)}</option>`).join('');
+  sel.value = ps.includes(pv) ? pv : '';
+  render();
+}
+/* 2.52.1：模板多了以后搜索 / 筛选；单个模板导出为 JSON，可在另一套平台导入 */
+function render(){
   const name = id => { const x = T.servers.find(v=>v.id === id); return x ? x.name : id; };
-  const rows = T.list.map(t=>{
+  const q = (T.el.querySelector('#tplQ').value || '').trim().toLowerCase(), f = T.el.querySelector('#tplF').value, pf = T.el.querySelector('#tplP').value;
+  const shown = T.list.filter(t=>(!f || (f === 'used' ? t.users.length : f === 'unused' ? !t.users.length : f === 'builtin' ? t.builtin : !t.builtin))
+    && (!pf || t.items.some(i=>(i.proto || 'snmp') === pf))
+    && (!q || [t.name, t.id, t.descr, ...t.users.map(name), ...t.items.map(i=>i.name || '')].join(' ').toLowerCase().includes(q)));
+  T.el.querySelector('#tplTools').hidden = T.list.length < 2;
+  T.el.querySelector('#tplShown').textContent = shown.length !== T.list.length ? `显示 ${shown.length} / ${T.list.length}` : '';
+  const rows = shown.map(t=>{
     const protos = [...new Set(t.items.map(i=>i.proto || 'snmp'))].map(p=>PROTO_LABEL[p] || p);
     return `<tr data-id="${esc(t.id)}">
       <td data-l="模板"><b>${esc(t.name)}</b>${t.builtin ? ' <span class="badge muted">内置</span>' : ''}<span class="sub mono">${esc(t.id)}</span>
@@ -56,10 +80,11 @@ async function load(){
       <td class="actions"><div class="btn-group" style="justify-content:flex-end">
         <button class="btn sm" type="button" data-act="edit">编辑</button>
         <button class="btn sm" type="button" data-act="copy">复制</button>
+        <button class="btn sm" type="button" data-act="export">导出</button>
         <button class="btn sm danger" type="button" data-act="delete" ${t.users.length ? 'disabled title="模板正被设备使用"' : ''}>删除</button></div></td></tr>`;
   }).join('');
   T.el.querySelector('#tplTable').innerHTML = `<table class="tbl stack"><thead><tr><th>模板</th><th>监控项</th><th>使用中的设备</th><th class="actions">操作</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="4" class="empty">还没有模板</td></tr>'}</tbody></table>`;
+    <tbody>${rows || `<tr><td colspan="4" class="empty">${T.list.length ? '没有符合条件的模板' : '还没有模板'}</td></tr>`}</tbody></table>`;
 }
 
 async function onClick(e){
@@ -67,10 +92,33 @@ async function onClick(e){
   const t = T.list.find(x=>x.id === b.closest('tr').dataset.id); if(!t) return;
   if(b.dataset.act === 'edit') editor(t);
   else if(b.dataset.act === 'copy') editor(Object.assign(JSON.parse(JSON.stringify(t)), {id: (t.id + '-copy').slice(0, 32), name: (t.name + ' 副本').slice(0, 40), _copy: true}));
+  else if(b.dataset.act === 'export'){
+    const body = {id: t.id, name: t.name, descr: t.descr || '', items: t.items};
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(body, null, 2)], {type:'application/json'}));
+    a.download = 'template-' + t.id + '.json'; document.body.appendChild(a); a.click();
+    setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
   else if(b.dataset.act === 'delete'){
     if(!await M.confirmDlg('删除模板', `删除模板 <b>${esc(t.name)}</b>？`, '删除', true)) return;
     if(await guard(()=>M.api(`/api/admin/templates/${t.id}/delete`, {}), b)){ M.toast('已删除'); load(); }
   }
+}
+
+async function importTpl(e){
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if(!f) return;
+  if(f.size > 512 * 1024) return M.toast('文件太大（上限 512 KB）', 'err');
+  let body;
+  try{ body = JSON.parse(await f.text()); }catch(err){ return M.toast('不是有效的 JSON 文件', 'err'); }
+  if(!body || typeof body !== 'object' || !Array.isArray(body.items) || !body.id || !body.name) return M.toast('文件里缺少模板的 id、name 或 items', 'err');
+  const data = {id: String(body.id), name: String(body.name), descr: String(body.descr || ''), items: body.items};
+  const old = T.list.find(x=>x.id === data.id);
+  if(old){
+    if(old.builtin) return M.toast(`模板 ID ${data.id} 与内置模板相同，请先改文件里的 id 再导入`, 'err');
+    if(!await M.confirmDlg('覆盖模板', `已有模板 <b>${esc(old.name)}</b>（${esc(old.id)}）${old.users.length ? `，正被 ${old.users.length} 台设备使用` : ''}。用文件内容覆盖它？`, '覆盖', true)) return;
+  }
+  if(await guard(()=>M.api(old ? `/api/admin/templates/${data.id}/update` : '/api/admin/templates', data))){ M.toast(`已导入模板 ${data.name}`); load(); }
 }
 
 function itemCard(it, i){

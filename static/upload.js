@@ -35,7 +35,10 @@ function build(el){
           <span id="upFileText">点击选择文件，或把文件拖到这里</span>
           <span class="hint" id="upLimit"></span>
         </label>
-        <div class="field"><label>目标服务器（可多选）</label><div class="up-servers" id="upServers"></div></div>
+        <div class="field"><label>目标服务器（可多选）<span class="muted" id="upSelN" style="font-weight:normal;margin-left:6px"></span></label>
+          <div class="list-tools" id="upSrvTools" style="margin-bottom:6px"><input class="input sm" id="upSrvQ" type="search" placeholder="搜索服务器名称、ID" aria-label="搜索目标服务器">
+            <button type="button" class="btn sm" id="upSrvAll">全选显示的</button><button type="button" class="btn sm ghost" id="upSrvNone">清空</button></div>
+          <div class="up-servers" id="upServers"></div></div>
         <div class="field"><label for="upDir">目标目录</label><input class="input mono" id="upDir" autocomplete="off" spellcheck="false">
           <div class="up-chips" id="upChips">${QUICK_DIRS.map(d=>`<button type="button" class="btn sm" data-dir="${esc(d)}">${esc(d)}</button>`).join('')}</div>
           <span class="hint">目录不存在会自动创建；~/ 表示目标服务器登录账号的主目录。系统目录（/etc、/boot、/usr/bin、/var/lib、.ssh 等）不允许上传，请用终端按变更流程操作。</span></div>
@@ -65,6 +68,14 @@ function build(el){
   q('#upGo').addEventListener('click', start);
   q('#upStop').addEventListener('click', ()=>{ U.abort = true; });
   q('#upList').addEventListener('click', onListClick);
+  // 2.52.1：目标服务器多时可搜索、全选当前显示的、清空；显示已选数量
+  const srvSync = ()=>{ const n = q('#upServers').querySelectorAll('input:checked').length; q('#upSelN').textContent = n ? `已选 ${n} 台` : ''; };
+  q('#upServers').addEventListener('change', srvSync);
+  q('#upSrvQ').addEventListener('input', ()=>{ const v = q('#upSrvQ').value.trim().toLowerCase();
+    q('#upServers').querySelectorAll('label.check').forEach(l=>{ l.hidden = !!v && !l.textContent.toLowerCase().includes(v); }); });
+  q('#upSrvAll').addEventListener('click', ()=>{ q('#upServers').querySelectorAll('label.check:not([hidden]) input').forEach(c=>{ c.checked = true; }); srvSync(); });
+  q('#upSrvNone').addEventListener('click', ()=>{ q('#upServers').querySelectorAll('input').forEach(c=>{ c.checked = false; }); srvSync(); });
+  U.srvSync = srvSync;
 }
 function pick(f){
   if(!f) return;
@@ -87,6 +98,10 @@ async function load(){
   box.innerHTML = r.servers.length ? r.servers.map(s=>`<label class="check"><input type="checkbox" value="${esc(s.id)}" ${checked.has(s.id) ? 'checked' : ''}>
       ${esc(s.name)} <span class="sub mono">${esc(s.local ? 'root@本机' : s.user + '@' + s.id)}</span></label>`).join('')
     : '<span class="muted">没有启用的服务器</span>';
+  q('#upSrvTools').hidden = r.servers.length < 6;
+  const sv = q('#upSrvQ').value.trim().toLowerCase();
+  if(sv) box.querySelectorAll('label.check').forEach(l=>{ l.hidden = !l.textContent.toLowerCase().includes(sv); });
+  if(U.srvSync) U.srvSync();
   renderList();
   if(r.uploads.some(x=>x.status === 'transferring')) schedule();
 }
@@ -97,7 +112,7 @@ function schedule(){
 function renderList(){
   const list = U.cfg.uploads, q = s => U.el.querySelector(s);
   q('#upCount').textContent = list.length + ' 条';
-  q('#upList').innerHTML = list.length ? `<table class="tbl"><thead><tr><th>时间</th><th>文件</th><th>目标</th><th>状态</th><th>操作人</th><th></th></tr></thead><tbody>
+  q('#upList').innerHTML = list.length ? `<table class="tbl stack"><thead><tr><th>时间</th><th>文件</th><th>目标</th><th>状态</th><th>操作人</th><th></th></tr></thead><tbody>
     ${list.map(u=>{ const st = ST[u.status] || ['muted', u.status];
       return `<tr>
         <td data-l="时间" class="nowrap">${esc(M.fmtFull(u.created_at))}</td>
@@ -211,7 +226,7 @@ function progress(frac, text){
 async function onListClick(e){
   const b = e.target.closest('[data-retry],[data-cancel],[data-copy]');
   if(!b) return;
-  if(b.dataset.copy){ try{ await navigator.clipboard.writeText(b.dataset.copy); M.toast('已复制'); }catch(err){ M.toast('复制失败，请手动选择复制', 'err'); } return; }
+  if(b.dataset.copy){ await M.copyText(b.dataset.copy); return; }
   b.disabled = true;
   try{
     if(b.dataset.retry){

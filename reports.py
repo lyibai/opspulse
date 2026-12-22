@@ -144,8 +144,16 @@ def build(now=None, days=7):
         for s in servers:
             b = baseline.last(conn, s["id"])
             if b and b.get("ok"):
-                crit += b["summary"].get("crit", 0)
-                warn += b["summary"].get("warn", 0)
+                # 2.52.1：缺 summary 的记录（旧版本或导入数据）按 findings 现算，不再让整份周报 500
+                sm = b.get("summary")
+                if not isinstance(sm, dict):
+                    sm = {}
+                    for f in b.get("findings") or []:
+                        lv = f.get("lv") if isinstance(f, dict) else None
+                        if lv:
+                            sm[lv] = sm.get(lv, 0) + 1
+                crit += int(sm.get("crit", 0) or 0)
+                warn += int(sm.get("warn", 0) or 0)
         lines.append("")
         lines.append("【安全基线】%s" % ("严重 %d 项、警告 %d 项，详见控制台“安全检查”" % (crit, warn) if crit or warn else "未发现严重或警告项"))
         overall = 100.0 * total_ok / total_n if total_n else None

@@ -2237,6 +2237,28 @@ class Handler(BaseHTTPRequestHandler):
             for it in items:
                 it["fresh_verify"] = ai_needs_fresh(it["id"])
             return self.send(200, {"items": items, "fixes": fixes, "stepup_ok": ai_stepup_ok(u)})
+        if path == "/api/ai/decided":                                   # 2.52.1: 待审批页的处理记录
+            if u["role"] != "admin":
+                raise HttpError(403, "需要管理员权限")
+            try:
+                days = max(1, min(int(q.get("days") or 30), 365))
+            except ValueError:
+                days = 30
+            conn = mdb.connect()
+            try:
+                items = ai.decided_list(conn, u["username"], days=days)
+                since = int(time.time()) - days * 86400
+                fixes = [{"id": r["id"], "kind": r["kind"], "title": (r["plan"] or {}).get("title") or r.get("reason") or "",
+                          "created_by": r.get("created_by") or r.get("token_name") or "", "decided_by": r.get("decided_by") or "",
+                          "decided_at": r.get("decided_at") or 0, "created_at": r.get("created_at") or 0,
+                          "status": r["status"], "status_label": r.get("status_label") or r["status"],
+                          "summary": str((r.get("result") or {}).get("summary") or "")[:300],
+                          "servers": len((r["plan"] or {}).get("servers") or [])}
+                         for r in agentapi.list_requests(conn, 500, "")
+                         if r["status"] != "pending" and max(r.get("decided_at") or 0, r.get("created_at") or 0) >= since][:200]
+            finally:
+                conn.close()
+            return self.send(200, {"items": items, "fixes": fixes, "days": days})
         if path == "/api/ai/grants":                                    # 1.6.2: "confirm once" grants
             if u["role"] != "admin":
                 raise HttpError(403, "需要管理员权限")
@@ -3671,7 +3693,7 @@ class Handler(BaseHTTPRequestHandler):
                 items = tickets.list_tickets(conn, q.get("status", "open"), q.get("q", "")[:60], q.get("priority", ""),
                                              assignee, limit, scope=self.scope(u), servers=servers)
                 cfg = tickets.load_settings(conn)
-                return self.send(200, {"items": items, "counts": tickets.counts(conn),
+                return self.send(200, {"items": items, "counts": tickets.counts(conn, self.scope(u), servers), "limit": max(1, min(limit, 1000)),
                                        "options": tickets.public_settings(cfg)["options"], "sla": cfg["sla"],
                                        "can_manage": u["role"] == "admin" or bool(self.scope(u).manage),
                                        "users": [r[0] for r in conn.execute("SELECT username FROM users WHERE enabled=1 ORDER BY username")],

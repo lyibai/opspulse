@@ -37,7 +37,7 @@ const L = () => (window.I18N && window.I18N.lang) || 'zh';
 const tt = (zh, en) => L() === 'en' ? en : zh;
 
 function authFail(e){ if(e instanceof M.AuthError){ M.handleError(e); return true; } return false; }
-function copy(t){ if(navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(()=>M.toast('已复制')); else M.toast(t); }
+function copy(t){ return M.copyText(t); }
 
 async function render(parent){
   let host = parent.querySelector('#authSec');
