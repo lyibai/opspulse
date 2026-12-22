@@ -186,9 +186,10 @@ def t_drill(name):
     check("副本密文全部可解", r["restored"]["sealed"] == r["restored"]["unsealed"] and r["restored"]["sealed"] > 0,
           r.get("restored"))
     wd = os.path.join(rc.drills_dir(), r["id"])
-    check("恢复副本与 vault.key 已生成", os.path.isfile(os.path.join(wd, "restored.sqlite"))
-          and os.path.isfile(os.path.join(wd, "vault.key")))
-    check("恢复产物权限收紧", oct(os.stat(os.path.join(wd, "vault.key")).st_mode & 0o777) == "0o600")
+    check("恢复副本已生成，校验用的 vault.key 副本已删除（2.52.1）", os.path.isfile(os.path.join(wd, "restored.sqlite"))
+          and not os.path.exists(os.path.join(wd, "vault.key")))
+    check("恢复产物权限收紧", oct(os.stat(os.path.join(wd, "restored.sqlite")).st_mode & 0o777) == "0o600"
+          and oct(os.stat(wd).st_mode & 0o777) == "0o700")
     conn = sqlite3.connect(os.path.join(wd, "restored.sqlite"))
     try:
         n = conn.execute("SELECT COUNT(*) FROM servers").fetchone()[0]

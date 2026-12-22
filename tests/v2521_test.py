@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""2.52.1：最近功能全面复查后的修复回归。
+报表统计走汇总表与品牌名、报表 ID 非数字、外部命令不存在、恢复演练（并发锁、钥匙副本删除、旧副本清理）、
+调用链（令牌并发删除不被写回、最近使用节流、层级非递归、规则计数、只读到期 Trace）、SCIM 令牌、SLO 批量查询、
+日志来源前缀转义、配置导入许可证余量、英文包空白归一。
+Run: python3 -W ignore tests/v2521_test.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+WORK = tempfile.mkdtemp(prefix="v2521_")
+DB = os.path.join(WORK, "monitor.db")
+os.environ.update({"MONITOR_DB": DB, "MONITOR_TMP": WORK, "MONITOR_VAULT_KEY": "21" * 32})
+os.environ.pop("MONITOR_DB_URL", None)
+
+import monitor_db as mdb  # noqa: E402
+
+mdb.DB_PATH = DB
+mdb.BASE_DIR = WORK                       # 演练目录等数据目录放到沙盒，不写进仓库
+mdb.init_db()
+import branding  # noqa: E402
+import logstore  # noqa: E402
+import reportdefs  # noqa: E402
+import rollup  # noqa: E402
+import scim  # noqa: E402
+import slo  # noqa: E402
+import traces  # noqa: E402
+
+R = []
+
+
+def check(name, ok, info=""):
+    R.append(bool(ok))
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else "  <- " + str(info)[:400]))
+
+
+def src(name):
+    with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+        return f.read()
+
+
+NOW = int(time.time())
+conn = mdb.connect()
+for i in range(3):
+    conn.execute("INSERT INTO servers(id,name,conn_type,host,port,enabled,sort,created_at,updated_at) "
+                 "VALUES(?,?,?,?,?,1,?,?,?)", ("s%d" % i, "S%d" % i, "ssh", "10.0.0.%d" % (i + 1), 22, i + 1, NOW, NOW))
+conn.commit()
+
+# ---------------------------------------------------------------- 1. 外部命令不存在
+rc, out, err = mdb.run(["/nonexistent/ssh-keygen-xyz", "-y"])
+check("外部命令不存在时返回 127 而不是抛异常", rc == 127 and "ssh-keygen-xyz" in err, (rc, err))
+
+# ---------------------------------------------------------------- 2. 报表
+check("报表 ID 非数字返回空", reportdefs.get_def(conn, "abc") is None and reportdefs.get_def(conn, None) is None)
+check("报表默认通知标签取品牌默认值", reportdefs.DEFAULT_TAG == branding.DEFAULTS["notify_tag"])
+check("报表结果带品牌名", reportdefs.brand_name(conn) == (branding.load(conn).get("name") or branding.DEFAULTS["name"]))
+s = src("reportdefs.py")
+check("报表服务器统计走 rollup.summary_raw", "rollup.summary_raw(" in s)
+summ = rollup.summary_raw(conn, "s", ["s0"], NOW - 86400, NOW, NOW, None)[0]
+check("summary_raw 输出含成功次数 ok", all("ok" in v for v in summ.values()) or summ == {}, summ)
+
+# ---------------------------------------------------------------- 3. 调用链令牌
+tok_a = traces.create_token("svc-a", "admin")
+tok_b = traces.create_token("svc-b", "admin")
+rec = traces._authenticate("Bearer " + tok_a)
+check("Trace 令牌校验通过", rec and rec["name"] == "svc-a", rec)
+first = json.loads(mdb.get_meta(conn, traces.META_KEY))["svc-a"].get("last_used")
+check("首次使用记录最近使用时间", bool(first))
+meta_before = mdb.get_meta(conn, traces.META_KEY)
+traces._authenticate("Bearer " + tok_a)
+check("5 分钟内再次使用不写库", mdb.get_meta(conn, traces.META_KEY) == meta_before)
+
+# 模拟并发：认证读到旧副本后，另一请求删除了 svc-b；写回时不得把 svc-b 写回来
+orig_tokens = traces._tokens
+state = {"n": 0}
+
+
+def racing_tokens(c):
+    data = orig_tokens(c)
+    state["n"] += 1
+    if state["n"] == 1:                      # 认证第一次读之后删除 svc-b
+        traces.delete_token("svc-b")
+    return data
+
+
+ts = json.loads(mdb.get_meta(conn, traces.META_KEY))
+ts["svc-a"]["last_used"] = 1
+mdb.set_meta(conn, traces.META_KEY, json.dumps(ts))
+conn.commit()
+traces._tokens = racing_tokens
+try:
+    traces._authenticate("Bearer " + tok_a)
+finally:
+    traces._tokens = orig_tokens
+after = json.loads(mdb.get_meta(conn, traces.META_KEY))
+check("认证写回不会恢复并发删除的令牌", "svc-b" not in after and after["svc-a"]["last_used"] > 1, list(after))
+check("已删除的令牌认证失败", traces._authenticate("Bearer " + tok_b) is None)
+check("错误令牌认证失败", traces._authenticate("Bearer trace_wrong") is None)
+
+# ---------------------------------------------------------------- 4. 调用链写入、层级、规则、采样
+tid = "ab" * 16
+
+
+def span(sid, parent, status=1, dur_ms=10, start_off=0):
+    st = (NOW - 30) * 10 ** 9 + start_off * 10 ** 6
+    return {"traceId": tid, "spanId": sid, "parentSpanId": parent, "name": "op-" + sid, "kind": 2,
+            "startTimeUnixNano": str(st), "endTimeUnixNano": str(st + dur_ms * 10 ** 6), "status": {"code": status}}
+
+
+chain = [span("%016x" % 1, "")] + [span("%016x" % (i + 2), "%016x" % (i + 1), start_off=i + 1) for i in range(1500)]
+chain.append(span("%016x" % 9999, "%016x" % 8888, status=2))           # 父级不在本链中
+acc = 0
+for part in (chain[:800], chain[800:]):                                # 单次上限 1000 个 span，分两批
+    doc = {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "api"}}]},
+                              "scopeSpans": [{"spans": part}]}]}
+    acc += traces.ingest(json.dumps(doc).encode(), "Bearer " + tok_a)["accepted"]
+check("写入 1502 个 span", acc == 1502, acc)
+lim = sys.getrecursionlimit()
+sys.setrecursionlimit(400)
+try:
+    det = traces.trace_detail(tid)
+    depth = {x["span_id"]: x["depth"] for x in det["spans"]}
+    check("1500 层调用链不触发递归深度错误", depth["%016x" % 1501] == 1500, depth.get("%016x" % 1501))
+    check("根层级为 0、父级缺失为 1", depth["%016x" % 1] == 0 and depth["%016x" % 9999] == 1)
+except RecursionError as e:
+    check("1500 层调用链不触发递归深度错误", False, e)
+finally:
+    sys.setrecursionlimit(lim)
+
+rule = {"name": "错误数", "service": "api", "metric": "error_count", "op": ">=", "threshold": 1, "window_sec": 600, "tenant_id": 0}
+c2 = mdb.connect()
+c2.row_factory = conn.row_factory
+v, n = traces._rule_value(c2, rule, NOW)
+check("规则错误数用 SQL 聚合", v == 1.0 and n == 1502, (v, n))
+v, n = traces._rule_value(c2, dict(rule, metric="error_rate"), NOW)
+check("规则错误率", abs(v - round(100.0 / 1502, 2)) < 0.01, v)
+v, n = traces._rule_value(c2, dict(rule, metric="p95_ms"), NOW)
+check("规则 p95 耗时", 9 <= v <= 11, v)
+c2.close()
+
+traces.configure_sampling("svc-a", None, {"mode": "tail", "wait_sec": 60, "keep_errors": True, "ratio": 0})
+t_due, t_wait = "cd" * 16, "ef" * 16
+for t, off in ((t_due, -120), (t_wait, 0)):
+    d2 = {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "api"}}]},
+                             "scopeSpans": [{"spans": [dict(span("%016x" % 1, ""), traceId=t, status={"code": 2})]}]}]}
+    traces.ingest(json.dumps(d2).encode(), "Bearer " + tok_a)
+conn.execute("UPDATE pending_spans SET first_ts=? WHERE trace_id=?", (NOW - 120, t_due))
+conn.commit()
+traces.flush_sampling(NOW)
+left = [r[0] for r in conn.execute("SELECT DISTINCT trace_id FROM pending_spans")]
+kept = [r[0] for r in conn.execute("SELECT DISTINCT trace_id FROM spans WHERE trace_id IN (?,?)", (t_due, t_wait))]
+check("尾部采样只处理到期 Trace", left == [t_wait] and kept == [t_due], (left, kept))
+check("采样先按 Trace 汇总再取到期组", "GROUP BY tenant_id, token_name, trace_id" in src("traces.py"))
+
+traces._SCHEMA_DONE.clear()
+calls = {"n": 0}
+orig_ensure = traces._ensure_schema
+
+
+def counting(c):
+    calls["n"] += 1
+    return orig_ensure(c)
+
+
+traces._ensure_schema = counting
+try:
+    for _ in range(5):
+        traces.stats()
+finally:
+    traces._ensure_schema = orig_ensure
+check("建表语句每个进程每个库只执行一次", calls["n"] == 1, calls)
+
+# ---------------------------------------------------------------- 5. SCIM 令牌
+sa = scim.create_token("idp-a", "admin")
+sb = scim.create_token("idp-b", "admin")
+ts = json.loads(mdb.get_meta(conn, scim.META_KEY))
+ts["idp-a"]["last_used"] = 1
+mdb.set_meta(conn, scim.META_KEY, json.dumps(ts))
+conn.commit()
+orig_scim = scim._tokens
+state2 = {"n": 0}
+
+
+def racing_scim(c):
+    data = orig_scim(c)
+    state2["n"] += 1
+    if state2["n"] == 1:
+        scim.delete_token("idp-b")
+    return data
+
+
+scim._tokens = racing_scim
+try:
+    name = scim.token_name("Bearer " + sa)
+finally:
+    scim._tokens = orig_scim
+after = json.loads(mdb.get_meta(conn, scim.META_KEY))
+check("SCIM 令牌校验通过", name == "idp-a", name)
+check("SCIM 认证写回不会恢复并发删除的令牌", "idp-b" not in after, list(after))
+meta_before = mdb.get_meta(conn, scim.META_KEY)
+scim.token_name("Bearer " + sa)
+check("SCIM 5 分钟内再次使用不写库", mdb.get_meta(conn, scim.META_KEY) == meta_before)
+check("SCIM 已删除令牌失败", scim.token_name("Bearer " + sb) == "")
+
+# ---------------------------------------------------------------- 6. SLO 批量查询
+slo.ensure_schema(conn)
+for i in range(3):
+    slo.save(conn, {"name": "SLO%d" % i, "kind": "s", "obj": "s%d" % i, "objective": 99.5, "window_days": 30})
+orig_summary = rollup.summary
+cnt = {"n": 0}
+
+
+def counting_summary(*a, **k):
+    cnt["n"] += 1
+    return orig_summary(*a, **k)
+
+
+rollup.summary = counting_summary
+try:
+    items = slo.evaluate(conn, NOW)
+finally:
+    rollup.summary = orig_summary
+check("SLO 3 个同类型目标一次查完（原每个目标各查一次）", cnt["n"] == 1 and len(items) == 3, cnt)
+
+# ---------------------------------------------------------------- 7. 日志来源前缀转义
+logstore.ensure_schema(conn)
+logstore.ingest(conn, [{"source": "app_1", "message": "a"}, {"source": "app_1/x", "message": "b"},
+                       {"source": "appX1/y", "message": "c"}], now=NOW)
+got = sorted(e["source"] for e in logstore.search(conn, {"source": "app_1", "hours": 1}, now=NOW)["events"])
+check("来源前缀里的 _ 按字面匹配", got == ["app_1", "app_1/x"], got)
+
+# ---------------------------------------------------------------- 8. 恢复演练
+import restorecheck  # noqa: E402
+
+d = restorecheck.drills_dir()
+for i in range(4):
+    rid = os.path.join(d, "drill-2026122200000%d" % i)
+    os.makedirs(rid)
+    for fn in ("report.json", "restored.sqlite", "vault.key"):
+        open(os.path.join(rid, fn), "w").close()
+restorecheck.prune(2)
+state3 = {x: sorted(os.listdir(os.path.join(d, x))) for x in sorted(os.listdir(d))}
+check("最近 2 次保留数据库副本、删除钥匙副本",
+      state3["drill-20261222000003"] == ["report.json", "restored.sqlite"]
+      and state3["drill-20261222000002"] == ["report.json", "restored.sqlite"], state3)
+check("较早演练只留报告", state3["drill-20261222000000"] == ["report.json"]
+      and state3["drill-20261222000001"] == ["report.json"], state3)
+restorecheck._DRILL_LOCK.acquire()
+try:
+    try:
+        restorecheck.drill("x.sqlite")
+        check("演练进行中再次发起被拒绝", False)
+    except restorecheck.RestoreError as e:
+        check("演练进行中再次发起被拒绝", "进行" in str(e), e)
+finally:
+    restorecheck._DRILL_LOCK.release()
+
+# ---------------------------------------------------------------- 9. 配置导入许可证余量（商业版）
+try:
+    import licensing  # noqa: F401
+    HAS_LIC = True
+except ImportError:
+    HAS_LIC = False
+if HAS_LIC:
+    import configcode  # noqa: E402
+    rows = [{"id": "n%d" % i, "enabled": 1} for i in range(10)]
+    try:
+        configcode._licence_check(conn, rows)
+        check("导入新增对象超出许可证余量被拒绝", False)
+    except mdb.ValidationError as e:
+        check("导入新增对象超出许可证余量被拒绝", "10" in str(e), e)
+    configcode._licence_check(conn, [{"id": "s0", "enabled": 1}, {"id": "n1", "enabled": 0}])
+    check("已有对象与停用对象不占余量", True)
+else:
+    check("开源版没有许可证限制", "licensing" in src("configcode.py"))
+
+# ---------------------------------------------------------------- 10. 英文包
+i18n = src("static/i18n.js")
+check("英文包对换行缩进的段落做空白归一", "core.replace(/\\s+/g, ' ')" in i18n)
+lang = src("static/lang-en.js")
+check("恢复演练说明有英文", "can this backup really be restored?" in lang)
+check("HA 租约说明有英文", "Lease TTL %ss" in lang)
+
+conn.close()
+print("%d/%d passed" % (sum(R), len(R)))
+sys.exit(0 if all(R) else 1)

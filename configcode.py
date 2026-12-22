@@ -769,8 +769,26 @@ def _apply_screens(conn, rows, journal, username):
     return {"add": add, "update": upd, "same": same, "skip": 0}
 
 
+def _licence_check(conn, rows):
+    """2.52.1：商业版按许可证限制已启用对象数；导入会新增的已启用对象超出余量时整体拒绝（开源版无此模块）。"""
+    try:
+        import licensing
+    except ImportError:
+        return
+    new = 0
+    for rec in rows:
+        sid = str(rec.get("id") or "").strip().lower()
+        if rec.get("enabled", 1) and sid and not mdb.get_server(conn, sid):
+            new += 1
+    if new:
+        ok, msg = licensing.can_add(conn, new)
+        if not ok:
+            raise mdb.ValidationError("配置文件会新增 %d 个已启用对象：%s" % (new, msg))
+
+
 def apply(conn, pkg, username=""):
     sec = _clean_bundle(pkg)
+    _licence_check(conn, _rows(sec, "servers"))
     journal, meta_journal, warnings = [], [], list(pkg.get("warnings") or [])
     counts = {}
     try:

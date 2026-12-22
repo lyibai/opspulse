@@ -106,8 +106,11 @@ def _esc(v):
     return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def render(result, brand="服务器监控"):
-    """把 reportdefs.render() 的结果排成 PDF，返回 bytes。"""
+def render(result, brand=None):
+    """把 reportdefs.render() 的结果排成 PDF，返回 bytes。brand 默认取结果里的品牌名称（2.52.1）。"""
+    if not brand:
+        import branding
+        brand = result.get("brand") or branding.DEFAULTS["name"]
     _reportlab()
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4

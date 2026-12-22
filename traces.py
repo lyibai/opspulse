@@ -6,7 +6,9 @@
 默认保留 7 天（MONITOR_TRACE_DAYS），默认采样策略为 keep_all，完全保留原有采集行为。
 """
 import hashlib
+import hmac
 import json
+import os
 import math
 import re
 import secrets
@@ -25,6 +27,8 @@ MAX_RULES = 500
 META_KEY = "trace_tokens"
 TOKEN_PREFIX = "trace_"
 RULE_METRICS = ("error_count", "error_rate", "p95_ms", "p99_ms")
+LAST_USED_EVERY = 300                # 2.52.1：令牌最近使用时间最多 5 分钟写一次，上报请求不必每次写库
+_SCHEMA_DONE = set()
 
 
 class TraceError(Exception):
@@ -45,8 +49,25 @@ def _tenant_id(value, allow_none=False):
     return tid
 
 
+def _schema_key():
+    try:
+        ino = os.stat(mdb.DB_PATH).st_ino if mdb.db_backend() == "sqlite" else 0
+    except OSError:
+        ino = -1
+    return (mdb.db_backend(), mdb.DB_PATH, os.environ.get("MONITOR_DB_URL", ""), ino)
+
+
 def ensure_schema(conn):
-    """创建 / 迁移本模块的所有表；旧行由数据库默认值归到平台租户 0。"""
+    """创建 / 迁移本模块的所有表；旧行由数据库默认值归到平台租户 0。
+    2.52.1：每个进程每个数据库只执行一次（原来每次上报、每次查询都执行约 20 条建表语句）。"""
+    key = _schema_key()
+    if key in _SCHEMA_DONE:
+        return
+    _ensure_schema(conn)
+    _SCHEMA_DONE.add(key)
+
+
+def _ensure_schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS spans (
         id INTEGER PRIMARY KEY AUTOINCREMENT, trace_id TEXT NOT NULL, span_id TEXT NOT NULL,
         parent_id TEXT NOT NULL DEFAULT '', service TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
@@ -123,17 +144,23 @@ def _authenticate(authorization):
     conn = mdb.connect()
     try:
         ensure_schema(conn)
-        ts = _tokens(conn)
-        for name, item in ts.items():
+        for name, item in _tokens(conn).items():
             if not isinstance(item, dict):
                 continue
-            if item.get("sha256") == digest and item.get("enabled", 1):
+            if hmac.compare_digest(str(item.get("sha256") or ""), digest) and item.get("enabled", 1):
                 record = dict(item)
                 record["tenant_id"] = _tenant_id(item.get("tenant_id", 0))
-                record["last_used"] = int(time.time())
-                ts[name] = record
-                mdb.set_meta(conn, META_KEY, json.dumps(ts, ensure_ascii=False))
-                conn.commit()
+                now = int(time.time())
+                if now - int(item.get("last_used") or 0) >= LAST_USED_EVERY:
+                    # 2.52.1：写回前重新读取，只改这一个令牌，且仍存在、未被替换时才写；
+                    # 原来写回整份旧副本，会把同时被删除的令牌写回来
+                    fresh = _tokens(conn)
+                    cur = fresh.get(name)
+                    if isinstance(cur, dict) and cur.get("sha256") == item.get("sha256"):
+                        cur["last_used"] = now
+                        mdb.set_meta(conn, META_KEY, json.dumps(fresh, ensure_ascii=False))
+                        conn.commit()
+                    record["last_used"] = now
                 return dict(record, name=name)
     finally:
         conn.close()
@@ -608,28 +635,40 @@ def trace_detail(trace_id, tenant_id=None):
             raise TraceError(404, "调用链不存在或已过期")
         base = min(r["start_us"] for r in rows)
         out, depth = [], {}
+        by_id = {}
+        for r in rows:
+            by_id.setdefault(r["span_id"], r)
 
-        def level(r, seen):
-            pid = r["parent_id"]
-            if not pid:
-                return 0
-            if pid in depth:
-                return depth[pid] + 1
-            if pid in seen:
-                return 1
-            parent = next((x for x in rows if x["span_id"] == pid), None)
-            if parent is None:
-                return 1
-            d = level(parent, seen | {pid}) + 1
-            depth[pid] = d - 1
-            return d
+        def level(r, _seen=None):
+            """2.52.1：非递归计算层级（原递归在超长调用链上可能超出栈深，且逐个线性查找父级）。
+            语义不变：根 0；父级不在本链中为 1；父子成环处为 1；其余为父级 + 1。"""
+            chain, cur, seen = [], r, set()
+            while True:
+                sid = cur["span_id"]
+                if sid in depth:
+                    d = depth[sid]
+                    break
+                if not cur["parent_id"]:
+                    d = depth[sid] = 0
+                    break
+                parent = by_id.get(cur["parent_id"])
+                if parent is None or parent["span_id"] in seen or parent["span_id"] == sid:
+                    d = depth[sid] = 1
+                    break
+                seen.add(sid)
+                chain.append(cur)
+                cur = parent
+            for x in reversed(chain):
+                d += 1
+                depth[x["span_id"]] = d
+            return depth[r["span_id"]]
 
         for r in rows:
             out.append({"span_id": r["span_id"], "parent_id": r["parent_id"], "service": r["service"],
                         "name": r["name"], "kind": r["kind"], "status": r["status"],
                         "offset_ms": round((r["start_us"] - base) / 1000.0, 2),
                         "duration_ms": round(max(0, r["end_us"] - r["start_us"]) / 1000.0, 2),
-                        "depth": level(r, set()), "attrs": json.loads(r["attrs"] or "{}"),
+                        "depth": level(r), "attrs": json.loads(r["attrs"] or "{}"),
                         "resource": json.loads(r["resource"] or "{}")})
         return {"trace_id": trace_id, "spans": out, "total_ms": round((max(r["end_us"] for r in rows) - base) / 1000.0, 2),
                 "errors": sum(1 for r in rows if r["status"] == 2)}
@@ -838,15 +877,19 @@ def _rule_value(conn, rule, now):
     if rule["service"]:
         where += " AND service=?"
         args.append(rule["service"])
-    rows = conn.execute("SELECT end_us-start_us AS duration,status FROM spans WHERE " + where, args).fetchall()
-    errors_count = sum(1 for r in rows if r["status"] == 2)
+    # 2.52.1：计数用 SQL 聚合；百分位只取窗口内最近 MAX_SCAN 条（原来把整个窗口的 span 全部读进内存）
+    agg = conn.execute("SELECT COUNT(*), COALESCE(SUM(CASE WHEN status=2 THEN 1 ELSE 0 END),0) FROM spans WHERE " + where,
+                       args).fetchone()
+    total, errors_count = int(agg[0] or 0), int(agg[1] or 0)
     if rule["metric"] == "error_count":
         value = errors_count
     elif rule["metric"] == "error_rate":
-        value = round(errors_count * 100.0 / len(rows), 2) if rows else 0
+        value = round(errors_count * 100.0 / total, 2) if total else 0
     else:
+        rows = conn.execute("SELECT end_us-start_us AS duration FROM spans WHERE " + where +
+                            " ORDER BY start_us DESC LIMIT ?", args + [MAX_SCAN]).fetchall()
         value = _duration_stats([r["duration"] for r in rows])[rule["metric"]]
-    return float(value), len(rows)
+    return float(value), total
 
 
 def _rule_message(rule, value):
@@ -1028,14 +1071,18 @@ def flush_sampling(now=None):
     conn = mdb.connect()
     try:
         ensure_schema(conn)
-        rows = conn.execute("SELECT * FROM pending_spans ORDER BY first_ts,id").fetchall()
-        groups = {}
-        for row in rows:
-            groups.setdefault((row["tenant_id"], row["token_name"], row["trace_id"]), []).append(row)
+        # 2.52.1：先按 Trace 汇总判断是否到期，只读取到期 Trace 的 span（原来每 5 秒读出全部待决策 span）
+        heads = conn.execute("SELECT tenant_id, token_name, trace_id, MIN(first_ts) AS first_ts, MIN(policy) AS policy "
+                             "FROM pending_spans GROUP BY tenant_id, token_name, trace_id ORDER BY 4").fetchall()
         kept = dropped = kept_spans = dropped_spans = 0
-        for (tenant, token_name, trace_id), items in groups.items():
-            policy = _public_sampling(items[0]["policy"])
-            if policy["mode"] == "tail" and items[0]["first_ts"] + policy["wait_sec"] > now:
+        for h in heads:
+            tenant, token_name, trace_id = h["tenant_id"], h["token_name"], h["trace_id"]
+            policy = _public_sampling(h["policy"])
+            if policy["mode"] == "tail" and int(h["first_ts"]) + policy["wait_sec"] > now:
+                continue
+            items = conn.execute("SELECT * FROM pending_spans WHERE tenant_id=? AND token_name=? AND trace_id=? "
+                                 "ORDER BY first_ts, id", (tenant, token_name, trace_id)).fetchall()
+            if not items:
                 continue
             keep = policy["mode"] == "keep_all"
             reason = "keep_all" if keep else ""
