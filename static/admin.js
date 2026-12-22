@@ -25,10 +25,7 @@ async function guard(fn, btn){
   finally{ if(btn) btn.disabled = false; }
 }
 function copyText(text){
-  if(navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(()=>M.toast('已复制'));
-  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-  try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
-  ta.remove(); return Promise.resolve();
+  return M.copyText(text);                       // 2.52.1：统一走 app.js 的复制（含兜底）
 }
 function oneTimeTokenDialog(title, token, noteHtml, onClose){
   const d = M.dialog({title, sticky:true, wide:true, html:`
@@ -59,6 +56,23 @@ M.views.servers = {
             <button class="btn primary" type="button" id="addSrv">＋ 添加监控对象</button>
           </div>
         </div>
+        <div class="list-tools" id="srvTools">
+          <input class="input sm" id="srvQ" type="search" placeholder="搜索名称、ID、地址、备注" aria-label="搜索监控对象">
+          <select class="input sm" id="srvSt" aria-label="状态"><option value="">全部状态</option><option value="ok">正常</option><option value="fail">采集失败</option><option value="wait">等待采集</option><option value="off">已停用</option></select>
+          <select class="input sm" id="srvCt" aria-label="类型"><option value="">全部类型</option></select>
+          <select class="input sm" id="srvGrp" aria-label="分组"><option value="">全部分组</option></select>
+          <span class="muted" id="srvShown" style="font-size:12px"></span>
+        </div>
+        <div class="bulk-bar" id="srvBulk" hidden>
+          <span id="srvSelN"></span>
+          <button class="btn sm" type="button" data-bulk="enable">启用</button>
+          <button class="btn sm" type="button" data-bulk="disable">停用</button>
+          <button class="btn sm" type="button" data-bulk="mute">关闭通知</button>
+          <button class="btn sm" type="button" data-bulk="unmute">恢复通知</button>
+          <button class="btn sm" type="button" data-bulk="group">改分组</button>
+          <button class="btn sm" type="button" data-bulk="test">批量测试</button>
+          <button class="btn sm ghost" type="button" data-bulk="clear">取消选择</button>
+        </div>
         <div class="panel table-wrap" id="srvAdminTable"></div>
         <div class="section" style="margin-top:20px">
           <div class="section-head"><h2>监控公钥</h2></div>
@@ -75,6 +89,10 @@ M.views.servers = {
         if(r){ M.toast(r.message); setTimeout(()=>{ M.refresh(); loadServers(); }, 15000); }
       });
       el.querySelector('#srvAdminTable').addEventListener('click', onServerTableClick);
+      el.querySelector('#srvAdminTable').addEventListener('change', onServerTableCheck);
+      ['srvQ', 'srvSt', 'srvCt', 'srvGrp'].forEach(id=>el.querySelector('#' + id).addEventListener(id === 'srvQ' ? 'input' : 'change', ()=>renderServerTable()));
+      el.querySelector('#srvBulk').addEventListener('click', onServerBulk);
+      S.sel = new Set();
     }
     el.querySelector('#scanNet').hidden = !M.isPlatformAdmin();
     await loadServers();
@@ -178,10 +196,82 @@ function connCell(s){
   }
   return `${s.conn_type === 'windows' ? '<span class="badge">Windows</span> ' : ''}<span class="mono">${esc(s.user)}@${esc(s.host)}:${s.port}</span>${s.jump ? `<span class="sub">经跳板 ${esc(s.jump)}</span>` : ''}`;
 }
+/* 2.52.1：监控对象多了以后找不到、不能批量处理 → 搜索 + 状态 / 类型 / 分组筛选 + 勾选批量操作 */
+const SRV_CT_LABEL = {ssh:'SSH', windows:'Windows', local:'本机', agent:'Agent', snmp:'SNMP 设备', device:'探测 / 设备', db:'数据库'};
+const srvCt = s=>s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine ? 'db' : s.conn_type;
+function srvState(s){ if(!s.enabled) return 'off'; if(!s.last) return 'wait'; return s.last.ok ? 'ok' : 'fail'; }
+function srvFilterSync(){
+  const el = S.el, ct = el.querySelector('#srvCt'), gp = el.querySelector('#srvGrp');
+  const cts = [...new Set(S.list.map(srvCt))], cv = ct.value;
+  ct.innerHTML = '<option value="">全部类型</option>' + cts.map(c=>`<option value="${c}">${esc(SRV_CT_LABEL[c] || c)}（${S.list.filter(s=>srvCt(s) === c).length}）</option>`).join('');
+  ct.value = cts.includes(cv) ? cv : '';
+  const gids = [...new Set(S.list.map(s=>s.group_id || 0))], gv = gp.value;
+  gp.innerHTML = '<option value="">全部分组</option>' + gids.map(g=>`<option value="${g}">${esc(g ? M.groupPath(g) : '未分组')}</option>`).join('');
+  gp.value = gids.map(String).includes(gv) ? gv : '';
+  gp.hidden = gids.length < 2;
+}
+function srvFiltered(){
+  const el = S.el, q = (el.querySelector('#srvQ').value || '').trim().toLowerCase();
+  const st = el.querySelector('#srvSt').value, ct = el.querySelector('#srvCt').value, gp = el.querySelector('#srvGrp').value;
+  return S.list.filter(s=>(!st || srvState(s) === st) && (!ct || srvCt(s) === ct) && (gp === '' || String(s.group_id || 0) === gp)
+    && (!q || [s.name, s.id, s.host, s.note, (s.agent || {}).ip, s.group_id ? M.groupPath(s.group_id) : ''].join(' ').toLowerCase().includes(q)));
+}
+function srvBulkSync(){
+  const bar = S.el.querySelector('#srvBulk'), n = S.sel.size;
+  bar.hidden = !n; S.el.querySelector('#srvSelN').textContent = `已选 ${n} 个`;
+  const all = S.el.querySelector('#srvAll'); if(all){ const vis = [...S.el.querySelectorAll('[data-sel]')]; all.checked = vis.length > 0 && vis.every(c=>c.checked); }
+}
+function onServerTableCheck(e){
+  const t = e.target;
+  if(t.id === 'srvAll'){ S.el.querySelectorAll('[data-sel]').forEach(c=>{ c.checked = t.checked; t.checked ? S.sel.add(c.dataset.sel) : S.sel.delete(c.dataset.sel); }); }
+  else if(t.dataset.sel){ t.checked ? S.sel.add(t.dataset.sel) : S.sel.delete(t.dataset.sel); }
+  srvBulkSync();
+}
+async function onServerBulk(e){
+  const b = e.target.closest('button[data-bulk]'); if(!b) return;
+  const act = b.dataset.bulk, list = S.list.filter(s=>S.sel.has(s.id));
+  if(act === 'clear'){ S.sel.clear(); renderServerTable(); return; }
+  if(!list.length) return;
+  let patch = null, label = b.textContent;
+  if(act === 'enable') patch = {enabled: true};
+  else if(act === 'mute') patch = {notify: 0};
+  else if(act === 'unmute') patch = {notify: 1};
+  else if(act === 'disable'){
+    if(!await M.confirmDlg('批量停用', `停用后不再采集这 <b>${list.length}</b> 个对象，总览页也不再显示；历史数据保留，可随时重新启用。`, '停用', true)) return;
+    patch = {enabled: false};
+  }else if(act === 'group'){
+    const gid = await new Promise(resolve=>{
+      let done = false;
+      M.dialog({title:`改分组（${list.length} 个）`, html: groupField('bulkGrp', ''), onClose:()=>{ if(!done) resolve(null); }, buttons:[
+        {label:'取消', onClick:d=>{ done = true; d.close(true); resolve(null); }},
+        {label:'确定', cls:'primary', onClick:d=>{ done = true; const v = d.body.querySelector('#bulkGrp').value; d.close(true); resolve({v}); }}]});
+    });
+    if(!gid) return;
+    patch = {group_id: gid.v};
+  }
+  b.disabled = true; const ok = [], bad = [];
+  try{
+    for(const s of list){
+      try{
+        if(act === 'test'){ const r = await M.api(`/api/admin/servers/${s.id}/test`, {}); (r.ok ? ok : bad).push(s.name + (r.ok ? '' : '：' + r.message)); }
+        else{ await M.api(`/api/admin/servers/${s.id}/update`, patch); ok.push(s.name); }
+      }catch(err){ if(err instanceof M.AuthError) return M.handleError(err); bad.push(s.name + '：' + err.message); }
+    }
+  }finally{ b.disabled = false; }
+  if(bad.length) M.dialog({title:`${label}：成功 ${ok.length} 个，失败 ${bad.length} 个`, html:`<ul class="plain">${bad.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`, buttons:[{label:'关闭', cls:'primary', onClick:d=>d.close()}]});
+  else M.toast(`${label}：${ok.length} 个已完成`);
+  if(act !== 'test'){ await loadServers(); M.refresh(); }
+}
 function renderServerTable(){
-  const rows = S.list.map((s, i)=>`<tr data-id="${esc(s.id)}">
-    <td data-l="排序" class="nowrap">
-      ${M.isAdmin() ? `<button class="btn sm ghost" type="button" data-act="up" ${i===0?'disabled':''} aria-label="上移">↑</button>
+  srvFilterSync();
+  const shown = srvFiltered(), filtering = shown.length !== S.list.length;
+  S.sel = new Set([...(S.sel || [])].filter(id=>S.list.some(s=>s.id === id)));
+  S.el.querySelector('#srvTools').hidden = S.list.length < 2;
+  S.el.querySelector('#srvShown').textContent = filtering ? `显示 ${shown.length} / ${S.list.length}` : '';
+  const canSort = M.isAdmin() && !filtering;
+  const rows = shown.map(s=>{ const i = S.list.indexOf(s); return `<tr data-id="${esc(s.id)}">
+    <td data-l="选择" class="nowrap"><input type="checkbox" data-sel="${esc(s.id)}" ${S.sel.has(s.id) ? 'checked' : ''} aria-label="选择 ${esc(s.name)}">
+      ${canSort ? `<button class="btn sm ghost" type="button" data-act="up" ${i===0?'disabled':''} aria-label="上移">↑</button>
       <button class="btn sm ghost" type="button" data-act="down" ${i===S.list.length-1?'disabled':''} aria-label="下移">↓</button>` : ''}</td>
     <td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span>${s.group_id ? `<span class="sub">📁 ${esc(M.groupPath(s.group_id))}</span>` : ''}</td>
     <td data-l="连接">${connCell(s)}</td>
@@ -194,10 +284,11 @@ function renderServerTable(){
       ${['ssh', 'windows', 'local', 'agent'].includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="discover" title="查找这台主机上的数据库、Web 服务、容器，单独加入监控">发现应用</button>' : ''}
       ${SSH_CT.includes(s.conn_type) ? '<button class="btn sm" type="button" data-act="deploy">部署公钥</button><button class="btn sm" type="button" data-act="trust">信任指纹</button>' : ''}
       <button class="btn sm" type="button" data-act="toggle">${s.enabled ? '停用' : '启用'}</button>
-      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`).join('');
+      <button class="btn sm danger" type="button" data-act="delete">删除</button></div></td></tr>`; }).join('');
   S.el.querySelector('#srvAdminTable').innerHTML = `<table class="tbl stack">
-    <thead><tr><th>排序</th><th>服务器</th><th>连接</th><th>最近采集</th><th>备注</th><th class="actions">操作</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="6" class="empty">还没有监控对象，点击右上角“添加监控对象”</td></tr>'}</tbody></table>`;
+    <thead><tr><th class="nowrap"><input type="checkbox" id="srvAll" aria-label="全选当前列表"> ${canSort ? '排序' : ''}</th><th>服务器</th><th>连接</th><th>最近采集</th><th>备注</th><th class="actions">操作</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="6" class="empty">${S.list.length ? '没有符合筛选条件的监控对象' : '还没有监控对象，点击右上角“添加监控对象”'}</td></tr>`}</tbody></table>`;
+  srvBulkSync();
 }
 
 async function onServerTableClick(e){
@@ -1359,10 +1450,13 @@ function render(){
     <span>严重 ≥</span><input class="input" type="number" min="0" max="${it.max}" step="${it.step}" id="${id}_c" value="${v ? v[1] : ''}"><span>${it.unit}</span></div>`;
   const ovRows = r.servers.map(s=>{
     const o = r.alerts.overrides[s.id] || {};
-    const cell = it => `<td data-l="${it.label}"><span class="nowrap"><input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="0" value="${o[it.k] ? o[it.k][0] : ''}">
-      / <input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="1" value="${o[it.k] ? o[it.k][1] : ''}"></span></td>`;
+    // 2.52.1：说明写“留空 = 使用全局默认（灰色数字）”，但输入框原来没有占位数字；补上全局默认作为灰色占位
+    const ph = (k, i) => d[k] && d[k][i] != null ? ` placeholder="${d[k][i]}"` : '';
+    const cell = it => `<td data-l="${it.label}"><span class="nowrap"><input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="0"${ph(it.k, 0)} value="${o[it.k] ? o[it.k][0] : ''}">
+      / <input class="input sm" type="number" step="${it.step}" data-ov="${esc(s.id)}" data-k="${it.k}" data-i="1"${ph(it.k, 1)} value="${o[it.k] ? o[it.k][1] : ''}"></span></td>`;
     const offTxt = (o.off || []).map(k=>(THR_ITEMS.find(x=>x.k === k) || {label:k}).label.replace(/（.*）/, '')).join('、');
-    return `<tr><td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span>${offTxt ? `<span class="sub">不监控：${esc(offTxt)}（在“监控对象”里修改）</span>` : ''}</td>
+    const has = THR_ITEMS.slice(0,4).some(it=>o[it.k]);
+    return `<tr data-ovrow="${esc((s.name + ' ' + s.id).toLowerCase())}" data-has="${has ? 1 : 0}" data-mute="${s.notify ? 0 : 1}"><td data-l="服务器"><b>${esc(s.name)}</b><span class="sub mono">${esc(s.id)}</span>${offTxt ? `<span class="sub">不监控：${esc(offTxt)}（在“监控对象”里修改）</span>` : ''}</td>
       ${THR_ITEMS.slice(0,4).map(cell).join('')}
       <td data-l="通知"><label class="check"><input type="checkbox" data-notify="${esc(s.id)}" ${s.notify ? 'checked' : ''}> 发送</label></td></tr>`;
   }).join('');
@@ -1383,7 +1477,10 @@ function render(){
         <p class="muted" style="font-size:12px;margin-top:10px">页面显示与通知使用同一套阈值。离线在页面上立即显示，通知要等连续失败达到次数，避免网络抖动误报。
           “持续超限”按采集次数计（1 = 一次超限就告警），未达到次数时页面显示“观察中”；“恢复回差”让已发生的告警在指标回落到阈值以下一定幅度后才恢复，避免在阈值附近反复告警、恢复。</p>
       </div></div>
-    <div class="section"><div class="section-head"><h2>按服务器覆盖</h2><span class="muted" style="font-size:12px">留空 = 使用全局默认（灰色数字）</span></div>
+    <div class="section"><div class="section-head"><h2>按服务器覆盖</h2><span class="muted" style="font-size:12px">留空 = 使用全局默认（灰色数字）</span>
+      <div class="tools"><input class="input sm" id="ovQ" type="search" placeholder="搜索服务器" style="width:180px" aria-label="搜索服务器">
+        <select class="input sm" id="ovF" aria-label="筛选"><option value="">全部</option><option value="has">已单独设置</option><option value="mute">不发送通知</option></select>
+        <span class="muted" id="ovShown" style="font-size:12px"></span></div></div>
       <div class="panel table-wrap"><table class="tbl stack"><thead><tr><th>服务器</th>${THR_ITEMS.slice(0,4).map(it=>`<th>${it.label.replace(/（.*）/,'')}（警告 / 严重）</th>`).join('')}<th>通知</th></tr></thead>
       <tbody>${ovRows || '<tr><td colspan="6" class="empty">暂无服务器</td></tr>'}</tbody></table></div></div>
     <div class="section"><div class="section-head"><h2>通知</h2></div>
@@ -1453,6 +1550,16 @@ function render(){
       </div></div>
     <div class="save-bar"><button class="btn primary" type="button" id="saveSettings">保存设置</button><span class="form-err" id="s_err"></span></div>`;
   T.el.querySelector('#saveSettings').addEventListener('click', e=>save(e.currentTarget));
+  const ovFilter = ()=>{                                     // 2.52.1：只隐藏行，不重绘，未保存的输入不会丢
+    const q = (T.el.querySelector('#ovQ').value || '').trim().toLowerCase(), f = T.el.querySelector('#ovF').value;
+    let n = 0; const rows = T.el.querySelectorAll('tr[data-ovrow]');
+    rows.forEach(tr=>{ const has = tr.querySelector('[data-ov]') && [...tr.querySelectorAll('[data-ov]')].some(i=>i.value !== '');
+      const mute = !tr.querySelector('[data-notify]').checked;
+      const ok = (!q || tr.dataset.ovrow.includes(q)) && (!f || (f === 'has' ? has : mute)); tr.hidden = !ok; if(ok) n++; });
+    T.el.querySelector('#ovShown').textContent = n !== rows.length ? `显示 ${n} / ${rows.length}` : '';
+  };
+  T.el.querySelector('#ovQ').addEventListener('input', ovFilter);
+  T.el.querySelector('#ovF').addEventListener('change', ovFilter);
   T.el.querySelector('#r_preview').addEventListener('click', async e=>{
     const r = await guard(()=>M.api('/api/admin/report/preview'), e.currentTarget); if(!r) return;
     M.dialog({title:'周报预览', wide:true, html:`<p><b>${esc(r.title)}</b></p><div class="report-pre">${esc(r.lines.join('\n'))}</div>`});
@@ -1530,8 +1637,14 @@ M.views.sites = {
           <div class="tools"><button class="btn primary" type="button" id="addSite">＋ 添加网站</button></div></div>
         <div class="callout">由监控服务器每个采集周期访问一次：检查能否打开（状态码 &lt; 400，可选页面关键字）、响应时间，以及 HTTPS 证书是否有效、还剩多少天到期。
           网站异常要连续失败达到“离线判定”次数（告警与通知页）才通知；证书按下方天数提醒。结果显示在监控总览，并计入周报。</div>
+        <div class="list-tools" id="siteTools" hidden>
+          <input class="input sm" id="siteQ" type="search" placeholder="搜索名称、网址、分组" aria-label="搜索网站">
+          <select class="input sm" id="siteF" aria-label="筛选"><option value="">全部</option><option value="bad">异常</option><option value="cert">证书需关注</option><option value="off">已停用</option></select>
+          <span class="muted" id="siteShown" style="font-size:12px"></span></div>
         <div class="panel table-wrap" id="siteTable"></div>`;
       el.querySelector('#addSite').addEventListener('click', ()=>siteForm(null));
+      el.querySelector('#siteQ').addEventListener('input', renderSites);
+      el.querySelector('#siteF').addEventListener('change', renderSites);
       el.querySelector('#siteTable').addEventListener('click', onSiteClick);
     }
     await loadSites();
@@ -1543,7 +1656,19 @@ async function loadSites(){
   const r = await guard(()=>M.api('/api/sites')); if(!r) return;
   W.list = r.sites; W.tenants = r.tenants || [];
   W.el.querySelector('#siteCount').textContent = `${W.list.length} 个`;
-  const rows = W.list.map(x=>{
+  renderSites();
+}
+/* 2.52.1：网站多了以后搜索、只看异常 / 证书需关注（剩余天数 ≤ 提醒天数）/ 已停用 */
+function siteCertDays(x){ const l = x.last || {}; return l.cert_expiry ? Math.floor((l.cert_expiry - M.nowSec())/86400) : null; }
+function renderSites(){
+  if(!W.el || !W.list) return;
+  const q = (W.el.querySelector('#siteQ').value || '').trim().toLowerCase(), f = W.el.querySelector('#siteF').value;
+  const shown = W.list.filter(x=>{ const d = siteCertDays(x);
+    const ok = !f || (f === 'off' ? !x.enabled : f === 'bad' ? x.enabled && x.last && !x.last.ok : d != null && d <= (x.cert_warn || 0));
+    return ok && (!q || [x.name, x.url, x.group_id ? M.groupPath(x.group_id) : ''].join(' ').toLowerCase().includes(q)); });
+  W.el.querySelector('#siteTools').hidden = W.list.length < 2;
+  W.el.querySelector('#siteShown').textContent = shown.length !== W.list.length ? `显示 ${shown.length} / ${W.list.length}` : '';
+  const rows = shown.map(x=>{
     const l = x.last || {};
     const days = l.cert_expiry ? Math.floor((l.cert_expiry - M.nowSec())/86400) : null;
     return `<tr data-id="${x.id}">
@@ -1557,7 +1682,7 @@ async function loadSites(){
         <button class="btn sm" type="button" data-act="edit">编辑</button>
         <button class="btn sm danger" type="button" data-act="delete">删除</button></div>` : ''}</td></tr>`; }).join('');
   W.el.querySelector('#siteTable').innerHTML = W.list.length
-    ? `<table class="tbl stack"><thead><tr><th>网站</th><th>状态</th><th>响应</th><th>证书</th><th>通知</th><th class="actions">操作</th></tr></thead><tbody>${rows}</tbody></table>`
+    ? `<table class="tbl stack"><thead><tr><th>网站</th><th>状态</th><th>响应</th><th>证书</th><th>通知</th><th class="actions">操作</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">没有符合条件的网站</td></tr>'}</tbody></table>`
     : '<div class="empty">还没有网站。点“添加网站”，例如 https://monitor.example.com/</div>';
 }
 async function onSiteClick(e){
@@ -1751,11 +1876,7 @@ async function brandingSection(){
 const dmy = s => String(s).split('-').reverse().join('/');
 function copyBtn(host, sel, text){
   const b = host.querySelector(sel); if(!b) return;
-  b.addEventListener('click', async ()=>{
-    try{ await navigator.clipboard.writeText(text); M.toast('已复制'); }
-    catch(e){ const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-      try{ document.execCommand('copy'); M.toast('已复制'); }catch(x){} ta.remove(); }
-  });
+  b.addEventListener('click', ()=>M.copyText(text));
 }
 async function licenseSection(){
   let host = SY.el.querySelector('#licSec');

@@ -16,10 +16,7 @@ async function guard(fn, btn){
   finally{ if(btn) btn.disabled = false; }
 }
 function copy(text){
-  if(navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(()=>M.toast('已复制'));
-  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-  try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
-  ta.remove(); return Promise.resolve();
+  return M.copyText(text);                       // 2.52.1：统一走 app.js 的复制（含兜底）
 }
 const fullUrl = u => /^https?:/.test(u) ? u : location.origin + u;
 

@@ -443,18 +443,26 @@ def list_tickets(conn, status="open", q="", priority="", assignee=None, limit=20
     if since:
         where.append("updated_at>=?")
         args.append(int(since))
-    if q:
-        where.append("(no LIKE ? OR title LIKE ? OR external_id LIKE ? OR assignee LIKE ?)")
-        args += ["%" + q + "%"] * 4
+    if q:                                                             # 2.52.1：% 和 _ 按字面匹配
+        where.append("(no LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR external_id LIKE ? ESCAPE '\\' OR assignee LIKE ? ESCAPE '\\')")
+        lk = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        args += [lk] * 4
     sql = "SELECT * FROM tickets" + (" WHERE " + " AND ".join(where) if where else "") + \
         " ORDER BY CASE WHEN status IN ('new','processing','pending') THEN 0 ELSE 1 END, priority, created_at DESC LIMIT ?"
     rows = conn.execute(sql, args + [max(1, min(int(limit), 1000))]).fetchall()
     return [_row(r) for r in rows if visible(scope, r, servers)]
 
 
-def counts(conn):
+def counts(conn, scope=None, servers=None):
+    """2.52.1：按可见范围计数（原来是全库计数，分组管理员的状态按钮数字比列表多）。"""
     ensure_schema(conn)
-    return {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status")}
+    if scope is None or getattr(scope, "everything", False):
+        return {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM tickets GROUP BY status")}
+    out = {}
+    for r in conn.execute("SELECT status, target, COUNT(*) AS n FROM tickets GROUP BY status, target"):
+        if visible(scope, r, servers):
+            out[r["status"]] = out.get(r["status"], 0) + r["n"]
+    return out
 
 
 def summary(conn, scope=None, public=False):

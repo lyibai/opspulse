@@ -18,10 +18,7 @@ async function guard(fn, btn){
   finally{ if(btn) btn.disabled = false; }
 }
 function copy(text){
-  if(navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(()=>M.toast('已复制'));
-  const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-  try{ document.execCommand('copy'); M.toast('已复制'); }catch(e){ M.toast('复制失败，请手动选择复制', 'err'); }
-  ta.remove(); return Promise.resolve();
+  return M.copyText(text);                       // 2.52.1：统一走 app.js 的复制（含兜底）
 }
 const opt = (o, v) => Object.entries(o).map(([k, n]) => `<option value="${esc(k)}" ${k === v ? 'selected' : ''}>${esc(n)}</option>`).join('');
 function toLocal(ts){ if(!ts) return ''; const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
@@ -65,17 +62,32 @@ async function listView(){
     body.innerHTML = `<div class="section"><div class="section-head"><div class="seg" id="tkSt"><button type="button" data-s="open">未关闭</button><button type="button" data-s="new">待处理</button>
       <button type="button" data-s="processing">处理中</button><button type="button" data-s="pending">挂起</button><button type="button" data-s="resolved">已解决</button><button type="button" data-s="closed">已关闭</button><button type="button" data-s="all">全部</button></div>
       <select class="input" id="tkPri" style="width:auto"><option value="">全部优先级</option><option>P1</option><option>P2</option><option>P3</option><option>P4</option></select>
-      <input class="input" id="tkQ" style="width:200px"><label class="check" style="margin:0"><input type="checkbox" id="tkMine"> 只看指派给我的</label>
-      <div class="tools"><button class="btn primary" type="button" id="tkNew">＋ 新建工单</button></div></div>
+      <input class="input" id="tkQ" type="search" placeholder="搜索编号、标题、处理人" style="width:200px"><label class="check" style="margin:0"><input type="checkbox" id="tkMine"> 只看指派给我的</label>
+      <div class="tools"><button class="btn" type="button" id="tkCsv">导出 CSV</button><button class="btn primary" type="button" id="tkNew">＋ 新建工单</button></div></div>
       <div class="panel table-wrap" id="tkList"><div class="empty">加载中…</div></div></div>`;
     body.querySelector('#tkSt').addEventListener('click', e => { const b = e.target.closest('button[data-s]'); if(!b) return; T.status = b.dataset.s; loadList(); });
     body.querySelector('#tkPri').addEventListener('change', e => { T.pri = e.target.value; loadList(); });
     let tm = 0; body.querySelector('#tkQ').addEventListener('input', e => { clearTimeout(tm); tm = setTimeout(() => { T.q = e.target.value.trim(); loadList(); }, 300); });
     body.querySelector('#tkMine').addEventListener('change', e => { T.mine = e.target.checked; loadList(); });
     body.querySelector('#tkNew').addEventListener('click', () => newTicket());
+    body.querySelector('#tkCsv').addEventListener('click', exportCsv);
     body.querySelector('#tkList').addEventListener('click', e => { const tr = e.target.closest('tr[data-no]'); if(tr) openTicket(tr.dataset.no); });
   }
   await loadList();
+}
+/* 2.52.1：导出当前筛选下的工单（状态、优先级、搜索、只看我的都生效），Excel 可直接打开 */
+function exportCsv(){
+  const r = T.data; if(!r || !r.items.length) return M.toast('当前筛选下没有工单', 'err');
+  const o = r.options, tn = {}; (r.targets || []).forEach(x => { tn[x.id] = x.name; });
+  const cell = v => { let s = String(v == null ? '' : v); if(/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const ts = v => v ? M.fmtFull(v) : '';
+  const head = ['编号', '标题', '优先级', '状态', '处理人', '来源', '外部编号', '关联对象', '创建时间', '更新时间', '响应期限', '解决期限'];
+  const lines = [head.map(cell).join(',')].concat(r.items.map(t => [t.no, t.title, t.priority, o.statuses[t.status] || t.status, t.assignee, o.sources[t.source] || t.source,
+    t.external_id, t.target ? (tn[t.target] || t.target) : '', ts(t.created_at), ts(t.updated_at), ts(t.respond_due), ts(t.resolve_due)].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+  a.download = 'tickets-' + new Date().toISOString().slice(0, 10) + '.csv'; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 async function loadList(){
   T.el.querySelectorAll('#tkSt button').forEach(b => b.classList.toggle('active', b.dataset.s === T.status));
@@ -87,11 +99,12 @@ async function loadList(){
     b.textContent = b.textContent.replace(/\s*\d+$/, '') + (n ? ' ' + n : ''); });
   const tn = {}; (r.targets || []).forEach(x => { tn[x.id] = x.name; });
   if(!r.items.length){ el.innerHTML = '<div class="empty">没有符合条件的工单</div>'; return; }
+  const more = r.limit && r.items.length >= r.limit ? `<div class="muted" style="font-size:12px;padding:8px 12px">只显示前 ${r.limit} 条，请用状态、优先级或搜索缩小范围</div>` : '';
   const o = r.options;
   el.innerHTML = `<table class="tbl"><thead><tr><th>编号</th><th>标题</th><th>优先级</th><th>状态</th><th>处理人</th><th>来源</th><th>创建</th><th>SLA</th></tr></thead><tbody>${r.items.map(t =>
     `<tr class="click" data-no="${esc(t.no)}"><td data-i18n-skip>${esc(t.no)}</td><td>${esc(t.title)}${t.target ? `<span class="sub">${esc(tn[t.target] || t.target)}</span>` : ''}</td>
     <td><span class="badge ${PR_CLS[t.priority]}">${esc(t.priority)} ${esc(o.priorities[t.priority])}</span></td><td><span class="badge ${ST_CLS[t.status]}">${esc(o.statuses[t.status])}</span></td>
-    <td>${esc(t.assignee || '—')}</td><td>${esc(o.sources[t.source] || t.source)}${t.external_id ? `<span class="sub" data-i18n-skip>${esc(t.external_id)}</span>` : ''}</td><td>${M.fmtFull(t.created_at)}</td><td>${due(t)}</td></tr>`).join('')}</tbody></table>`;
+    <td>${esc(t.assignee || '—')}</td><td>${esc(o.sources[t.source] || t.source)}${t.external_id ? `<span class="sub" data-i18n-skip>${esc(t.external_id)}</span>` : ''}</td><td>${M.fmtFull(t.created_at)}</td><td>${due(t)}</td></tr>`).join('')}</tbody></table>${more}`;
 }
 function ticketFields(t, r){
   const o = r.options, users = r.users || [];
@@ -205,8 +218,8 @@ async function cfgView(){
   const curl = `curl -X POST ${base}/api/ext/v1/tickets \\\n  -H "Authorization: Bearer <令牌>" -H "Content-Type: application/json" \\\n  -d '{"external_id":"SN-10023","title":"ERP 无法登录","priority":"P2","assignee":"zhangwei","comment":"来自服务台"}'`;
   body.innerHTML = `
   <div class="section"><div class="section-head"><h2>SLA 时限</h2><span class="muted" style="font-size:12px">按优先级计算响应期限和解决期限（分钟），用于超时提醒和大屏 SLA 达成率</span></div>
-    <div class="panel panel-pad"><table class="tbl"><thead><tr><th>优先级</th><th>响应（分钟）</th><th>解决（分钟）</th></tr></thead><tbody>${pri.map(p => `<tr><td><span class="badge ${PR_CLS[p]}">${p} ${esc(r.options.priorities[p])}</span></td>
-      <td><input class="input" type="number" min="1" data-sla="${p}" data-i="0" value="${r.sla[p][0]}" style="width:120px"></td><td><input class="input" type="number" min="1" data-sla="${p}" data-i="1" value="${r.sla[p][1]}" style="width:120px"></td></tr>`).join('')}</tbody></table></div></div>
+    <div class="panel panel-pad table-wrap"><table class="tbl"><thead><tr><th>优先级</th><th>响应（分钟）</th><th>解决（分钟）</th></tr></thead><tbody>${pri.map(p => `<tr><td><span class="badge ${PR_CLS[p]}">${p} ${esc(r.options.priorities[p])}</span></td>
+      <td><input class="input" type="number" min="1" data-sla="${p}" data-i="0" value="${r.sla[p][0]}" style="width:100%;max-width:120px;min-width:64px"></td><td><input class="input" type="number" min="1" data-sla="${p}" data-i="1" value="${r.sla[p][1]}" style="width:100%;max-width:120px;min-width:64px"></td></tr>`).join('')}</tbody></table></div></div>
   <div class="section"><div class="section-head"><h2>告警自动生成工单</h2></div><div class="panel panel-pad">
     <label class="check"><input type="checkbox" id="ta_on" ${a.enabled ? 'checked' : ''}> 告警触发时自动创建工单（同一告警未关闭时不重复创建；维护窗口内的告警不创建）</label>
     <div class="row2"><div class="field"><label>哪些级别</label><label class="check"><input type="checkbox" id="ta_crit" ${a.levels.includes('crit') ? 'checked' : ''}> 严重（含警告升级为严重）</label><label class="check"><input type="checkbox" id="ta_warn" ${a.levels.includes('warn') ? 'checked' : ''}> 警告</label></div>
@@ -217,11 +230,11 @@ async function cfgView(){
     <div class="section-head" style="margin-bottom:8px"><span>${i.has_token ? `令牌 <code data-i18n-skip>tkt_…${esc(i.token_hint)}</code>，创建于 ${M.fmtDate(i.created_at)}${i.last_used ? '，最近调用 ' + M.fmtDate(i.last_used) : '，尚未调用'}` : '尚未生成令牌'}</span>
       <div class="tools">${i.has_token ? `<label class="check" style="margin:0"><input type="checkbox" id="ti_on" ${i.enabled ? 'checked' : ''}> 启用接口</label><button class="btn sm danger" type="button" id="tiRevoke">吊销令牌</button>` : ''}<button class="btn sm primary" type="button" id="tiNew">${i.has_token ? '重新生成令牌' : '生成令牌'}</button></div></div>
     <details><summary>接口说明</summary><div class="hint" style="margin:8px 0">认证：<code>Authorization: Bearer &lt;令牌&gt;</code>，JSON，每分钟最多 120 次。字段：title、descr、priority（P1–P4）、status（new / processing / pending / resolved / closed）、category（incident / request / change / problem）、assignee、target（服务器 ID 或 site:&lt;id&gt;）、external_id、external_url、resolution、comment。</div>
-      <table class="tbl"><tbody>
+      <div class="table-wrap"><table class="tbl"><tbody>
       <tr><td data-i18n-skip><code>POST /api/ext/v1/tickets</code></td><td>新建工单；带 external_id 且已存在时改为更新（双向同步用）</td></tr>
       <tr><td data-i18n-skip><code>GET /api/ext/v1/tickets?since=&lt;时间戳&gt;&amp;status=all</code></td><td>拉取有变化的工单（增量同步）</td></tr>
       <tr><td data-i18n-skip><code>GET / POST /api/ext/v1/tickets/&lt;编号或 external_id&gt;</code></td><td>查询详情（含处理过程）/ 修改、添加备注</td></tr>
-      <tr><td data-i18n-skip><code>GET / POST /api/ext/v1/oncall</code></td><td>查询值班 / 用 {"items":[{name, role, contact, start, end}]} 替换外部同步的值班表</td></tr></tbody></table>
+      <tr><td data-i18n-skip><code>GET / POST /api/ext/v1/oncall</code></td><td>查询值班 / 用 {"items":[{name, role, contact, start, end}]} 替换外部同步的值班表</td></tr></tbody></table></div>
       <pre class="ai-code" data-i18n-skip style="margin-top:8px">${esc(curl)}</pre></details></div></div>
   <div class="section"><div class="section-head"><h2>推送到外部工单系统（Webhook）</h2><span class="muted" style="font-size:12px">本平台的工单变化实时 POST 到外部系统；外部系统通过接口改的不会推回去（避免循环）</span></div><div class="panel panel-pad">
     <label class="check"><input type="checkbox" id="to_on" ${o.enabled ? 'checked' : ''}> 启用推送</label>

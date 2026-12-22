@@ -298,6 +298,65 @@ check("接口默认按待处理（live）查询", 'status = str(q.get("status") 
 check("页面默认筛选为待处理（live）", '<option value="live">待处理</option><option value="open">未接手</option>' in src("static/admin.js"))
 check("AI 工具默认按待处理（live）查询", 'status = str(args.get("status") or "live")' in src("ai.py"))
 
+# ---------------------------------------------------------------- 9c. 侧栏 11 页复查
+import baseline  # noqa: E402
+import reports  # noqa: E402
+import tickets  # noqa: E402
+
+mdb.set_meta(conn, "baseline:s0", json.dumps({"ok": 1, "ts": NOW, "findings": [{"lv": "crit"}, {"lv": "warn"}, {"lv": "warn"}, {"bad": 1}, "x"]}))
+conn.commit()
+try:
+    _t, _lines, _d = reports.build()
+    check("周报：基线记录缺 summary 时按 findings 现算，不再报错", any("严重 1 项、警告 2 项" in x for x in _lines), [x for x in _lines if "安全基线" in x])
+except Exception as e:  # noqa: BLE001
+    check("周报：基线记录缺 summary 时按 findings 现算，不再报错", False, repr(e))
+
+tickets.ensure_schema(conn)
+for i, (st, tgt, title) in enumerate((("new", "s0", "磁盘 100%满"), ("new", "s-other", "别组的"), ("processing", "", "通用 a_b"))):
+    conn.execute("INSERT INTO tickets(no,title,priority,status,category,source,target,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                 ("INC-20261222-%03d" % (i + 1), title, "P3", st, "incident", "manual", tgt, NOW, NOW))
+conn.commit()
+
+
+class _Scope:
+    everything = False
+    strict = False
+
+
+cnt = tickets.counts(conn, _Scope(), {"s0"})
+check("工单状态计数按可见范围（看不到的对象不计入）", cnt.get("new") == 1 and cnt.get("processing") == 1, cnt)
+check("平台管理员工单计数为全库", tickets.counts(conn).get("new") == 2)
+check("工单搜索 % 按字面匹配", [t["title"] for t in tickets.list_tickets(conn, "all", "100%")] == ["磁盘 100%满"])
+check("工单搜索 _ 按字面匹配", [t["title"] for t in tickets.list_tickets(conn, "all", "a_b")] == ["通用 a_b"])
+
+import ai  # noqa: E402
+for i, st in enumerate(("pending", "done", "rejected", "failed")):
+    conn.execute("INSERT INTO ai_actions(chat_id,username,server_id,command,status,created_at,decided_by,decided_at,kind) VALUES(?,?,?,?,?,?,?,?,?)",
+                 ("c1", "admin", "s0", "uptime %d" % i, st, NOW - 60, "" if st == "pending" else "admin", 0 if st == "pending" else NOW, "cmd"))
+conn.commit()
+hist = ai.decided_list(conn, "admin")
+check("待审批处理记录：列出已处理、不含待确认", sorted(h["status"] for h in hist) == ["done", "failed", "rejected"], [h["status"] for h in hist])
+check("待审批处理记录：带处理人和结果文字", all(h["decided_by"] == "admin" and h["status_label"] for h in hist))
+check("处理记录接口已注册", '"/api/ai/decided"' in src("webapp.py") and "loadApHist" in src("static/ai.js"))
+
+app = src("static/app.js")
+check("复制统一入口带兜底并导出", "async function copyText(text, okMsg)" in app and "copyManual(text)" in app and "AuthError, copyText," in app)
+_raw = [f for f in ("static/admin.js", "static/agent.js", "static/tickets.js", "static/bigscreen.js", "static/authcfg.js", "static/opsadmin.js", "static/upload.js")
+        if "navigator.clipboard.writeText" in src(f)]
+check("各页面不再各自直接调用剪贴板接口", not _raw, _raw)
+adm = src("static/admin.js")
+check("监控对象：搜索、筛选与批量操作", all(k in adm for k in ('id="srvQ"', 'id="srvSt"', 'id="srvCt"', 'data-bulk="disable"', 'data-bulk="group"', "function onServerBulk")))
+check("监控对象：筛选时不显示上下移排序", "const canSort = M.isAdmin() && !filtering;" in adm)
+check("按服务器覆盖：全局默认显示为占位数字，可搜索筛选", "placeholder=\"${d[k][i]}\"" in adm and 'id="ovQ"' in adm and 'value="has"' in adm)
+check("网站：搜索与证书需关注筛选", 'id="siteQ"' in adm and 'value="cert"' in adm)
+dev = src("static/devices.js")
+check("监控模板：搜索筛选、导出、导入", all(k in dev for k in ('id="tplQ"', 'id="tplF"', 'data-act="export"', "async function importTpl")))
+tk = src("static/tickets.js")
+check("工单：导出 CSV 与截断提示", "function exportCsv()" in tk and "只显示前 ${r.limit} 条" in tk and 'placeholder="搜索编号、标题、处理人"' in tk)
+check("工单 SLA 表手机不溢出", 'panel panel-pad table-wrap"><table class="tbl"><thead><tr><th>优先级</th>' in tk and "max-width:120px" in tk)
+up = src("static/upload.js")
+check("上传：目标服务器搜索 / 全选 / 清空", 'id="upSrvQ"' in up and 'id="upSrvAll"' in up and 'id="upSrvNone"' in up)
+
 # ---------------------------------------------------------------- 10. 英文包
 i18n = src("static/i18n.js")
 check("英文包对换行缩进的段落做空白归一", "core.replace(/\\s+/g, ' ')" in i18n)
