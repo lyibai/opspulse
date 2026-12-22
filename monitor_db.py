@@ -35,7 +35,7 @@ SSH_BIN = os.environ.get("MONITOR_SSH", "/usr/bin/ssh")
 SSH_CTL_DIR = os.environ.get("MONITOR_SSH_CTL") or os.path.join(os.path.dirname(KNOWN_HOSTS) or "/tmp", "monitor-cm")
 SSH_KEYGEN = os.environ.get("MONITOR_SSH_KEYGEN", "/usr/bin/ssh-keygen")
 
-VERSION = "2.52.0"
+VERSION = "2.52.1"
 RETENTION_DAYS = 30
 AUDIT_RETENTION_DAYS = 180
 ROLES = ("admin", "viewer")
@@ -1410,9 +1410,12 @@ def ssh_cmd(server, remote_cmd, use_key=True, strict=True, timeout=15, reuse=0):
 
 def run(argv, timeout=60, env=None, stdin_devnull=True, new_session=False, input=None):
     """input (1.6.7): bytes written to stdin, e.g. a script with secrets that must not appear in any argv."""
-    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL if stdin_devnull else None,
-                         env=env, start_new_session=new_session)
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL if stdin_devnull else None,
+                             env=env, start_new_session=new_session)
+    except OSError as e:                                 # 2.52.1：程序未安装（如 ssh-keygen）时按返回码报告，不让页面 500
+        return 127, "", "%s: %s" % (argv[0] if argv else "", e.strerror or e)
     try:
         out, err = p.communicate(input=input, timeout=timeout)
     except subprocess.TimeoutExpired:

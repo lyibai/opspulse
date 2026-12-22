@@ -23,10 +23,12 @@ import time
 import aiops
 import alerts
 import baseline
+import branding
 import groups as grp
 import history
 import logstore
 import monitor_db as mdb
+import rollup
 import sites as sitesmod
 import slo
 
@@ -54,7 +56,7 @@ DEFAULT_SCHEDULE = {"freq": "weekly", "weekday": 0, "hour": 9, "day": 1}
 DEFAULTS = {"name": "", "enabled": 0, "days": 7, "groups": [], "components": ["summary", "servers", "sites", "alerts"],
             "recipients": [], "schedule": dict(DEFAULT_SCHEDULE), "formats": ["pdf", "csv"]}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-DEFAULT_TAG = "服务器监控"          # 通知标题前缀；品牌里改了标签时由 alerts.tag_title 替换
+DEFAULT_TAG = branding.DEFAULTS["notify_tag"]   # 通知标题前缀；品牌里改了标签时由 alerts.tag_title 替换（2.52.1：随产品线默认标签）
 LEVEL_LABEL = {"fatal": "严重", "error": "错误", "warn": "警告", "warning": "警告", "info": "信息", "debug": "调试"}
 
 
@@ -108,7 +110,11 @@ def list_defs(conn, tenant_id=None):
 
 def get_def(conn, rid):
     ensure_schema(conn)
-    r = conn.execute("SELECT * FROM report_defs WHERE id=?", (int(rid),)).fetchone()
+    try:
+        rid = int(rid)
+    except (TypeError, ValueError):                     # 2.52.1：接口传入非数字 ID 时按“不存在”处理，不再 500
+        return None
+    r = conn.execute("SELECT * FROM report_defs WHERE id=?", (rid,)).fetchone()
     return _row(r) if r else None
 
 
@@ -287,37 +293,31 @@ def _num(v, unit="%", digits=0):
 
 # ------------------------------------------------------------------ 数据块
 def _server_stats(conn, ctx):
+    """2.52.1: 可用率与峰值读 rollup 汇总（与运行分析页同一来源；未汇总的部分 rollup 自动读原始数据），
+    一年范围也不用逐条解析快照；告警次数一次分组查询。"""
     if "server_stats" in ctx:
         return ctx["server_stats"]
+    ids = [s["id"] for s in ctx["servers"]]
+    per = rollup.summary_raw(conn, "s", ids, ctx["since"], ctx["now"], ctx["now"], None)[0] if ids else {}
+    fired = {r["server_id"]: int(r["c"]) for r in conn.execute(
+        "SELECT server_id, COUNT(*) AS c FROM alert_events WHERE ts>=? AND kind='fire' GROUP BY server_id",
+        (ctx["since"],)).fetchall()}
     out = []
     for s in ctx["servers"]:
-        rows = conn.execute("SELECT ok, m, CASE WHEN m IS NULL THEN data END AS data FROM snapshots "
-                            "WHERE server_id=? AND ts>=? ORDER BY ts", (s["id"], ctx["since"])).fetchall()
-        n = len(rows)
-        ok = sum(1 for r in rows if r["ok"])
-        cpu = mem = disk = 0.0
-        for r in rows:
-            if not r["ok"] or not (r["m"] or r["data"]):
-                continue
-            try:
-                d = json.loads(r["m"] or r["data"])
-            except ValueError:
-                continue
-            cpu = max(cpu, float(d.get("cpu_pct") or 0))
-            mem = max(mem, float(d.get("mem_pct") or 0))
-            if d.get("disk_max") is not None:
-                disk = max(disk, float(d["disk_max"]))
-            for dk in d.get("disks") or []:
-                try:
-                    disk = max(disk, float(str(dk.get("pct", "0")).rstrip("%")))
-                except ValueError:
-                    pass
-        fired = conn.execute("SELECT COUNT(*) FROM alert_events WHERE server_id=? AND ts>=? AND kind='fire'",
-                             (s["id"], ctx["since"])).fetchone()[0]
-        out.append({"id": s["id"], "name": s["name"], "checks": n, "ok": ok,
-                    "availability": round(100.0 * ok / n, 2) if n else None,
-                    "cpu_max": cpu, "mem_max": mem, "disk_max": disk, "alerts": int(fired)})
+        r = per.get(str(s["id"])) or {"n": 0, "av": None, "v": {}}
+        v = r.get("v") or {}
+
+        def peak(f):
+            x = v.get(f)
+            return float(x[1]) if x and x[1] is not None else 0.0
+        n = int(r.get("n") or 0)
+        out.append({"id": s["id"], "name": s["name"], "checks": n,
+                    "ok": int(r.get("ok") or 0),
+                    "availability": round(float(r["av"]), 2) if r.get("av") is not None else None,
+                    "cpu_max": peak("cpu_pct"), "mem_max": peak("mem_pct"),
+                    "disk_max": max(peak("disk_max"), peak("disk_pct")), "alerts": fired.get(s["id"], 0)})
     ctx["server_stats"] = out
+    ctx["fired_by_target"] = fired
     return out
 
 
@@ -341,7 +341,9 @@ def _b_summary(conn, ctx):
     st = _site_stats(conn, ctx)
     checks = sum(x["checks"] for x in ss)
     ok = sum(x["ok"] for x in ss)
-    fired = sum(x["alerts"] for x in ss)
+    fired = sum(x["alerts"] for x in ss) + sum(
+        c for t, c in (ctx.get("fired_by_target") or {}).items()
+        if t.startswith("site:") and t[5:].isdigit() and int(t[5:]) in ctx["site_ids"])
     unacked = 0
     for r in conn.execute("SELECT server_id FROM alert_state WHERE ack_at=0").fetchall():
         if grp.target_visible(r["server_id"], ctx["server_ids"], ctx["site_ids"]):
@@ -498,6 +500,14 @@ BUILDERS = {"summary": _b_summary, "servers": _b_servers, "sites": _b_sites, "al
             "ai": _b_ai, "security": _b_security, "logs": _b_logs, "maintenance": _b_maintenance}
 
 
+def brand_name(conn):
+    """2.52.1：PDF / 打印页署名用品牌设置里的平台名称，未设置时用产品默认名称。"""
+    try:
+        return branding.load(conn).get("name") or branding.DEFAULTS["name"]
+    except Exception:
+        return branding.DEFAULTS["name"]
+
+
 def render(conn, d, now=None):
     """渲染一份报表；返回 {title, period, sections, generated_at, days, scope}，供 CSV / PDF / HTML / 通知共用。"""
     now = int(now or time.time())
@@ -523,7 +533,7 @@ def render(conn, d, now=None):
             sections.append(sec)
     title = "%s｜%s – %s" % (d["name"], time.strftime("%Y-%m-%d", time.localtime(since)),
                             time.strftime("%Y-%m-%d", time.localtime(now)))
-    return {"title": title, "generated_at": now, "days": int(d["days"]),
+    return {"title": title, "generated_at": now, "days": int(d["days"]), "brand": brand_name(conn),
             "period": {"start": since, "end": now, "days": int(d["days"])},
             "scope": {"servers": len(ctx["server_ids"]), "sites": len(ctx["site_ids"]),
                       "groups": d.get("groups") or []},
@@ -599,8 +609,9 @@ HTML_HEAD = """<!DOCTYPE html>
 """
 
 
-def html_bytes(result, brand="服务器监控"):
+def html_bytes(result, brand=None):
     """打印页：A4 版式，浏览器「打印 / 另存为 PDF」。这不是服务端 PDF，页面上会写明。"""
+    brand = brand or result.get("brand") or branding.DEFAULTS["name"]
     parts = [HTML_HEAD % {"title": _esc(result["title"])}]
     parts.append('<div class="hint">这一页是打印版式：用浏览器「打印」（Ctrl/Cmd + P）选择“另存为 PDF”即可得到 PDF 文件。'
                  '服务端 PDF 导出见同一份报表的「导出 PDF」按钮。</div>')
@@ -690,7 +701,7 @@ def send(conn, d, result, only=None):
     except Exception as e:
         _record(conn, d["id"], "failed", "附件生成失败：%s" % e)
         raise RuntimeError("附件生成失败：%s" % e)
-    # 标题沿用「【服务器监控】…」的写法，alerts.send 会按品牌设置替换其中的标签
+    # 标题以「【默认标签】…」开头，alerts.send 会按品牌设置替换其中的标签
     return alerts.send(ncfg, "【%s】%s" % (DEFAULT_TAG, result["title"]), lines, stamp, only=only,
                        attachments=atts)
 

@@ -127,9 +127,16 @@ def delete(conn, tid):
     return n
 
 
-def _avail(conn, kind, obj, start, end, now, cfg):
+def _avail(conn, kind, obj, start, end, now, cfg, cache=None, objs=None):
+    """2.52.1：传入 cache / objs 时同一类型、同一时间窗的所有 SLO 对象一次查完（原来每个目标单独查 4 次）。"""
     try:
-        summ = rollup.summary(conn, kind, [obj], start, end, now, cfg).get(obj) or {}
+        if cache is None:
+            summ = rollup.summary(conn, kind, [obj], start, end, now, cfg).get(obj) or {}
+        else:
+            key = (kind, start, end)
+            if key not in cache:
+                cache[key] = rollup.summary(conn, kind, sorted(objs.get(kind) or [obj]), start, end, now, cfg)
+            summ = cache[key].get(obj) or {}
     except Exception:
         return None, 0
     return summ.get("av"), int(summ.get("n") or 0)
@@ -142,11 +149,14 @@ def evaluate(conn, now=None, targets=None):
     cfg = storage.current(conn)
     rows = targets if targets is not None else list_targets(conn, enabled_only=True)
     out = []
+    cache, objs = {}, {}
+    for t in rows:
+        objs.setdefault(t["kind"], set()).add(str(t["obj"]))
     for t in rows:
         objective = float(t["objective"])
         allowed = (100.0 - objective) / 100.0
         start = now - int(t["window_days"]) * 86400
-        av, n = _avail(conn, t["kind"], str(t["obj"]), start, now, now, cfg)
+        av, n = _avail(conn, t["kind"], str(t["obj"]), start, now, now, cfg, cache, objs)
         item = {"id": t["id"], "name": t["name"], "kind": t["kind"], "kind_label": KINDS.get(t["kind"], t["kind"]),
                 "obj": t["obj"], "objective": objective, "window_days": int(t["window_days"]),
                 "samples": n, "availability": av, "budget_total": round(100.0, 2),
@@ -163,7 +173,7 @@ def evaluate(conn, now=None, targets=None):
         item["remaining"] = round(remaining, 2)
         worst = 0.0
         for label, span in BURN_WINDOWS:
-            av_w, n_w = _avail(conn, t["kind"], str(t["obj"]), now - span, now, now, cfg)
+            av_w, n_w = _avail(conn, t["kind"], str(t["obj"]), now - span, now, now, cfg, cache, objs)
             if av_w is None or not n_w:
                 item["burns"][label] = None
                 continue

@@ -63,6 +63,7 @@ function tr(s){
   if(hit !== undefined) return hit;
   const lead = s.match(/^\s*/)[0], trail = s.match(/\s*$/)[0], core = s.trim();
   let r = D[core];
+  if(r === undefined && /\s{2,}|\n/.test(core)) r = D[core.replace(/\s+/g, ' ')];   // 2.52.1：HTML 里换行缩进的长段落
   if(r === undefined){
     for(const t of TPL){ const m = core.match(t.re); if(m){ r = fill(t, m); break; } }
   }

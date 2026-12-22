@@ -1104,7 +1104,8 @@ def _notify(conn, profile, diff, changes):
             lines.append("%s %s（%s）" % ({"new": "＋", "gone": "－", "changed": "△"}[kind], h.get("host", ""), detail))
         if len(changes) > 8:
             lines.append("……共 %d 项，请登录查看" % len(changes))
-        alerts.send(ncfg, "【服务器监控】内网扫描发现变化：" + profile["name"], lines,
+        import branding
+        alerts.send(ncfg, "【%s】内网扫描发现变化：%s" % (branding.DEFAULTS["notify_tag"], profile["name"]), lines,
                     time.strftime("%Y-%m-%d %H:%M %Z"))
     except Exception:
         pass

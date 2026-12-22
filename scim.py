@@ -14,6 +14,7 @@
 明确不做：批量 Bulk、复杂 filter、跨资源事务、Me 端点。
 """
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -34,6 +35,7 @@ GROUP_EXTENSION = "urn:ops:params:scim:schemas:extension:monitor:2.0:Group"
 GROUP_EXTENSION_SCHEMA = GROUP_EXTENSION
 FILTER_RE = re.compile(r'^\s*(userName|displayName)\s+eq\s+"([^"]{1,128})"\s*$', re.I)
 META_KEY = "scim_tokens"
+LAST_USED_EVERY = 300                # 2.52.1：令牌最近使用时间最多 5 分钟写一次
 
 
 class ScimError(Exception):
@@ -92,24 +94,27 @@ def token_name(authorization):
     digest = hashlib.sha256(tok.encode("utf-8")).hexdigest()
     conn = mdb.connect()
     try:
-        ts = _tokens(conn)
         now = int(time.time())
-        for name, t in ts.items():
-            if t.get("sha256") != digest:
+        for name, t in _tokens(conn).items():
+            if not isinstance(t, dict) or not hmac.compare_digest(str(t.get("sha256") or ""), digest):
                 continue
             expires = _expires_at(t)
-            if expires is not None and now >= expires:
-                if t.get("enabled", 1):
-                    ts[name] = dict(t, enabled=0)     # 持久化拒绝状态；轮换时可重新启用
-                    mdb.set_meta(conn, META_KEY, json.dumps(ts, ensure_ascii=False))
-                    conn.commit()
-                return ""
+            expired = expires is not None and now >= expires
             if not t.get("enabled", 1):
                 return ""
-            ts[name] = dict(t, last_used=now)
-            mdb.set_meta(conn, META_KEY, json.dumps(ts, ensure_ascii=False))
-            conn.commit()
-            return name
+            if expired or now - int(t.get("last_used") or 0) >= LAST_USED_EVERY:
+                # 2.52.1：写回前重新读取，只改这一个令牌（原来写回整份旧副本，会把同时删除 / 轮换的令牌写回去）；
+                # 最近使用时间最多 5 分钟写一次
+                fresh = _tokens(conn)
+                cur = fresh.get(name)
+                if isinstance(cur, dict) and cur.get("sha256") == t.get("sha256"):
+                    if expired:
+                        cur["enabled"] = 0                # 持久化拒绝状态；轮换时可重新启用
+                    else:
+                        cur["last_used"] = now
+                    mdb.set_meta(conn, META_KEY, json.dumps(fresh, ensure_ascii=False))
+                    conn.commit()
+            return "" if expired else name
     finally:
         conn.close()
     return ""

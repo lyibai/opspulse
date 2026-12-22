@@ -3670,7 +3670,7 @@ M.views.restore = {
             <p class="muted" style="font-size:13px;margin:0 0 6px">回答一个问题：<b>这份备份真能恢复吗？</b>备份文件来自 backups 目录（升级前自动备份）。
               预检只读：数据库完整性、表结构、vault.key 配套（实际解密验证）、磁盘空间。</p>
             <p class="muted" style="font-size:12px;margin:0 0 10px">演练会把备份复制到隔离目录，配上 vault.key 后在副本上再验证一遍，并生成可归档的报告；
-              <b>不修改生产数据库与 vault.key</b>。预检有必需项失败时不会继续，并写明缺什么。</p>
+              <b>不修改生产数据库与 vault.key</b>。预检有必需项失败时不会继续，并写明缺什么。校验完立即删除钥匙副本，只保留最近 2 次演练的数据库副本，报告全部保留。</p>
             <div class="row3">
               <div class="field"><label for="rsBackup">选择备份</label><select class="input" id="rsBackup"></select></div>
               <div class="field"><label for="rsKey">vault.key（可选）</label><input class="input mono" id="rsKey" type="password" autocomplete="off">

@@ -380,7 +380,7 @@ def summary_raw(conn, kind, ids, start, end, now, cfg):
         c[1] += a.ok
     out = {}
     for obj, a in per.items():
-        out[obj] = {"n": a.n, "av": round(100.0 * a.ok / a.n, 3) if a.n else None, "v": a.values()}
+        out[obj] = {"n": a.n, "ok": a.ok, "av": round(100.0 * a.ok / a.n, 3) if a.n else None, "v": a.values()}
     return out, pday
 
 
