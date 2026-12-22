@@ -9,6 +9,7 @@ maintenance   windows during which alerts are still recorded but not notified (a
               target = a server id, "site:<id>", or "*" for everything.
 """
 import csv
+import re
 import io
 import time
 
@@ -63,9 +64,9 @@ def audit_search(conn, filters, now=None, tenant_id=None):
         now = int(now or time.time())
         where.append("ts>=?")
         params.append(now - filters["days"] * 86400)
-    if filters["q"]:
-        like = "%" + filters["q"] + "%"
-        where.append("(username LIKE ? OR ip LIKE ? OR action LIKE ? OR target LIKE ? OR detail LIKE ?)")
+    if filters["q"]:                                                   # 2.52.1：% _ 按字面匹配
+        like = "%" + filters["q"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(" + " OR ".join("%s LIKE ? ESCAPE '\\'" % c for c in ("username", "ip", "action", "target", "detail")) + ")")
         params.extend([like] * 5)
     if filters["username"]:
         where.append("username=?")
@@ -84,11 +85,46 @@ def audit_search(conn, filters, now=None, tenant_id=None):
     return rows, total
 
 
+_NUM = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?%?$")
+
+
 def _csv_cell(value):
+    """防 CSV 公式注入：以 = + - @ 制表符 回车开头的文字前加 '（2.52.1：纯数字如 -3.5、+12% 不加，免得数值变文本）。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
     text = "" if value is None else str(value)
-    if text.lstrip().startswith(("=", "+", "-", "@")):
+    s = text.lstrip(" ")
+    if s[:1] in ("=", "+", "-", "@", "\t", "\r") and not _NUM.match(s.strip()):
         return "'" + text
     return text
+
+
+def csv_row(values):
+    return [_csv_cell(v) for v in values]
+
+
+_FACETS = {}
+
+
+def audit_facets(conn, tenant_id=None, limit=300, days=180, ttl=60):
+    """2.52.1：操作日志筛选下拉用的账号与操作类型（按次数从多到少）。
+    只统计近 days 天（走 ts 索引），结果缓存 ttl 秒，日志很大时也不拖慢页面。"""
+    now = time.time()
+    hit = _FACETS.get(tenant_id)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    where, p = ["ts>=?"], [int(now) - days * 86400]
+    if tenant_id is not None:
+        where.append("tenant_id=?")
+        p.append(int(tenant_id))
+    cond = "WHERE " + " AND ".join(where)
+    users = [r[0] for r in conn.execute("SELECT username FROM audit_log %s GROUP BY username ORDER BY COUNT(*) DESC LIMIT %d" % (cond, limit), p) if r[0]]
+    actions = [r[0] for r in conn.execute("SELECT action FROM audit_log %s GROUP BY action ORDER BY COUNT(*) DESC LIMIT %d" % (cond, limit), p) if r[0]]
+    out = {"users": sorted(users), "actions": actions}
+    if len(_FACETS) > 200:
+        _FACETS.clear()
+    _FACETS[tenant_id] = (now, out)
+    return out
 
 
 def audit_csv(rows):

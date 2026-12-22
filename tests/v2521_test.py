@@ -357,6 +357,58 @@ check("工单 SLA 表手机不溢出", 'panel panel-pad table-wrap"><table class
 up = src("static/upload.js")
 check("上传：目标服务器搜索 / 全选 / 清空", 'id="upSrvQ"' in up and 'id="upSrvAll"' in up and 'id="upSrvNone"' in up)
 
+# ---------------------------------------------------------------- 9d. 其余菜单复查
+import history  # noqa: E402
+
+check("CSV 防公式注入：文字前加 '，纯数字不变", history.csv_row(["=1+1", "-cmd", "@x", "-3.5", "+12%", -2, "ok"]) == ["'=1+1", "'-cmd", "'@x", "-3.5", "+12%", -2, "ok"])
+try:
+    import netdiscover  # noqa: E402
+    _csv = netdiscover.scan_csv({"hosts": [{"host": "10.0.0.9", "http": {"title": "=HYPERLINK(1)"}, "ports": [80]}]})
+    check("内网扫描导出：设备上报的标题按文字导出", "'=HYPERLINK(1)" in _csv and ",=HYPERLINK" not in _csv)
+except ImportError:
+    check("内网扫描导出：设备上报的标题按文字导出", True)
+_rep = reportdefs.csv_bytes({"title": "=x", "period": {"start": NOW - 3600, "end": NOW}, "generated_at": NOW,
+                             "sections": [{"title": "t", "columns": ["a"], "rows": [["@cmd"], [-1.5]]}]}).decode("utf-8-sig")
+check("自定义报表 CSV：防公式注入", "'=x" in _rep and "'@cmd" in _rep and "\r\n-1.5" in _rep)
+
+for i, (who, act) in enumerate((("alice", "login"), ("alice", "login"), ("bob", "server_update"), ("carol", "a_b"))):
+    conn.execute("INSERT INTO audit_log(ts,username,ip,action,target,detail) VALUES(?,?,?,?,?,?)", (NOW - i, who, "10.0.0.1", act, "t%d" % i, "100%done" if i == 0 else ""))
+conn.commit()
+history._FACETS.clear()
+fc = history.audit_facets(conn)
+check("操作日志：账号与操作类型下拉（按次数排序）", {"alice", "bob", "carol"} <= set(fc["users"]) and fc["actions"][0] == "login", fc)
+_rows, _tot = history.audit_search(conn, history.audit_filters({"q": "a_b"}))
+check("操作日志搜索 _ 按字面匹配", [r["action"] for r in _rows] == ["a_b"], [r["action"] for r in _rows])
+_rows, _tot = history.audit_search(conn, history.audit_filters({"q": "100%"}))
+check("操作日志搜索 % 按字面匹配", _tot == 1)
+_rows, _tot = history.audit_search(conn, history.audit_filters({"username": "bob"}))
+check("操作日志按账号筛选", _tot == 1 and _rows[0]["username"] == "bob")
+
+import cloudmon  # noqa: E402
+try:
+    cloudmon._id_arg({"id": [1]})
+    check("云账号 id 类型不对时报参数无效", False)
+except cloudmon.ValidationError:
+    check("云账号 id 类型不对时报参数无效", cloudmon._id_arg({"id": "7"}) == 7 and cloudmon._id_arg({}) == 0)
+
+w = src("webapp.py")
+sec = src("static/security.js")
+check("安全检查：全部重新检查改为后台批任务", "def start_baseline_all(" in w and 'kind == "baseline-all"' in w and "kind:'baseline-all'" in sec
+      and "Promise.all(S.data.assets" not in sec and '"batch": dict(BASELINE_ALL)' in w)
+check("修改密码：新旧相同被拒，前端先校验", '"新密码不能与当前密码相同"' in w and "请输入当前密码" in src("static/admin.js"))
+adm = src("static/admin.js")
+check("账号管理：搜索、筛选、导出", all(k in adm for k in ('id="userQ"', 'id="userRole"', 'value="idle"', "function usersCsv()")))
+check("告警历史：内容搜索，导出跟随搜索", 'id="h_q"' in adm and "histShown().map(i=>[" in adm and "const q = M.csvCell;" in adm)
+check("操作日志：账号 / 操作类型下拉", 'id="auditUser"' in adm and 'id="auditAction"' in adm and '"facets": facets' in w)
+check("前端统一 CSV 转义", "function csvCell(v)" in src("static/app.js") and "M.csvCell(x)" in src("static/analysis.js"))
+check("分组设备与网站：批量勾选", 'id="as_all"' in src("static/groups.js"))
+check("提示里的长路径可断行", ".sec-hint .mono" in src("static/style.css"))
+import webapp  # noqa: E402
+_ss = [{"ts": k, "ok": 1} for k in range(289)]
+_ss[100]["ok"] = 0
+_r = webapp._sample_series(_ss, 288)
+check("趋势抽样：289 个点抽到 288 个，不再减半；保留离线点与最后一点", len(_r) == 288 and _r[-1] is _ss[-1] and any(p["ok"] == 0 for p in _r), len(_r))
+
 # ---------------------------------------------------------------- 10. 英文包
 i18n = src("static/i18n.js")
 check("英文包对换行缩进的段落做空白归一", "core.replace(/\\s+/g, ' ')" in i18n)

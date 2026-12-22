@@ -160,7 +160,7 @@ function renderApHist(){
 }
 function apHistCsv(){
   const rows = apHistRows(); if(!rows.length) return M.toast('没有可导出的记录', 'err');
-  const cell = v=>{ let s = String(v == null ? '' : v); if(/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const cell = M.csvCell;
   const lines = [['处理时间', '类型', '内容', '对象', '发起人', '处理人', '结果', '输出摘要'].map(cell).join(',')]
     .concat(rows.map(r=>[r.ts ? M.fmtFull(r.ts) : '', r.type, r.what, r.target, r.owner, r.by, r.label, r.out].map(cell).join(',')));
   const a = document.createElement('a');
