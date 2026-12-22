@@ -59,6 +59,10 @@ Versions are released together for the three actively maintained product lines: 
   云账号与云模板：`id` 类型不对时返回 400，不再报服务器内部错误；安全检查提示里的长路径可自动换行。
 - Trend charts: down-sampling now returns exactly the requested number of points. Before, a series slightly over the limit (such as 289 five-minute buckets for 24 hours) was halved.
   趋势图：抽样正好返回所需点数；之前点数略超上限（如 24 小时 5 分钟桶因首尾不对齐得到 289 个）时会减半。
+- English interface: the sidebar group "系统" shows "System" instead of "OS" (new `data-en` attribute for context-specific wording), and the "使用说明" menu item has an English label.
+  英文界面：侧栏分组“系统”不再显示为“OS”（新增 `data-en` 指定写法），“使用说明”菜单补英文。
+- Documentation: the user guide now covers Pending approval, Log search, Traces & APM, Cloud, Monitoring Agent, Runtime & intelligence, Configuration as code, Custom reports, Restore drill, High availability, tenants and SCIM, with the current sidebar; the installation guide adds OTLP gRPC and the high-availability standby; the older top-level Chinese documents now point to `docs/zh/`. Added GitHub issue / pull request templates and automated checks; removed a stray `.gitignore.rej`.
+  文档：使用说明补齐待审批、日志检索、调用链与 APM、云资源、监控 Agent、运行与智能、配置即代码、自定义报表、恢复演练、高可用、租户与 SCIM，侧栏说明改为当前菜单；安装部署补充 OTLP gRPC 与高可用备机；`docs/` 下旧的中文文档改为指向 `docs/zh/`。新增 GitHub 问题 / 合并请求模板与自动检查；删除误提交的 `.gitignore.rej`。
 - No database or configuration change. Added `tests/v2521_test.py`.
   无数据库与配置变更；新增 `tests/v2521_test.py`。
 

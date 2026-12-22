@@ -280,6 +280,34 @@ Node settings (`/etc/opspulse-node/node.env`): `OPSPULSE_SPOOL_DAYS` (7), `OPSPU
 
 For objects behind a switch, firewall or link (Scale 1000 and 5000), set "Upstream device" on each object: a failure upstream then sends one alert.
 
+## 6a. Optional components
+
+### OTLP gRPC
+
+Traces & APM accept OTLP/HTTP JSON at `/v1/traces` and `/v1/metrics` over HTTPS with nothing extra to install. For a standard OTLP gRPC service, run from the repository or the extracted release package (`deploy/` is not in the install folder):
+
+```bash
+python3 -m pip install -r deploy/requirements-otlp.txt
+sudo cp deploy/monitor-otlp-grpc.service /etc/systemd/system/monitor-otlp-grpc.service
+# If the install folder is not /opt/opspulse, or --instance was used, edit WorkingDirectory, EnvironmentFile and ExecStart first
+sudo systemctl daemon-reload && sudo systemctl enable --now monitor-otlp-grpc
+```
+
+It listens on `127.0.0.1:4317` only and uses the same trace tokens as HTTP ingestion. For remote senders put an Nginx gRPC proxy or firewall rules in front of it and set `MONITOR_OTLP_GRPC_TLS_CERT` and `MONITOR_OTLP_GRPC_TLS_KEY` in `/etc/opspulse/monitor.env`; never expose port 4317 without TLS to the internet.
+
+### High-availability standby
+
+Primary and standby must use the same PostgreSQL or MySQL database (see "Choosing a database" in [Upgrade, backup and restore](upgrade.md)), and the standby must already have the platform installed in the same folder. Keep the database URL in a file with permission 600 on the machine you run the tool from, never on the command line:
+
+```bash
+python3 tools/ha_join.py plan  --node standby-b --install-dir /opt/opspulse \
+  --primary ops@10.0.0.1 --standby ops@10.0.0.2 --db-url-file /secure/path/monitor-db.env
+python3 tools/ha_join.py apply --node standby-b --install-dir /opt/opspulse \
+  --primary ops@10.0.0.1 --standby ops@10.0.0.2 --db-url-file /secure/path/monitor-db.env --yes
+```
+
+`plan` only prints the steps and connects to nothing; `apply` writes the environment file over SSH, upgrades the standby with the installer and checks its services. Afterwards see node roles, heartbeats and takeovers under "System → High availability". Database high availability, web load balancing and real failover drills must be designed for your own environment; the tool does not build a standby from an empty machine.
+
 ## 7. Preparing monitored systems
 
 "OpsPulse IP" below is the public IP of the OpsPulse server (or the probe / jump host IP for internal devices). Try any change on one device first.

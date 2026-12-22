@@ -6,7 +6,7 @@
  *   2) 带数字 / 名称的句子按模板匹配（%s %d）
  *   3) 仍未匹配的，按词典中的短语逐段替换；整句不能全部译出时保留中文原文
  * 新渲染的内容由 MutationObserver 自动翻译，所以 app.js / admin.js 不需要逐处改动。
- * 不翻译：终端、日志 / 代码块（pre、code、.mono）、AI 回答正文、标了 data-i18n-skip 的元素。
+ * 不翻译：终端、日志 / 代码块（pre、code、.mono）、AI 回答正文、标了 data-i18n-skip 的元素；写了 data-en 的元素直接用其中的英文。
  * 语言保存在浏览器（localStorage）和账号上（/api/me/lang）。
  * ===================================================================== */
 (function(){
@@ -81,6 +81,9 @@ const SKIP = 'script,style,pre,code,textarea,.mono,.xterm,.term-wrap,[data-i18n-
 function skipped(el){ return !!(el && el.closest && el.closest(SKIP)); }
 function doText(n){
   const v = n.nodeValue;
+  // 2.52.1：同一个中文词在不同位置译法不同时（如侧栏分组“系统”与表格列“系统 / OS”），父元素写 data-en 指定英文
+  const p = n.parentElement;
+  if(p && p.dataset && p.dataset.en && v && CJK.test(v)){ n.nodeValue = p.dataset.en; return; }
   if(!v || !CJK.test(v) || skipped(n.parentElement)) return;
   const r = tr(v);
   if(r !== v) n.nodeValue = r;

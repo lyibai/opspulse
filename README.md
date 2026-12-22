@@ -119,6 +119,17 @@ The monitoring platform already knows every machine you have, so security checks
 
 ![Security checks](docs/images/en-security.webp)
 
+## Other capabilities for running operations
+
+- **Logs and traces**: logs from applications and agents, searchable by source, level and keyword with keyword alerts; OpenTelemetry ingestion (OTLP/HTTP, optional gRPC) with error rate, P95 / P99, slow operations and a dependency map; logs and traces link through `trace_id`;
+- **SLO and error budget**: target availability per object with remaining budget and burn rate;
+- **Tickets, on-call and approvals**: P1–P4 with SLAs, tickets from alerts, on-call rota; changes proposed by AI and external agents wait under "Pending approval", with a searchable, exportable decision history;
+- **Configuration as code and reports**: export monitored objects, thresholds, notifications, big screens and more as JSON (no secrets) and preview differences before import; scheduled custom reports as CSV / PDF;
+- **Restore drills and high availability**: verify in an isolated folder that a backup restores, with a report; multiple web replicas and active / standby collectors with automatic takeover;
+- **Multi-tenancy and provisioning**: tenants isolate objects, accounts, alerts and reports with quotas; SCIM 2.0 syncs accounts and groups from your IdP.
+
+See the [user guide](docs/en/user-guide.md) for each feature.
+
 ## Your data stays in your hands
 
 An operations platform holds the keys to every server, so security comes first:
@@ -181,6 +192,8 @@ Website monitoring is unlimited in every edition. Start with the five machines y
 | Upgrade, backup and recovery | [upgrade](docs/en/upgrade.md) | [upgrade](docs/zh/upgrade.md) |
 | User guide | [user-guide](docs/en/user-guide.md) | [user-guide](docs/zh/user-guide.md) |
 | AI integration (MCP / REST / skill) | [ai-integration](docs/en/ai-integration.md) | [ai-integration](docs/zh/ai-integration.md) |
+| Monitoring Agent | | [Agent接入](docs/Agent接入.md) |
+| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) · [tests](tests/README.md) | |
 | Licensing | [licensing](docs/en/licensing.md) | [licensing](docs/zh/licensing.md) |
 | Security and privacy | [security-privacy](docs/en/security-privacy.md) | [security-privacy](docs/zh/security-privacy.md) |
 | Support | [support](docs/en/support.md) | [support](docs/zh/support.md) |

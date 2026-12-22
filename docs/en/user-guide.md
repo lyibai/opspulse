@@ -26,7 +26,14 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 
 ## 2. Interface
 
-- **Sidebar** (1.3.1): grouped by purpose — Overview (overview, alert history & maintenance), Monitoring (monitored objects, websites & certificates, templates, alerts & notifications), Operations (terminal, file upload), Access & security (security, groups & permissions, accounts, AI access), Logs (audit log), System (AI assistant, system settings, my settings). Items and groups you cannot use are hidden. Ctrl+B collapses or expands it (remembered).
+- **Sidebar**: six groups by purpose —
+  - Overview: Overview, AI Ops, Digital twin (with big screens), Analysis, Alert history & maintenance;
+  - Monitoring: Monitored objects, Cloud, Websites & certificates, Monitoring Agent, Monitoring templates, Alerts & notifications, Runtime & intelligence;
+  - Operations: Terminal, Pending approval, Tickets & On-call, File upload;
+  - Access & security: Security checks, Tenant management, Groups & access, Accounts, AI access;
+  - Logs: Log search, Audit log;
+  - System: User guide, AI assistant, Configuration as code, Custom reports, Restore drill, High availability, Traces & APM, System settings, My account.
+  Menus the current account cannot use, and empty groups, are hidden. Ctrl+B collapses or expands the sidebar and is remembered.
 - **Search**: Ctrl+K or `/`; type a server name, IP address, website or page name to jump to it.
 - **Mobile**: bottom navigation bar (Overview, Alerts, AI, Terminal, More).
 - **Group filter**: choose a group at the top of the Overview page; metric cards, alerts, server cards, websites and trends then show that group only (remembered). "Clear" shows everything again.
@@ -46,9 +53,22 @@ The console is bilingual: switch between 中文 and English at the bottom of the
 - **Analysis** (left navigation): pick a period; it is compared with the previous period of the same length. The top row shows overall availability, objects below 99.9%, alerts, mean time to recover (MTTR), mean time to acknowledge (MTTA) and average CPU / memory, each with the change from the previous period. Charts show availability distribution, alerts per hour or per day, resource usage distribution and top CPU / memory / disk peaks. Key findings list objects that need attention (availability below target, high peaks, disks filling up, clear rises, slower websites, frequent alerts, idle resources). Daily availability, alert handling and a group summary follow (click a group to filter). The detail table lists every server / device and website with availability, average and peak CPU / memory / disk, the change from the previous period and alert counts; sort, filter by group, export CSV, and click a row or an object in Key findings for its trend over the same period. When the AI assistant is available, **AI analysis** (top right) writes a report from the same data (conclusion, risks, likely causes, actions, capacity advice) that you can continue in the AI assistant. Group managers and read-only accounts see only their objects.
 - **Big screens**: the "Utilization Trend" and "Network Traffic" widgets can show 7 days, 30 days, 90 days or 1 year.
 
+### 3.1b AI Ops
+
+"Overview → AI Ops": the platform inspects itself by rule and explains problems without waiting for an alert.
+
+- **Findings**: alert storms, repeated alerts, alerts left unacknowledged, capacity deviating from the same hour over the last 7 days, short surges (CPU / memory / disk rising sharply within the configured minutes), disks about to fill, metrics close to their limit, database anomalies, website availability, certificate expiry, collectors and collector nodes, security scores, and device baselines for network devices, firewalls, VPNs, websites and cameras. Each finding shows evidence (current value and threshold), root-cause candidates, suggested actions and a confidence level; confidence is not a conclusion, so confirm with read-only commands first.
+- **Filter**: the default "Open" includes findings not yet taken over and those already acknowledged (including ones handed to AI), matching the "Open" count at the top; "Not taken over" shows only those nobody is handling. You can also filter by type. Group managers see only their own objects; platform-level and collector-node findings are shown to global administrators only.
+- **Handle**: "Acknowledge" (stops repeat reminders), resolve, ignore, or "Create ticket" (the ticket carries the evidence and suggestions, source "AI inspection"). Findings recover automatically when the problem goes away; an ignored finding does not reappear at the next inspection.
+- **Run inspection and AI handling**: inspections run at the interval set in "Runtime & intelligence"; administrators can also click "Run inspection". Select cards and click "AI handle selected": the AI verifies read-only first, then concludes. With "Auto AI handling after scan" on, new findings go to the AI automatically. Commands that change a server still follow the confirmation policy and are not run until confirmed.
+- **Automatic alert investigation**: when enabled, alerts of the selected levels are examined by the AI with read-only tools and the conclusion is sent with the notification; a daily limit applies.
+- **SLO and error budget**: further down the page. Set a target availability and window per object to see availability, budget used and remaining, burn rate and the projected time to exhaustion.
+- **External AI**: tokens from AI access can read findings and SLOs (`get_aiops_findings`, `get_aiops_digest`, `get_slo_status`) with the usual permissions and group visibility.
+
 ### 3.2 Alert history and maintenance
 
-- **Alert history**: start, recovery and duration of each alert; filter by server and severity.
+- **Alert history**: start, recovery and duration of each alert; filter by period, server and severity. The search box matches alert text, object and acknowledging user; the table and "Export CSV" follow the search, while the statistics above still cover the whole period.
+- **Acknowledging alerts**: administrators and group managers can acknowledge active alerts within their management scope and add a handling note. Acknowledgement stops repeat and timeout-escalation notices, but not recovery notices; a severity change requires a new acknowledgement. History keeps the actor, time, elapsed acknowledgement time and note.
 - **Maintenance windows**: create a window (servers and time range) before planned work. No alerts are sent during the window, and security checks can be skipped.
 - **Weekly availability report**: uptime, alert count and resource peaks per server.
 
@@ -122,8 +142,28 @@ The "Digital twin" menu item has two tabs: "Digital twin" and "Big screens" (all
 Operations → **Tickets & On-call**.
 
 - **Tickets**: everyone can create tickets and add notes; the assignee, reporter, group administrators and administrators can change status, priority and assignee. P1–P4 set response and resolution targets (defaults P1 15 min / 4 h, P2 30 min / 8 h, P3 2 h / 1 day, P4 8 h / 3 days); overdue tickets are flagged.
-- **On-call**: shifts with name, role, contact, start and end (blank = open-ended); people on duty appear on the big screens with the ticket they are working on.
+- **On-call**: shifts with name, role, contact, start and end (blank = open-ended); people on duty appear on the big screens with the ticket they are working on. E-mail addresses in their contact details can be included in unacknowledged-alert escalation.
 - **Integration & SLA** (administrators): SLA targets; tickets from alerts (levels and priorities; no duplicates; none during maintenance; untouched tickets resolve when the alert recovers); an inbound API token for service desks (`POST /api/ext/v1/tickets` with `external_id` upsert, `GET ?since=`, `GET/POST /api/ext/v1/tickets/<no or external_id>`, `GET/POST /api/ext/v1/oncall`); an outbound webhook with an optional HMAC-SHA256 signature (`X-Monitor-Signature`) — changes received through the API are not pushed back.
+
+### 3.7 Pending approval
+
+"Operations → Pending approval" collects changes waiting for confirmation from the AI assistant (all conversations) and external AI agents. Check the server, command or configuration before confirming; changing commands run item by item under the approval policy and are written to the audit log; items needing a password or community string are confirmed in the original conversation. "Decision history" below lists confirmed and rejected changes with their results; choose 7 / 30 / 90 days, search and export CSV.
+
+### 3.8 Log search
+
+"Logs → Log search" queries logs sent by applications and servers by source, level, time and keyword, and links to traces through `trace_id` / `span_id` in attributes or message text. Logs are kept apart from metrics, cleaned per source and retention period, and masked before storage (7 days by default; change it under "Ingestion and alert rules").
+
+- **Ingestion**: `POST /api/agent/v1/logs` with header `Authorization: Bearer smk_…` (the token needs "Log ingestion"); the body is an `events` array, each event with `ts`, `source`, `level`, `message` and `attrs`. Write the source as `serverID/app` or `site:siteID/app` so group isolation applies; other sources are visible to administrators only.
+- **Agent collection**: log targets for the Monitoring Agent (absolute file paths, or container names / IDs; include / exclude conditions are regular expressions) are sent with the agent configuration.
+- **Keyword alerts**: rules by source, level and keyword fire through the channels in "Alerts & notifications" when the number of matches within the window reaches the threshold.
+
+### 3.9 Traces and APM
+
+"System → Traces & APM" receives OpenTelemetry data from applications:
+
+- **Ingestion**: create a token under "Ingest tokens & sampling"; set the OpenTelemetry SDK exporter to OTLP/HTTP JSON with endpoint `https://<platform domain>/v1/traces`, and metrics to `/v1/metrics`. OTLP gRPC is available when enabled at installation (see the installation guide). Data is kept for 7 days by default; the service name comes from `service.name`.
+- **Views**: requests, error rate, P50 / P95 / P99 and requests per minute per service; slowest operations (by P95, up to 50); service dependency map (real cross-service calls only); trace list, detail and error analysis; OTLP metrics filtered by service and time range.
+- **Trace alert rules**: thresholds on error count, error rate, P95 or P99 latency per service, sent through the alert channels.
 
 ## 4. Management
 
@@ -139,7 +179,28 @@ Operations → **Tickets & On-call**.
 
 - **Jump host**: for internal servers, set a monitored Linux server that can reach them (account@address:port).
 - **Host key**: recorded on first connection. If it changes, collection stops with a warning; after confirming a legitimate reason (e.g. a rebuild) click "Trust new host key".
+- **Search and bulk actions**: search by name / address and filter by status, type and group above the list; select several objects to enable, disable, switch notifications, change group or test them together.
+- **Add from network scan**: enter ranges (CIDR, last-octet range or single IPs, comma-separated). The platform probes common ports only (no vulnerability scanning, no password guessing), recognises Linux, Windows, network devices, printers and more, and adds them in bulk with the method you choose. For internal networks pick a Linux server on the same subnet as the probe; an SNMP community is needed to recognise switches and firewalls. Save it as a scheduled scan (every 24 hours by default) to record new and missing devices and send a notification.
 - Also available: sort order, disable / enable, test connection, collect now, per-server thresholds, notifications on / off.
+
+### 4.1a Cloud
+
+"Monitoring → Cloud" connects cloud accounts: Alibaba Cloud, Tencent Cloud, Baidu AI Cloud, Volcano Engine, AWS, Azure, Oracle Cloud (OCI), and generic / private clouds through an HTTP API template.
+
+- Add an account with provider, regions and credentials (a read-only sub-account is recommended; credentials are stored encrypted and never shown again) and "Test" before saving.
+- The platform lists cloud servers, databases and other resources with CPU, memory, network, monthly cost and budget. Resources you tick are monitored like any other object in the overview, alerts and reports. If the same machine was already added manually, you choose to replace it or keep both.
+- "Refresh" syncs all regions at once. Stopping or restarting cloud servers always needs confirmation.
+
+### 4.1b Monitoring Agent
+
+For servers where SSH or a read-only account is not an option, install the Monitoring Agent (single file, read-only collection, Linux, Windows and others).
+
+1. Create an enrolment token under "Monitoring → Monitoring Agent": it is shown once, valid for 24 hours and installs one server by default.
+2. Choose the system, copy the command and run it as root / administrator on the target server.
+3. Choose the mode: **push** (the agent reports over HTTPS, buffers locally and resends after an outage) or **pull** (for servers that cannot connect out, the platform fetches once per collection cycle; use it only on trusted networks or VPNs and restrict the source address on the firewall).
+4. On registration the agent appears under "Monitored objects" and behaves like any other server; no report for more than 2 collection cycles shows it offline and raises an alert.
+
+Revoke an active agent's key before deleting it; deleting the monitored object removes the agent record and token too. See [the agent documentation](../Agent接入.md) (in Chinese) for details.
 
 ### 4.2 Monitoring templates
 
@@ -153,6 +214,7 @@ Add a URL to check reachability, status code, response time, keyword and certifi
 
 - Groups can be nested (e.g. East region → Data centre A). Add objects under the group's "Devices & websites", or choose the group when editing a server.
 - Under "Members", add accounts with "View" or "Manage"; accounts set to "Assigned groups only" see only those groups.
+- In the devices and websites dialog, search first, then use "Check shown" or "Uncheck shown" to handle many items at once; the checked count is shown below.
 
 ### 4.5 Security
 
@@ -165,6 +227,8 @@ Add a URL to check reachability, status code, response time, keyword and certifi
 | Tools & settings | Run checks now; Lynis / Trivy / vulnerability database status; scan node; automatic schedule |
 
 **Check types**: baseline (Linux / Windows / network device configuration, end-of-life systems), deep audit (Lynis), vulnerability scan (Trivy), external exposure.
+
+**Recheck all**: the button on the Assets tab runs baseline checks in the background, two servers at a time; the button shows "Checking x / y" and the page refreshes when done. Clicking again while it runs does not start a second run.
 
 **Handling a finding**:
 1. Open the asset, select one or more findings and click "AI analysis" if wanted.
@@ -183,8 +247,20 @@ Choose a file, one or more target servers and a folder. The file is uploaded in 
 - **Thresholds**: global defaults (CPU, memory, disk, load, offline, etc.) with per-server overrides.
 - **Channels**: WeCom / DingTalk / Feishu bots, generic HTTPS webhook, e-mail (SMTP). Click "Test" after saving. Secrets stay on the server and are masked in the page.
 - **Rules**: repeat interval, recovery notices, consecutive failures before "offline"; if the collector stops, the web service raises a fallback alert.
+- **Timeout escalation**: off by default. When enabled, an alert left unacknowledged for the configured delay escalates once; recipients can include explicit addresses and e-mail addresses from current on-call contact details. Enable e-mail or webhook first.
 - **Weekly availability report**: scheduled weekly; preview it or send one now.
 - Platform settings that are not about alerts live on the "System settings" page (1.3.1): sign-in security (MFA policy, new-device notices), sign-in methods, web terminal, branding, licence, data retention, and links to the AI assistant settings and AI access. Buttons at the top jump to each block; sign-in security and the web terminal share the "Save sign-in security and terminal settings" button, the other blocks have their own.
+
+### 4.7a Runtime and intelligence (administrators)
+
+"Monitoring → Runtime & intelligence" holds collection and analysis settings:
+
+| Section | Settings | Default |
+|---|---|---|
+| Collection | Collection interval (30 s / 1 / 2 / 3 / 5 / 10 / 15 min; the Monitoring Agent follows it, minimum 60 s); CPU as the average between two collections or the instant value; SSH connection reuse and idle keep time | 2 min; average; reuse on, 300 s |
+| Pages and API | Keep average and peak in overview trends; read hourly rollups for ranges over 24 hours; short overview cache; stream AI answers | All on |
+| Analysis | Disk-full forecast (alert below N days); deviation from the 7-day same-hour baseline (N standard deviations and at least M points); short surges (CPU / memory / disk rising by the set points within N minutes); database deviation and lock build-up; AI inspection interval; automatic alert investigation (levels and daily limit); notification grouping window | 7 days; 3 σ and 15 points; 30 min with CPU 40 / memory 25 / disk 5 points; inspection every 15 min; alert investigation and grouping off |
+| Device baselines (AI inspection) | Network devices, firewalls, VPNs, websites and cameras, each "Auto (when such devices exist) / On / Off" with the number recognised; the clear-text management protocol probe connects to devices actively and is off by default | Auto |
 
 ### 4.8 Data retention and storage
 
@@ -273,8 +349,45 @@ Rules:
 
 ### 4.14 Accounts and audit log (administrators)
 
-- Accounts: add, role, sign-in method (local password / domain / RADIUS), e-mail, enable / disable, reset password, reset MFA, unbind external accounts, delete.
-- Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked.
+- Accounts: add, role, sign-in method (local password / domain / RADIUS), e-mail, enable / disable, reset password, reset MFA, unbind external accounts, delete. Search by username, e-mail or note, filter by role and status (disabled, MFA not enabled, no sign-in for 90 days, never signed in) and export CSV.
+- Audit log: every sign-in and administrative action (who, when, source IP, what); actions proposed by AI are marked. Filter by period, account and action, search by keyword and export CSV (with a UTF-8 BOM, containing every matching record). The export itself is audited with which filters were enabled and the row count, without recording the search keyword.
+- **My account → Change password**: enter the current password; the new password must be typed twice and differ from the current one.
+- CSV exports prefix text starting with `=`, `+`, `-` or `@` so spreadsheet programs do not run it as a formula; plain numbers are unchanged.
+
+### 4.15 Configuration as code (administrators)
+
+"System → Configuration as code" exports monitored objects, groups, websites, templates, alert thresholds, notification policies, ticket SLAs, on-call and big screens as one JSON file, to keep in Git or reproduce in another environment.
+
+- The file **does not contain** passwords, tokens, SNMP communities or webhook addresses; on import the target keeps its own credentials.
+- Import with "Preview changes" first to see what is added, changed or unchanged; nothing is written until "Apply changes". Objects missing from the file are not deleted; thresholds, notification policies and SLAs are replaced as a whole; any failure rolls back the whole import.
+- An import that would exceed the licensed number of enabled objects is refused.
+
+### 4.16 Custom reports (administrators)
+
+"System → Custom reports": a report is a time range + objects + components + recipients + schedule. Components use the same data as the console, so exported figures match the pages; export as CSV, PDF or print page. Scheduled reports are sent by the collector; with no recipients the channels in "Alerts & notifications" are used. A failed send is notified separately and the reason is shown under "Last run".
+
+### 4.17 Restore drill (administrators)
+
+Answers "can this backup really be restored?":
+
+1. Choose a backup (from the install folder's backups, created automatically before each upgrade).
+2. "Restore precheck" checks read-only: database integrity, schema, whether vault.key matches (by real decryption) and disk space; it stops and says what is missing if a required item fails.
+3. "Run restore drill" copies the backup to an isolated folder, verifies it again with vault.key and produces a downloadable report. The production database and vault.key are not modified; only one drill runs at a time.
+4. The key copy is deleted right after checking; database copies of the latest 2 drills are kept and all reports are kept. A drill copies the whole database, so check disk space first.
+
+### 4.18 High availability (administrators)
+
+- The web tier is stateless (sessions are in the database) and can run several replicas behind Nginx; liveness `GET /healthz`, readiness `GET /readyz` (traffic only when the database is readable and writable).
+- Collectors run active / standby: only the node holding the database lease collects, the standby sends heartbeats; a clean exit releases the lease, a crash lets the standby take over after the lease expires; takeovers are listed on the page.
+- To add a standby, deploy the same program against the same (shared) database — see "Choosing a database" in the upgrade guide — and set `MONITOR_NODE_ID`. The "Standby join guide" on the page lists the steps.
+
+### 4.19 Tenant management (platform administrators)
+
+Tenants isolate servers, websites, accounts, alerts, audit logs and reports. Each tenant can have an object quota (servers / devices + websites, 0 = unlimited; adding or moving beyond it is refused) and a notification address (empty = global recipients). A disabled tenant's accounts cannot sign in; its data and configuration are kept. Objects without a tenant keep the original single-tenant behaviour.
+
+### 4.20 SCIM provisioning (platform administrators)
+
+"SCIM 2.0 provisioning" at the bottom of the Accounts page lets an IdP (Okta, Entra ID, Keycloak and others) create, update and disable accounts and sync groups: endpoints `/scim/v2/Users` and `/scim/v2/Groups` with a Bearer token. Disabling an account in the IdP ends its sessions immediately; only groups created by SCIM are changed or deleted, local groups are untouched. Tokens are shown once on creation or rotation, valid 30 days by default (1–365 days or 0 = never), and rotation invalidates the old token at once.
 
 ## 5. Troubleshooting
 
@@ -284,6 +397,8 @@ Rules:
 | No alert notifications | Alerts & notifications → test the channel; check whether the server has notifications off or is in a maintenance window |
 | Security score dropped | Look for new findings in the asset details; a database update can reveal new vulnerabilities |
 | Vulnerability scan fails with "out of memory" | Run Trivy on a scan node with more memory ([installation](installation.md) section 4, step 5) |
+| AI Ops shows an "Open" count but the list is empty | From 2.52.1 the default filter includes acknowledged findings; on older versions switch the filter to "All" |
+| "Recheck all" checked only some servers | From 2.52.1 it runs as a background job with progress; older versions rejected servers beyond 4 concurrent checks |
 | Page looks wrong | Ctrl+F5 to force a refresh |
 | External sign-in says the account is not bound | Sign in with user name and password, then bind it under "My settings → External accounts"; or ask the administrator to set your e-mail and turn on automatic binding |
 | "Cannot connect to the identity provider" | The server cannot reach the provider: set the outbound proxy under "Sign-in methods → General" and use "Test connectivity" |
