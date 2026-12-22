@@ -25,6 +25,8 @@ Versions are released together for the three actively maintained product lines: 
   日志规则和网络发现的通知标题使用产品默认标签，设置了自定义标签时替换为自定义标签。
 - English interface: the restore drill, high availability, traces, logs, reports, agent install, configuration as code, SCIM, approvals and the section headings, upgrade, support, external API and customisation parts of System settings are translated; paragraphs that span several lines in the page are now matched. The User guide and the long descriptions in the API and MCP tool catalogue are still in Chinese.
   英文界面：补齐恢复演练、高可用、调用链、日志、报表、Agent 接入、配置即代码、SCIM、待审批，以及系统设置的分区标题、系统升级、获取支持、对外 API、定制服务；页面里跨行的长段落现在也能匹配。用户手册以及 API / MCP 工具目录中的长说明仍为中文。
+- AIOps: the "Open" filter now lists findings taken over by someone (including those handled by the AI after an inspection), matching the "Open" count at the top. Previously, once the AI had taken over findings, the count showed them but the list said there were none. "Not taken over" lists only findings nobody has taken over. The AI tool `aiops_findings` uses the same default.
+  智能运维：“待处理”筛选包含已接手的发现（含巡检后交给 AI 处理的），与顶部“待处理”计数一致；原来 AI 接手后计数有数字、列表却显示“没有发现”。新增“未接手”筛选只看还没人接手的。AI 工具 `aiops_findings` 默认口径同步修改。
 - No database or configuration change. Added `tests/v2521_test.py`.
   无数据库与配置变更；新增 `tests/v2521_test.py`。
 
