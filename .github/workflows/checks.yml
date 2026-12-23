@@ -33,4 +33,5 @@ jobs:
       - name: Tests
         run: |
           python -W ignore tests/v2521_test.py
+          python -W ignore tests/login_security_test.py
           python -W ignore tests/deploy_test.py

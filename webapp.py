@@ -389,16 +389,36 @@ def cookie_header(token, max_age):
 
 # ------------------------------------------------------------------ login throttling
 class Throttle:
-    """5 failed logins per IP or per username within 15 minutes → locked for 15 minutes."""
+    """5 failed logins per IP or per username within 15 minutes → locked for 15 minutes.
+    2.52.1 安全：只为真正失败过的键保留记录，并定期清理过期键（以前每个随机用户名都会留下一条，内存只增不减）。"""
     LIMIT, WINDOW = 5, 15 * 60
+    MAX_KEYS = 50000
 
-    def __init__(self):
+    def __init__(self, limit=None, window=None):
         self.fails = {}
         self.lock = threading.Lock()
+        if limit:
+            self.LIMIT = limit
+        if window:
+            self.WINDOW = window
+        self._swept = time.time()
 
-    def _recent(self, key, now):
-        lst = [t for t in self.fails.get(key, []) if now - t < self.WINDOW]
-        self.fails[key] = lst
+    def _sweep(self, now):
+        if now - self._swept < 60 and len(self.fails) < self.MAX_KEYS:
+            return
+        self._swept = now
+        for k in [k for k, v in self.fails.items() if not v or now - v[-1] >= self.WINDOW]:
+            self.fails.pop(k, None)
+        if len(self.fails) >= self.MAX_KEYS:            # still full: drop the keys whose last failure is oldest
+            for k in sorted(self.fails, key=lambda k: self.fails[k][-1])[:len(self.fails) - self.MAX_KEYS // 2]:
+                self.fails.pop(k, None)
+
+    def _recent(self, key, now, create=False):
+        lst = [t for t in self.fails.get(key, ()) if now - t < self.WINDOW]
+        if lst or create:
+            self.fails[key] = lst
+        else:
+            self.fails.pop(key, None)
         return lst
 
     def blocked(self, *keys):
@@ -411,8 +431,9 @@ class Throttle:
     def fail(self, *keys):
         now = time.time()
         with self.lock:
+            self._sweep(now)
             for k in keys:
-                self._recent(k, now).append(now)
+                self._recent(k, now, True).append(now)
 
     def reset(self, *keys):
         with self.lock:
@@ -421,6 +442,7 @@ class Throttle:
 
 
 THROTTLE = Throttle()
+SSO_RATE = Throttle(30, 60)     # 2.52.1 安全：每个来源 IP 每分钟最多发起 30 次第三方登录（防止刷满登录状态表挤掉正常用户）
 
 
 # ------------------------------------------------------------------ monitoring data
@@ -922,8 +944,9 @@ class Handler(BaseHTTPRequestHandler):
     def client_ip(self):
         ip = self.client_address[0]
         if ip in ("127.0.0.1", "::1"):     # behind Nginx on the same host
-            ip = (self.headers.get("X-Real-IP") or
-                  (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or ip)
+            # 2.52.1 安全：X-Forwarded-For 第一项可由访问者伪造，只取 Nginx 追加的最后一项
+            ip = ((self.headers.get("X-Real-IP") or "").strip() or
+                  (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip() or ip)
         return ip[:64]
 
     def agent_base_url(self):
@@ -4263,7 +4286,9 @@ class Handler(BaseHTTPRequestHandler):
 
         src = row["auth_source"] if row else ("ldap" if lcfg["enabled"] and lcfg["auto_create"] else "local")
         if src == "local":
-            ok = bool(row) and row["enabled"] and mdb.check_password(password, row["pw_hash"])
+            # 2.52.1 安全：已停用账号同样校验一次密码，响应时间与正常账号一致，避免据此判断账号是否存在或已停用
+            ok = mdb.check_password(password, row["pw_hash"]) if row else False
+            ok = ok and bool(row["enabled"])
             if not row:
                 mdb.check_password(password, mdb.hash_password("x" * 12))   # equalise timing
             if not ok:
@@ -4411,8 +4436,16 @@ class Handler(BaseHTTPRequestHandler):
         site = self.site_name() or LAST_SITE[0]
         return cfg["base_url"] or ("https://" + (site or "localhost"))
 
+    def sso_rate(self):
+        if self.ip_known():
+            k = "sso:" + self.client_ip()
+            if SSO_RATE.blocked(k):
+                raise HttpError(429, "操作过于频繁，请稍后再试")
+            SSO_RATE.fail(k)
+
     def sso_start(self):
         data = self.body()
+        self.sso_rate()
         p, mode = str(data.get("provider", "")), "bind" if data.get("mode") == "bind" else "login"
         conn = mdb.connect()
         try:
@@ -4449,6 +4482,7 @@ class Handler(BaseHTTPRequestHandler):
         one-time ticket that the page exchanges at /api/login/sso (the session cookie is set by that same-site
         request, so SameSite=Strict keeps working)."""
         ip = self.client_ip()
+        self.sso_rate()
         try:
             if p not in sso.PROVIDERS:
                 raise sso.SSOError("不支持的登录方式")
@@ -4693,7 +4727,9 @@ class Handler(BaseHTTPRequestHandler):
     def login_passkey(self, step):
         data = self.body()
         ip = self.client_ip()
-        keys = ["passkey"] + (["ip:" + ip] if self.ip_known() else [])
+        # 2.52.1 安全：去掉所有人共用的 "passkey" 计数键（任何人连续提交 5 次无效凭据就能让全站通行密钥登录锁定 15 分钟）；
+        # 通行密钥无法被猜中，只按来源 IP 计数
+        keys = ["ip:" + ip] if self.ip_known() else []
         wait = THROTTLE.blocked(*keys)
         if wait:
             raise HttpError(429, "失败次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
@@ -5018,7 +5054,13 @@ class Handler(BaseHTTPRequestHandler):
             if row["auth_source"] != "local":
                 raise HttpError(400, "你的账号使用%s登录，请在%s上修改密码" % (AUTH_LABEL[row["auth_source"]],
                                                                        AUTH_LABEL[row["auth_source"]]))
+            keys = self.throttle_keys(u["username"])        # 2.52.1 安全：当前密码错误计入失败次数，防止借已登录会话反复猜密码
+            wait = THROTTLE.blocked(*keys)
+            if wait:
+                raise HttpError(429, "密码错误次数过多，请 %d 分钟后再试" % max(1, (wait + 59) // 60))
             if not mdb.check_password(old, row["pw_hash"]):
+                THROTTLE.fail(*keys)
+                self.audit(u, "password_change_fail", u["username"])
                 raise HttpError(400, "当前密码不正确")
             if new == old:                                     # 2.52.1
                 raise HttpError(400, "新密码不能与当前密码相同")

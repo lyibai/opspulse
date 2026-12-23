@@ -84,4 +84,4 @@ python3 tools/check_text.py
 
 1. Issue 使用 `.github/ISSUE_TEMPLATE/` 中的模板（问题报告、功能建议）；安全漏洞只按 [SECURITY.md](SECURITY.md) 私密报告。
 2. Pull Request 按 `.github/PULL_REQUEST_TEMPLATE.md` 填写改动、影响范围和测试结果。
-3. 推送到 `main`、`scale-1000`、`scale-5000` 和每个 Pull Request 都会自动运行 `.github/workflows/checks.yml`：Python 与 JavaScript 语法、`tools/check_text.py`、英文词典是否已重新生成、`tests/v2521_test.py` 与 `tests/deploy_test.py`。检查未通过不合并。
+3. 推送到 `main`、`scale-1000`、`scale-5000` 和每个 Pull Request 都会自动运行 `.github/workflows/checks.yml`：Python 与 JavaScript 语法、`tools/check_text.py`、英文词典是否已重新生成、`tests/v2521_test.py`、`tests/login_security_test.py` 与 `tests/deploy_test.py`。检查未通过不合并。
