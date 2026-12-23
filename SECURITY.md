@@ -11,8 +11,10 @@ Please do not open a public issue for security problems. Use GitHub's **private 
 | Version | Supported |
 |---|---|
 | 2.52.x (Standard, Scale 1000, Scale 5000 / 标准版、千台版、五千台版) | Yes |
-| 1.6.x (`release/1.6`, former Standard / 历史标准版) | No longer updated; upgrade to 2.52.x / 停止更新，请升级到 2.52.x |
-| ≤ 1.5 | Security fixes until 07/12/2027 / 安全修复至 07/12/2027 |
+| ≤ 1.6.x (including `release/1.6`, former Standard / 含 `release/1.6` 历史标准版) | No longer updated; upgrade to 2.52.x / 停止更新，请升级到 2.52.x |
+
+Security fixes are released in the current 2.52.x versions only. Upgrading keeps your data and settings; see [docs/en/upgrade.md](docs/en/upgrade.md).
+安全修复只在当前 2.52.x 版本中发布。升级会保留数据和设置，见 [docs/zh/upgrade.md](docs/zh/upgrade.md)。
 
 ## Built-in protections / 内置的安全措施
 
