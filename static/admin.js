@@ -2715,7 +2715,7 @@ const ACTIONS = {
   agent_fix_approve:'确认 AI 变更申请', agent_fix_reject:'拒绝 AI 变更申请', agent_fix_cancel:'AI 撤回变更申请', agent_fix_done:'AI 变更执行完成',
   agent_fix_confirm_fail:'对话中确认变更失败', agent_add_maintenance:'AI 安排维护窗口', agent_end_maintenance:'AI 结束维护窗口',
   agent_update_server:'AI 修改监控对象', agent_security_scan:'AI 运行安全扫描', agent_security_state:'AI 记录安全问题处置',
-  login:'登录', login_fail:'登录失败', logout:'退出', password_change:'修改自己的密码', collect_now:'立即采集',
+  login:'登录', login_fail:'登录失败', logout:'退出', password_change:'修改自己的密码', password_change_fail:'修改密码时当前密码错误', collect_now:'立即采集',
   server_create:'添加监控对象', snmp_autoconf:'自动配置设备 SNMP', server_create_failed:'添加监控对象失败', server_update:'修改监控对象', server_delete:'删除监控对象',
   server_discover:'内网扫描添加监控对象',
   server_test:'测试连接', server_deploy_key:'部署监控公钥', server_trust_hostkey:'信任主机指纹', server_reorder:'调整服务器顺序',
