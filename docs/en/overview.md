@@ -54,7 +54,7 @@ The server side uses only the Python 3.6+ standard library, the front end has no
 
 | Edition | Monitored objects | Features |
 |---|---|---|
-| Free | up to 5 per installation | all |
+| Open-source | up to 20 devices per installation | all |
 | Professional | as licensed | all |
 | Enterprise | as licensed (may be unlimited) | all |
 

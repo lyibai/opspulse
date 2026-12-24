@@ -1898,7 +1898,7 @@ async function licenseSection(){
     ${r.warn ? `<div class="callout warn">${esc(r.warn)}</div>` : ''}
     ${r.over ? `<div class="callout danger">已启用的监控对象超过当前版本允许的数量，超出部分不会采集。请导入许可证或停用不需要的对象。</div>` : ''}
     <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b ${x[0] === '授权给' || x[0] === '安装编号' || x[0] === '许可证编号' ? 'data-i18n-skip' : ''}>${esc(String(x[1]))}</b></div>`).join('')}</div>
-      <div class="dim sto-last">${r.edition === 'free' ? `免费版可监控 ${r.free_nodes} 台服务器 / 设备（网站不限），全部功能可用。` : ''}</div></div>
+      <div class="dim sto-last">${r.edition === 'free' ? `开源版可监控 ${r.free_nodes} 个服务器 / 设备（网站不限），全部功能可用。` : ''}</div></div>
     <div class="panel panel-pad">
       <div class="field"><label for="licReq">第 1 步：把激活请求码发给供应商（只含本安装的编号、硬件指纹的哈希值、软件版本和监控数量，不含任何业务数据）</label>
         <textarea class="input mono" id="licReq" rows="3" readonly spellcheck="false" data-i18n-skip>${esc(r.request_code || '')}</textarea></div>
@@ -1940,7 +1940,7 @@ async function licenseSection(){
   });
   const rel = host.querySelector('#licRelease');
   if(rel) rel.addEventListener('click', ()=>{
-    const html = `<p>释放后，这台服务器按免费版运行（监控和数据都不受影响），许可证不能再导入本机。系统会生成一个释放码，请把它和新服务器的激活请求码一起发给供应商换发许可证。</p>
+    const html = `<p>释放后，这台服务器按开源版运行（监控和数据都不受影响），许可证不能再导入本机。系统会生成一个释放码，请把它和新服务器的激活请求码一起发给供应商换发许可证。</p>
       ${M.ME.mfa ? '<p class="dim">释放需要再次验证身份。</p>' + M.stepUpHtml() : `<div class="field"><label for="rl_pw">释放需要再次验证身份：控制台登录密码</label><input class="input" id="rl_pw" type="password" autocomplete="current-password"></div>`}
       <div class="err" id="rl_err"></div>`;
     const d = M.dialog({title: '迁移到新服务器（释放许可证）', html, buttons:[{label:'取消'}, {label:'释放', cls:'danger', onClick:dd=>go(dd)}]});
@@ -1954,7 +1954,7 @@ async function licenseSection(){
   });
   const rm = host.querySelector('#licRemove');
   if(rm) rm.addEventListener('click', async ()=>{
-    if(!await M.confirmDlg('移除许可证', '移除后按免费版运行，超出数量的监控对象将停止采集。确定移除？', '移除', true)) return;
+    if(!await M.confirmDlg('移除许可证', '移除后按开源版运行，超出数量的监控对象将停止采集。确定移除？', '移除', true)) return;
     if(await guard(()=>M.api('/api/admin/license', {remove: true}))){ M.toast('已移除'); licenseSection(); }
   });
 }

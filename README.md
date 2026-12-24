@@ -4,7 +4,7 @@
 
 A self-hosted, AI-native operations monitoring platform: servers, network and facility devices, databases, multi-cloud resources and websites in one place, with built-in security scanning, an AI assistant and AI agent, wall-screen dashboards and 3D digital twins. Nothing needs to be installed on monitored machines by default, deployment is one command, and your data stays on your own server.
 
-Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.52.1
+Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.52.2
 
 ![Global operations screen](docs/images/en-screen-global.webp)
 
@@ -173,15 +173,15 @@ Add `--dry-run` to preview or `--uninstall` to remove; use an offline release pa
 | Scale 1000 | `scale-1000` | Up to 1,000 | Scheduler writes results as they arrive, adaptive concurrency, back-off, shared cache |
 | Scale 5000 | `scale-5000` | 1,000–5,000, multiple sites | Collector nodes per site, reader processes, standby server |
 
-All three product lines are at 2.52.1 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
+All three product lines are at 2.52.2 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
 
 | Edition | Monitored objects | Features |
 |---|---|---|
-| Free | Up to 5 per installation | All features, no time limit (internal use only) |
+| Open-source | Up to 20 devices per installation | All features, no time limit (Business Source License 1.1) |
 | Professional | Per licence | All features |
 | Enterprise | Per licence (can be unlimited) | All features |
 
-Website monitoring is unlimited in every edition. Start with the five machines you care about most on the free edition, and upgrade the licence when you are happy; your data stays as it is.
+Website monitoring is unlimited in every edition. Up to 20 devices, use the open-source edition; for more, import a commercial (Professional or Enterprise) licence, which applies in place and keeps your data as it is.
 
 ## Documentation
 
@@ -206,7 +206,7 @@ Website monitoring is unlimited in every edition. Start with the five machines y
 - Licences, quotes, deployment and customisation: **wwfu@outlook.com**
 - Questions and suggestions: open an issue in this repository; report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-OpsPulse is commercial software with its source code published for review. The free edition covers up to 5 monitored objects per installation with all features; more objects need a Professional or Enterprise licence. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+OpsPulse publishes its complete source code. The open-source edition is released under the [Business Source License 1.1](LICENSE): free for production use with up to 20 devices per installation, with all features; each version converts to the Apache License 2.0 four years after its release. More than 20 devices need a commercial (Professional or Enterprise) licence; see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Screenshots are from the OpsPulse online demo (simulated data).
 

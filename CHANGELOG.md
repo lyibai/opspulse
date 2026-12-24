@@ -3,6 +3,11 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.2 — 24/12/2026
+
+- Licensing: the free edition becomes the open-source edition, released under the Business Source License 1.1 (LICENSE). Production use is free with up to 20 devices per installation (previously 5 monitored objects), with every feature; each version converts to the Apache License 2.0 four years after its release. More than 20 devices need a commercial (Professional or Enterprise) licence, whose terms moved to COMMERCIAL-LICENSE.md. Existing licence files keep working unchanged. The licence page, messages and documentation use the new edition name.
+  许可：免费版改为开源版，按 Business Source License 1.1（LICENSE）发布。每套安装 20 个设备以内可免费用于生产环境（原为 5 个监控对象），全部功能可用；每个版本发布满 4 年后自动转为 Apache License 2.0。超过 20 个设备需购买商业版（专业版或企业版）许可证，条款移到 COMMERCIAL-LICENSE.md。已签发的许可证不受影响。许可证页面、提示和文档使用新的版本名称。
+
 ## 2.52.1 — 22/12/2026
 
 - Custom reports: server availability, check counts and CPU / memory / disk peaks now come from the same daily and hourly summaries as the Analysis page, so long ranges open faster and the figures match that page; "Alerts triggered" now also counts website alerts; alert counts per server use one query. A report ID that is not a number returns "not found" instead of a server error. Report titles, PDFs and notification tags use the configured brand name.

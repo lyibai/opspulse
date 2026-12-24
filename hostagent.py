@@ -40,7 +40,7 @@ import tuning
 import vault
 
 AGENT_DIR = os.path.join(mdb.BASE_DIR, "agent")
-AGENT_VERSION = "2.52.1"
+AGENT_VERSION = "2.52.2"
 DEFAULT_INTERVAL = 300                  # 旧版默认值；2.50 起上报间隔跟随采集周期，见 interval()
 MIN_STORE_GAP = 50                      # 同一台机器两次上报间隔更短时只保留一条快照（Agent 最短 60 秒一次）
 STALE_AFTER = 2 * DEFAULT_INTERVAL + 60

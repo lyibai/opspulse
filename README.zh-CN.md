@@ -4,7 +4,7 @@
 
 自托管的 AI 原生运维监控平台：服务器、网络与机房设备、数据库、多云资源、网站一处监控，内置安全扫描、AI 助手与 AI Agent、监控大屏和 3D 数字孪生。被监控端默认不装任何程序，一条命令部署，数据只保存在你自己的服务器上。
 
-开发者：[Lyibai.com](https://lyibai.com) · [English](README.md) · 当前版本 2.52.1
+开发者：[Lyibai.com](https://lyibai.com) · [English](README.md) · 当前版本 2.52.2
 
 ![全球运营指挥大屏](docs/images/zh-screen-global.webp)
 
@@ -175,15 +175,15 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 | 千台版 | `scale-1000` | 1000 个以内 | 调度器即到即写、并发自适应、失败退避、共享缓存 |
 | 五千台版 | `scale-5000` | 1000–5000 个、多站点 | 各站点采集节点、读取进程、热备服务器 |
 
-三条产品线当前均为 2.52.1，许可证、账号和配置格式相同，可以原地升级到更高的产品线，数据全部保留。
+三条产品线当前均为 2.52.2，许可证、账号和配置格式相同，可以原地升级到更高的产品线，数据全部保留。
 
 | 版本 | 监控对象 | 功能 |
 |---|---|---|
-| 免费版 | 每套最多 5 个 | 全部功能，长期可用（仅限自身内部使用） |
+| 开源版 | 每套最多 20 个设备 | 全部功能，长期可用（Business Source License 1.1） |
 | 专业版 | 按许可证 | 全部功能 |
 | 企业版 | 按许可证（可不限） | 全部功能 |
 
-网站监控在各版本中都不限数量。先用免费版把自己最关心的 5 台机器接进来试试，满意再升级许可证，数据原样保留。
+网站监控在各版本中都不限数量。20 个设备以内用开源版即可；设备更多时导入商业版（专业版、企业版）许可证，原地生效，数据原样保留。
 
 ## 文档
 
@@ -208,7 +208,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 - 购买许可证、报价、部署与定制咨询：**wwfu@outlook.com**
 - 产品问题与建议：在本仓库提交 Issue；安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
 
-OpsPulse 为商业软件，源代码公开可查阅。免费版每套最多 5 个监控对象、全部功能可用；更多对象需购买专业版或企业版许可证。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+OpsPulse 公开全部源代码。开源版按 [Business Source License 1.1](LICENSE) 发布：每套安装 20 个设备以内可免费用于生产环境，全部功能可用；每个版本发布满 4 年后自动转为 Apache 2.0 许可。超过 20 个设备需购买商业版（专业版或企业版）许可证，条款见 [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)。详见 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 截图来自 OpsPulse 在线演示站（模拟数据）。
 

@@ -22,7 +22,7 @@ Licence v2 (1.6.2+) — bound offline to one installation (no activation server,
   3. The licence works only on that installation, with at least 2 of the 3 machine factors matching (one hardware
      change is tolerated). When the installation matches but the machine changed more, the licence keeps working for
      GRACE_DAYS with a warning so a planned hardware change can be re-licensed. Anything else — another
-     installation, expired, revoked, a perpetual licence older than this release — runs as the Free edition:
+     installation, expired, revoked, a perpetual licence older than this release — runs as the Open-source edition:
      monitoring continues (first FREE_NODES objects) and no data is touched.
   4. Moving to another server: "Release" removes the licence here and gives a release code ("OPREL2-...") that
      proves this installation gave it up; the vendor records it and signs a licence for the new server's request.
@@ -42,13 +42,13 @@ import time
 
 import monitor_db as mdb
 
-FREE_NODES = 5
+FREE_NODES = 20
 RELEASE_DATE = "2026-12-10"                   # date of this release: perpetual licences cover releases up to updates_until
 GRACE_DAYS = 14
 REVOKED_BUILTIN = set()                       # licence IDs revoked by the vendor, updated with each release
 V2_DOMAIN = b"OPSPULSE-LICENSE-V2\n"
 REVOKE_DOMAIN = b"OPSPULSE-REVOCATIONS-V1\n"
-EDITIONS = {"free": "免费版", "pro": "专业版", "enterprise": "企业版"}
+EDITIONS = {"free": "开源版", "pro": "专业版", "enterprise": "企业版"}
 DEVELOPER = "Lyibai.com"                      # shown on the licence page and in the documents
 
 # Vendor public key (RSA-2048). The matching private key is kept by the vendor only and is never part of the source.
@@ -296,7 +296,7 @@ def _binding(conn, p, now):
     """v2: (ok, error, grace_days_left)."""
     iid, _sec = install_identity(conn)
     if p.get("install") != iid:
-        return False, "许可证不是签发给这个安装的（可能是从其他服务器复制来的），已按免费版运行。请用本页的激活请求码向供应商申请", None
+        return False, "许可证不是签发给这个安装的（可能是从其他服务器复制来的），已按开源版运行。请用本页的激活请求码向供应商申请", None
     same, need = factors_match(p.get("factors"), machine_factors())
     if same >= need:
         if mdb.get_meta(conn, "license_mismatch_since"):
@@ -311,7 +311,7 @@ def _binding(conn, p, now):
     left = GRACE_DAYS - int((now - int(since)) // 86400)
     if left > 0:
         return True, "这台服务器的硬件信息与许可证不一致（更换了硬件或迁移了服务器）。许可证还能继续使用 %d 天，请尽快用新的激活请求码向供应商换发" % left, left
-    return False, "这台服务器的硬件信息与许可证不一致，宽限期已过，已按免费版运行。请用本页的激活请求码向供应商换发许可证", 0
+    return False, "这台服务器的硬件信息与许可证不一致，宽限期已过，已按开源版运行。请用本页的激活请求码向供应商换发许可证", 0
 
 
 def status(conn, today=None, now=None):
@@ -337,12 +337,12 @@ def status(conn, today=None, now=None):
                        term=p.get("term", "subscription" if exp else "perpetual"), updates_until=p.get("updates_until", ""))
             ok, err = True, ""
             if p.get("id") in revoked_ids(conn):
-                ok, err = False, "许可证 %s 已被供应商吊销，已按免费版运行（最多 %d 台）" % (p.get("id"), FREE_NODES)
+                ok, err = False, "许可证 %s 已被供应商吊销，已按开源版运行（最多 %d 台）" % (p.get("id"), FREE_NODES)
             elif exp and exp < today:
                 out["expired"] = True
-                ok, err = False, "许可证已于 %s 到期，已按免费版运行（最多 %d 台）" % (exp.strftime("%d/%m/%Y"), FREE_NODES)
+                ok, err = False, "许可证已于 %s 到期，已按开源版运行（最多 %d 台）" % (exp.strftime("%d/%m/%Y"), FREE_NODES)
             elif upd and _date(RELEASE_DATE) > upd:
-                ok, err = False, ("许可证的免费更新期截至 %s，不包含这个版本（%s 发布）。已按免费版运行；请续订更新服务，"
+                ok, err = False, ("许可证的免费更新期截至 %s，不包含这个版本（%s 发布）。已按开源版运行；请续订更新服务，"
                                   "或继续使用更新期内发布的版本" % (upd.strftime("%d/%m/%Y"), _date(RELEASE_DATE).strftime("%d/%m/%Y")))
             elif v2:
                 ok, err, grace = _binding(conn, p, now)
@@ -363,7 +363,7 @@ def status(conn, today=None, now=None):
 
 
 def licensee_line(conn):
-    """'授权给 XX' for headers, sign-in page, reports and notifications ('' for Free edition)."""
+    """'授权给 XX' for headers, sign-in page, reports and notifications ('' for the Open-source edition)."""
     try:
         st = status(conn)
     except Exception:
