@@ -270,12 +270,12 @@ except ImportError:
     HAS_LIC = False
 if HAS_LIC:
     import configcode  # noqa: E402
-    rows = [{"id": "n%d" % i, "enabled": 1} for i in range(10)]
+    rows = [{"id": "n%d" % i, "enabled": 1} for i in range(licensing.FREE_NODES + 5)]
     try:
         configcode._licence_check(conn, rows)
         check("导入新增对象超出许可证余量被拒绝", False)
     except mdb.ValidationError as e:
-        check("导入新增对象超出许可证余量被拒绝", "10" in str(e), e)
+        check("导入新增对象超出许可证余量被拒绝", str(licensing.FREE_NODES + 5) in str(e), e)
     configcode._licence_check(conn, [{"id": "s0", "enabled": 1}, {"id": "n1", "enabled": 0}])
     check("已有对象与停用对象不占余量", True)
 else:

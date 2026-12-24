@@ -1,6 +1,6 @@
 # OpsPulse Installation
 
-Applies to Standard (`main`, current version 2.52.1), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
+Applies to Standard (`main`, current version 2.52.2), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
 
 > **See it first**: two live demo sites with the same content, Seoul <https://mdemo.sel.lyibai.com> (outside mainland China) and Guangzhou <https://mdemo.can.lyibai.com> (mainland China). The demo account and today's password are on the sign-in page; data is simulated and reset every night at 3:00. This is what your console will look like once installed.
 
@@ -12,7 +12,7 @@ Applies to Standard (`main`, current version 2.52.1), Scale 1000 (`scale-1000`) 
 
 | Line | Monitored objects | One-command option | Recommended server |
 |---|---|---|---|
-| Standard (`main`, current 2.52.1) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
+| Standard (`main`, current 2.52.2) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
 | Scale 1000 (`scale-1000`) | up to 1,000 | `--line 1000` (downloads `scale-1000`) | 4 vCPU, 8 GB RAM, 40–60 GB SSD |
 | Scale 5000 (`scale-5000`) | 1,000–5,000, several sites | `--line 5000` (downloads `scale-5000`) | central 4–8 vCPU, 8–16 GB, 80–120 GB SSD; collector node 2 vCPU 2 GB per ~1,000 objects |
 
@@ -76,7 +76,7 @@ Inside a git clone of this repository, `sudo bash deploy/get.sh ...` uses the cu
 Get the release package on a machine with internet access (from your supplier, or run `bash deploy/package.sh` in the code folder, which writes `dist/opspulse-<line>-<version>.tar.gz`, its `.sha256` and `get.sh`). Copy the three files into one folder on the server, then:
 
 ```bash
-sudo bash get.sh --package opspulse-standard-2.52.1.tar.gz --domain monitor.example.com --email admin@example.com
+sudo bash get.sh --package opspulse-standard-2.52.2.tar.gz --domain monitor.example.com --email admin@example.com
 ```
 
 The script checks the SHA-256 and stops on a mismatch. You can also unpack the package into an empty folder and run `sudo bash deploy/install.sh --domain …` from it.
@@ -129,7 +129,7 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
 ## 4. After installation
 
 1. **Sign in**: `cat /etc/opspulse/initial-admin.txt`, open `https://<domain>`, and enrol an authenticator app at first sign-in (save the recovery codes). Then store the password in a password manager and delete the file.
-2. **Import a licence (optional)**: the Free edition monitors 5 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "System settings → Licence"; no restart is needed. See [Licensing](licensing.md).
+2. **Import a licence (optional)**: the open-source edition monitors up to 20 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "System settings → Licence"; no restart is needed. See [Licensing](licensing.md).
 3. **Add servers**: "Monitored objects → Add monitored object". Enter the target account's password once and the monitoring key is deployed automatically; or add `/root/.ssh/opspulse_ed25519.pub` to the target's `authorized_keys` yourself.
 4. **Notifications and branding**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications"; "System settings → Branding" applies your own name and logo. If the console is reachable from the internet, tick "Neutral sign-in page".
 5. **(Optional) security tools**:
