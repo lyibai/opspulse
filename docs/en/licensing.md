@@ -29,7 +29,7 @@ BSL 1.1 is not an OSI-approved open-source licence; the Apache License 2.0 that 
 
 ## 2. What to send when ordering
 
-Pricing enquiries and orders: e-mail wwfu@outlook.com with the details below.
+Prices are listed on [Pricing](pricing.md). To order, click “Order by e-mail” under System settings → Licence (the activation request code, version and enabled count are filled in for you), or e-mail wwfu@outlook.com with the details below.
 
 | Item | Example |
 |---|---|

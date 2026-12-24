@@ -49,6 +49,10 @@ REVOKED_BUILTIN = set()                       # licence IDs revoked by the vendo
 V2_DOMAIN = b"OPSPULSE-LICENSE-V2\n"
 REVOKE_DOMAIN = b"OPSPULSE-REVOCATIONS-V1\n"
 EDITIONS = {"free": "开源版", "pro": "专业版", "enterprise": "企业版"}
+# 2.52.3: where the licence page and the limit messages send administrators to see prices and order.
+PRICING_URL = {"zh": "https://github.com/lyibai/opspulse/blob/main/docs/zh/pricing.md",
+               "en": "https://github.com/lyibai/opspulse/blob/main/docs/en/pricing.md"}
+SALES_EMAIL = "wwfu@outlook.com"
 DEVELOPER = "Lyibai.com"                      # shown on the licence page and in the documents
 
 # Vendor public key (RSA-2048). The matching private key is kept by the vendor only and is never part of the source.
@@ -320,7 +324,8 @@ def status(conn, today=None, now=None):
     now = now or time.time()
     out = {"edition": "free", "edition_label": EDITIONS["free"], "max_nodes": FREE_NODES, "licensee": "", "expires": "",
            "support_until": "", "id": "", "installed": False, "expired": False, "error": "", "warn": "",
-           "used": node_count(conn), "format": 0, "bound": False, "term": "", "updates_until": ""}
+           "used": node_count(conn), "format": 0, "bound": False, "term": "", "updates_until": "",
+           "pricing_url": PRICING_URL, "sales_email": SALES_EMAIL}
     text = mdb.get_meta(conn, "license")
     if text:
         out["installed"] = True
@@ -375,7 +380,7 @@ def can_add(conn, n=1):
     st = status(conn)
     if st["max_nodes"] and st["used"] + n > st["max_nodes"]:
         return False, ("已达到%s允许的监控数量（%d 台，当前已启用 %d 台）。请在“系统设置 → 许可证”中导入许可证，"
-                       "或停用不再需要的对象" % (st["edition_label"], st["max_nodes"], st["used"]))
+                       "或停用不再需要的对象。价格与订购方式见“系统设置 → 许可证”" % (st["edition_label"], st["max_nodes"], st["used"]))
     return True, ""
 
 

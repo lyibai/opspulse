@@ -25,8 +25,8 @@ bash deploy/get.sh --help                         # 本入口脚本参数：--li
 # 生成并验证离线包（发布方在仓库内执行）
 bash deploy/package.sh --out dist
 # 服务器端用离线包升级（先 dry-run 再正式执行）
-sudo bash get.sh --package opspulse-standard-2.52.2.tar.gz --upgrade --dry-run
-sudo bash get.sh --package opspulse-standard-2.52.2.tar.gz --upgrade
+sudo bash get.sh --package opspulse-standard-2.52.3.tar.gz --upgrade --dry-run
+sudo bash get.sh --package opspulse-standard-2.52.3.tar.gz --upgrade
 
 # 部署后自检（仓库或发布包目录中执行；只读）
 sudo bash deploy/verify.sh --domain monitor.example.com

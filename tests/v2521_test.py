@@ -416,6 +416,20 @@ lang = src("static/lang-en.js")
 check("恢复演练说明有英文", "can this backup really be restored?" in lang)
 check("HA 租约说明有英文", "Lease TTL %ss" in lang)
 
+# ---------------------------------------------------------------- 11. 2.52.3 许可证页购买入口与价格页
+import licensing as _lic  # noqa: E402
+_st = _lic.status(conn)
+check("2.52.3 许可证状态带价格链接与订购邮箱", _st["pricing_url"]["zh"].endswith("docs/zh/pricing.md") and _st["pricing_url"]["en"].endswith("docs/en/pricing.md")
+      and _st["sales_email"] == _lic.SALES_EMAIL)
+adm = src("static/admin.js")
+check("2.52.3 许可证页：开源版用量、查看价格、邮件订购 / 续订", "function licBuyPanel(" in adm and "function licMailto(" in adm and "${buy}" in adm
+      and "'邮件订购'" in adm and "'邮件续订'" in adm and "优惠码（如有）" in adm and "Offer code (if any)" in adm)
+check("2.52.3 数量上限提示指向许可证页的价格与订购", "价格与订购方式见" in src("licensing.py") and "价格与订购方式见" in src("webapp.py"))
+check("2.52.3 价格页存在且被文档链接", os.path.exists(os.path.join(ROOT, "docs/zh/pricing.md")) and os.path.exists(os.path.join(ROOT, "docs/en/pricing.md"))
+      and os.path.exists(os.path.join(ROOT, "site/pricing/index.html")) and "pricing.md" in src("docs/zh/licensing.md") and "pricing.md" in src("README.md"))
+check("2.52.3 产品不请求外部价格数据（只给链接）", "fetch(" not in adm[adm.index("function licMailto("):adm.index("async function licenseSection")])
+check("2.52.3 英文包含订购按钮", '"邮件订购":"Order by e-mail"' in lang and '"查看价格":"View pricing"' in lang)
+
 conn.close()
 print("%d/%d passed" % (sum(R), len(R)))
 sys.exit(0 if all(R) else 1)

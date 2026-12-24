@@ -4,7 +4,7 @@
 
 A self-hosted, AI-native operations monitoring platform: servers, network and facility devices, databases, multi-cloud resources and websites in one place, with built-in security scanning, an AI assistant and AI agent, wall-screen dashboards and 3D digital twins. Nothing needs to be installed on monitored machines by default, deployment is one command, and your data stays on your own server.
 
-Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.52.2
+Developed by [Lyibai.com](https://lyibai.com) · [中文](README.zh-CN.md) · Current release 2.52.3
 
 ![Global operations screen](docs/images/en-screen-global.webp)
 
@@ -173,7 +173,7 @@ Add `--dry-run` to preview or `--uninstall` to remove; use an offline release pa
 | Scale 1000 | `scale-1000` | Up to 1,000 | Scheduler writes results as they arrive, adaptive concurrency, back-off, shared cache |
 | Scale 5000 | `scale-5000` | 1,000–5,000, multiple sites | Collector nodes per site, reader processes, standby server |
 
-All three product lines are at 2.52.2 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
+All three product lines are at 2.52.3 and share the same licence, accounts and configuration format; you can upgrade in place to a larger line and keep all data.
 
 | Edition | Monitored objects | Features |
 |---|---|---|
@@ -196,6 +196,7 @@ Website monitoring is unlimited in every edition. Up to 20 devices, use the open
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) · [tests](tests/README.md) | |
 | Licensing | [licensing](docs/en/licensing.md) | [licensing](docs/zh/licensing.md) |
 | Security and privacy | [security-privacy](docs/en/security-privacy.md) | [security-privacy](docs/zh/security-privacy.md) |
+| Pricing | [pricing](docs/en/pricing.md) | [pricing](docs/zh/pricing.md) |
 | Support | [support](docs/en/support.md) | [support](docs/zh/support.md) |
 | Architecture | [architecture](docs/en/architecture.md) | [architecture](docs/zh/architecture.md) |
 | Release notes | [CHANGELOG.md](CHANGELOG.md) | |
@@ -203,6 +204,7 @@ Website monitoring is unlimited in every edition. Up to 20 devices, use the open
 
 ## Contact and licensing
 
+- Pricing: [docs/en/pricing.md](docs/en/pricing.md)
 - Licences, quotes, deployment and customisation: **wwfu@outlook.com**
 - Questions and suggestions: open an issue in this repository; report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
