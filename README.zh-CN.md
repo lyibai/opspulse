@@ -179,11 +179,11 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 | 版本 | 监控对象 | 功能 |
 |---|---|---|
-| 免费版 | 每套最多 5 个 | 全部功能，长期可用（仅限自身内部使用） |
+| 开源版 | 每套最多 20 个设备 | 全部功能，长期可用（仅限自身内部使用） |
 | 专业版 | 按许可证 | 全部功能 |
 | 企业版 | 按许可证（可不限） | 全部功能 |
 
-网站监控在各版本中都不限数量。先用免费版把自己最关心的 5 台机器接进来试试，满意再升级许可证，数据原样保留。
+网站监控在各版本中都不限数量。20 个设备以内用开源版即可；设备更多时导入商业版（专业版、企业版）许可证，原地生效，数据原样保留。
 
 ## 文档
 
@@ -208,7 +208,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 - 购买许可证、报价、部署与定制咨询：**wwfu@outlook.com**
 - 产品问题与建议：在本仓库提交 Issue；安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
 
-OpsPulse 为商业软件，源代码公开可查阅。免费版每套最多 5 个监控对象、全部功能可用；更多对象需购买专业版或企业版许可证。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+OpsPulse 公开全部源代码。开源版每套最多 20 个设备、全部功能可用；超过 20 个设备需购买商业版（专业版或企业版）许可证。详见 [LICENSE](LICENSE) 和 [许可证](docs/zh/licensing.md)。第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 截图来自 OpsPulse 在线演示站（模拟数据）。
 

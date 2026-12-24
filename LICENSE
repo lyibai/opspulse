@@ -1,5 +1,5 @@
-OpsPulse Commercial Licence / OpsPulse 商业许可协议
-Version 1.1 — 07/12/2026
+OpsPulse Licence (Open-Source Edition and Commercial Editions) / OpsPulse 许可协议（开源版与商业版）
+Version 2.0 — 24/12/2026
 
 Copyright (c) 2026 Kai Fu (Lyibai.com). All rights reserved.
 Developed by Lyibai.com — https://lyibai.com
@@ -11,29 +11,29 @@ ENGLISH
    source code, documentation and updates.
    "Licensor" means Kai Fu, trading as Lyibai.com.
    "Licence File" means a licence text block signed by the Licensor.
-   "Monitored Object" means an enabled server or device configured in the Software. Websites are not Monitored
-   Objects.
+   "Device" (also "Monitored Object") means an enabled server or device configured in the Software. Websites are not
+   Devices.
    "Installation" means one running copy of the Software with its own database (remote collector nodes of that copy
    are part of the same Installation).
 
-2. Free edition
-   You may install and use the Software at no cost for your own internal purposes with up to five (5) Monitored
-   Objects per Installation, without a Licence File.
+2. Open-source edition
+   The complete source code of the Software is published. Without a Licence File and at no cost, you may install, use,
+   read and modify the Software for your own internal purposes with up to twenty (20) Devices per Installation.
 
-3. Paid editions
-   Use beyond the Free edition limit requires a Licence File obtained from the Licensor. The Licence File states the
-   licensee, edition, number of Monitored Objects, term and the date until which updates and support are included.
+3. Commercial editions
+   Use beyond the Open-source edition limit requires a Licence File obtained from the Licensor. The Licence File states the
+   licensee, edition, number of Monitored Devices, term and the date until which updates and support are included.
    One Licence File may be used for one Installation at a time. Fees and payment terms are set in the order.
 
 4. Updates and support
    Versions released before the support date in the Licence File are covered by the licence. Support is provided as
    described in the Licensor's support policy (docs/en/support.md) or a separate support agreement. When the
-   term of a Licence File ends, the Installation continues as the Free edition.
+   term of a Licence File ends, the Installation continues as the Open-source edition.
 
-5. Source availability
+5. Source code
    The source code is published for transparency, security review and self-hosting. You may read it and modify it for
    your own internal use. You may not:
-   (a) remove, disable or circumvent the licence verification or the Monitored Object limit;
+   (a) remove, disable or circumvent the licence verification or the Device limit;
    (b) sell, sublicense, rent or offer the Software (original or modified) as a hosted service to third parties
        without the Licensor's written permission;
    (c) remove copyright, licence or developer notices.
@@ -56,7 +56,7 @@ ENGLISH
    delayed. Monitoring software supports, but does not replace, your own operational procedures.
 
 9. Termination
-   This licence ends automatically if you breach it. On termination you must stop using paid features and delete
+   This licence ends automatically if you breach it. On termination you must stop using commercial-edition features and delete
    copies obtained in breach. Clauses 6, 8 and 11 survive termination.
 
 10. Assignment
@@ -72,23 +72,23 @@ ENGLISH
 1. 定义
    “本软件”指 OpsPulse 的所有产品线（标准版 1.6、千台版 1.7、五千台版 2.0），包括源代码、文档及更新。
    “许可方”指以 Lyibai.com 名义经营的 Kai Fu。“许可证文件”指由许可方签名的许可证文本。
-   “监控对象”指在本软件中已启用的服务器或设备；网站不属于监控对象。
+   “设备”（又称“监控对象”）指在本软件中已启用的服务器或设备；网站不属于设备。
    “一套安装”指一个运行中的本软件副本及其自有数据库（该副本的远程采集节点属于同一套安装）。
 
-2. 免费版
-   无需许可证文件，即可为自身内部用途免费安装和使用本软件，每套安装最多 5 个监控对象。
+2. 开源版
+   本软件公开全部源代码。无需许可证文件，即可为自身内部用途免费安装、使用、阅读和修改本软件，每套安装最多 20 个设备。
 
-3. 付费版本
-   超出免费版限额的使用，须向许可方取得许可证文件。许可证文件载明被许可人、版本、监控对象数量、期限及更新与技术支持截止日期。
+3. 商业版
+   超出开源版限额的使用，须向许可方取得许可证文件。许可证文件载明被许可人、版本、设备数量、期限及更新与技术支持截止日期。
    一份许可证文件同一时间只能用于一套安装。费用与付款条件以订单为准。
 
 4. 更新与技术支持
    技术支持截止日期之前发布的版本属于许可范围。技术支持按许可方的支持政策（docs/zh/support.md）或另行签订的支持协议提供。
-   许可证期限届满后，该安装按免费版继续运行。
+   许可证期限届满后，该安装按开源版继续运行。
 
-5. 源代码公开
+5. 源代码
    源代码公开用于透明、安全审查和自托管。你可以阅读并为自身内部用途修改源代码，但不得：
-   (a) 删除、禁用或绕过许可证校验或监控对象数量限制；
+   (a) 删除、禁用或绕过许可证校验或设备数量限制；
    (b) 未经许可方书面同意，向第三方出售、转授权、出租本软件（原版或修改版），或以托管服务形式提供；
    (c) 删除版权、许可或开发者声明。
 
@@ -105,7 +105,7 @@ ENGLISH
    许可方不对间接或后果性损失负责，包括告警遗漏或延迟造成的损失。监控软件用于辅助而非取代你自己的运维流程。
 
 9. 终止
-   违反本许可即自动终止。终止后须停止使用付费功能，并删除违约取得的副本。第 6、8、11 条在终止后继续有效。
+   违反本许可即自动终止。终止后须停止使用商业版功能，并删除违约取得的副本。第 6、8、11 条在终止后继续有效。
 
 10. 转让
     你的业务由继承方承接时，可书面通知许可方后转让许可证文件；其他情况下，未经许可方同意不得转让。

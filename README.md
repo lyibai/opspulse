@@ -177,11 +177,11 @@ All three product lines are at 2.52.1 and share the same licence, accounts and c
 
 | Edition | Monitored objects | Features |
 |---|---|---|
-| Free | Up to 5 per installation | All features, no time limit (internal use only) |
+| Open-source | Up to 20 devices per installation | All features, no time limit (internal use only) |
 | Professional | Per licence | All features |
 | Enterprise | Per licence (can be unlimited) | All features |
 
-Website monitoring is unlimited in every edition. Start with the five machines you care about most on the free edition, and upgrade the licence when you are happy; your data stays as it is.
+Website monitoring is unlimited in every edition. Up to 20 devices, use the open-source edition; for more, import a commercial (Professional or Enterprise) licence, which applies in place and keeps your data as it is.
 
 ## Documentation
 
@@ -206,7 +206,7 @@ Website monitoring is unlimited in every edition. Start with the five machines y
 - Licences, quotes, deployment and customisation: **wwfu@outlook.com**
 - Questions and suggestions: open an issue in this repository; report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-OpsPulse is commercial software with its source code published for review. The free edition covers up to 5 monitored objects per installation with all features; more objects need a Professional or Enterprise licence. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+OpsPulse publishes its complete source code. The open-source edition covers up to 20 devices per installation with all features; more than 20 devices need a commercial (Professional or Enterprise) licence. See [LICENSE](LICENSE) and [Licensing](docs/en/licensing.md). Third-party components: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Screenshots are from the OpsPulse online demo (simulated data).
 

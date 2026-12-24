@@ -129,7 +129,7 @@ Certificates are stored in `/etc/opspulse/ssl/`. acme.sh checks for renewal dail
 ## 4. After installation
 
 1. **Sign in**: `cat /etc/opspulse/initial-admin.txt`, open `https://<domain>`, and enrol an authenticator app at first sign-in (save the recovery codes). Then store the password in a password manager and delete the file.
-2. **Import a licence (optional)**: the Free edition monitors 5 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "System settings → Licence"; no restart is needed. See [Licensing](licensing.md).
+2. **Import a licence (optional)**: the open-source edition monitors up to 20 servers / devices with every feature. After purchasing Pro or Enterprise, paste the licence under "System settings → Licence"; no restart is needed. See [Licensing](licensing.md).
 3. **Add servers**: "Monitored objects → Add monitored object". Enter the target account's password once and the monitoring key is deployed automatically; or add `/root/.ssh/opspulse_ed25519.pub` to the target's `authorized_keys` yourself.
 4. **Notifications and branding**: configure WeCom / DingTalk / Feishu / webhook / e-mail under "Alerts & notifications"; "System settings → Branding" applies your own name and logo. If the console is reachable from the internet, tick "Neutral sign-in page".
 5. **(Optional) security tools**:
