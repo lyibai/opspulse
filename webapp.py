@@ -2048,7 +2048,7 @@ class Handler(BaseHTTPRequestHandler):
                     sto = storage.load_settings(conn)
                     trend_view = {"view": sto["view_default"], "fy_start": sto["fy_start"]}
                     if u["role"] == "admin" and (st["over"] or st["expired"] or st["error"] or st.get("grace_days_left") or 0 <= st.get("days_left", 99) <= 30):
-                        lic["warn"] = st["error"] or st.get("warn") or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集" % (st["used"], st["edition_label"], st["max_nodes"])
+                        lic["warn"] = st["error"] or st.get("warn") or ("已启用 %d 台，超过%s允许的 %d 台，超出部分不会采集。价格与订购方式见“系统设置 → 许可证”" % (st["used"], st["edition_label"], st["max_nodes"])
                                                       if st["over"] else "许可证将在 %d 天后到期" % st["days_left"])
                     tune = tuning.load(conn)
                 finally:
