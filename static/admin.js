@@ -1878,6 +1878,50 @@ function copyBtn(host, sel, text){
   const b = host.querySelector(sel); if(!b) return;
   b.addEventListener('click', ()=>M.copyText(text));
 }
+// 2.52.3：开源版 / 即将到期时，许可证页给出价格链接与预填好的订购邮件（激活请求码、版本、已启用数量）。
+function licMailto(r, renew){
+  const en = window.I18N && window.I18N.lang === 'en', n = r.used, ver = r.version ? 'OpsPulse ' + r.version : 'OpsPulse';
+  const subject = en ? (renew ? 'OpsPulse licence renewal' : 'OpsPulse commercial licence order') : (renew ? 'OpsPulse 许可证续订' : 'OpsPulse 商业版订购');
+  const body = (en ? [
+    'Hello,', '', renew ? 'I would like to renew my OpsPulse licence.' : 'I would like to order an OpsPulse commercial licence.', '',
+    'Company / licensee: ', 'Contact name and phone: ', 'Devices needed (tier): ', 'Term (annual subscription / perpetual): ', 'Offer code (if any): ', '',
+    'This installation:', '- Software version: ' + ver, '- Enabled objects: ' + n, renew && r.id ? '- Licence ID: ' + r.id : null,
+    '- Activation request code:', r.request_code || ''
+  ] : [
+    '您好，', '', renew ? '我想续订 OpsPulse 许可证。' : '我想订购 OpsPulse 商业版许可证。', '',
+    '公司 / 授权给：', '联系人与电话：', '需要的设备数（档位）：', '授权方式（年订阅 / 永久授权）：', '优惠码（如有）：', '',
+    '当前安装：', '- 软件版本：' + ver, '- 已启用的监控对象：' + n + ' 台', renew && r.id ? '- 许可证编号：' + r.id : null,
+    '- 激活请求码：', r.request_code || ''
+  ]).filter(x=>x !== null).join('\n');
+  return 'mailto:' + (r.sales_email || '') + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+}
+function licBuyPanel(r){
+  if(!r.sales_email) return '';
+  const en = window.I18N && window.I18N.lang === 'en', urls = r.pricing_url || {}, url = (en ? urls.en : urls.zh) || urls.zh || '';
+  const free = r.edition === 'free', soon = !free && r.days_left != null && r.days_left <= 60;
+  if(!free && !r.expired && !soon) return '';
+  const renew = !free || r.expired;
+  const priceBtn = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看价格</a>` : '';
+  const mailBtn = `<a class="btn primary" href="${esc(licMailto(r, renew && !!r.id))}">${renew && r.id ? '邮件续订' : '邮件订购'}</a>`;
+  if(!free || (r.expired && r.id)){
+    const msg = r.expired ? '许可证已到期，当前按开源版运行。续订后导入新许可证即可恢复，监控数据不受影响。'
+      : `许可证将在 ${r.days_left} 天后到期。续订后导入新许可证即可，监控数据不受影响。`;
+    return `<div class="panel panel-pad lic-buy" style="margin-bottom:14px"><h3 style="margin:0 0 6px">续订许可证</h3>
+      <p class="dim" style="margin:0 0 10px">${msg}</p><div class="dlg-actions" style="justify-content:flex-start;gap:8px">${mailBtn}${priceBtn}</div></div>`;
+  }
+  const lim = r.free_nodes || r.max_nodes || 20, pct = Math.min(100, Math.round(r.used / lim * 100));
+  const level = r.used >= lim ? 'bad' : r.used >= lim * 0.8 ? 'mid' : 'good';
+  const note = r.used > lim ? '已超过开源版上限，超出部分不会采集。'
+    : r.used === lim ? '已达到开源版上限，再新增的监控对象需要商业版许可证。'
+    : r.used >= lim * 0.8 ? '已接近开源版上限。' : '';
+  return `<div class="panel panel-pad lic-buy" style="margin-bottom:14px"><h3 style="margin:0 0 6px">升级到商业版</h3>
+    <div style="display:flex;justify-content:space-between;font-size:12.5px"><span>开源版已启用</span><b>${r.used} / ${lim} 台</b></div>
+    <span class="bar" style="height:6px"><i class="${level}" style="width:${pct}%"></i></span>
+    ${note ? `<p style="margin:8px 0 0">${note}</p>` : ''}
+    <p class="dim" style="margin:8px 0 10px">超过 ${lim} 个设备需要商业版许可证，专业版与企业版按设备数分档，价格见“查看价格”。许可证离线激活，导入即生效，监控数据不受影响。</p>
+    <div class="dlg-actions" style="justify-content:flex-start;gap:8px">${priceBtn}${mailBtn}</div>
+    <p class="dim" style="margin:10px 0 0;font-size:12px">订购流程：① 点“邮件订购”，邮件里已填好本安装的激活请求码、版本和已启用数量，补充公司与所需档位后发送；② 收到订单确认后付款；③ 收到许可证后在下方第 2 步导入。</p></div>`;
+}
 async function licenseSection(){
   let host = SY.el.querySelector('#licSec');
   if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; SY.el.querySelector('#sysLicense').appendChild(host); }
@@ -1895,10 +1939,12 @@ async function licenseSection(){
   const sr = r.showroom || {};                       // 1.5.0：只有装了演示插件的展示环境才显示
   if(sr.installed) rows.push(['演示模式', sr.on ? '开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭）' : '已安装演示插件，未开启']);
   const rev = r.revocations;
+  const buy = licBuyPanel(r);
   host.innerHTML = `<div class="section-head"><h2>许可证</h2></div>
     ${r.error ? `<div class="callout danger">${esc(r.error)}</div>` : ''}
     ${r.warn ? `<div class="callout warn">${esc(r.warn)}</div>` : ''}
     ${r.over ? `<div class="callout danger">已启用的监控对象超过当前版本允许的数量，超出部分不会采集。请导入许可证或停用不需要的对象。</div>` : ''}
+    ${buy}
     <div class="sto-grid"><div class="panel panel-pad"><div class="sto-kv">${rows.map(x=>`<div><span>${x[0]}</span><b ${x[0] === '授权给' || x[0] === '安装编号' || x[0] === '许可证编号' ? 'data-i18n-skip' : ''}>${esc(String(x[1]))}</b></div>`).join('')}</div>
       <div class="dim sto-last">${r.edition === 'free' ? `开源版可监控 ${r.free_nodes} 个服务器 / 设备（网站不限），全部功能可用。` : ''}</div></div>
     <div class="panel panel-pad">
