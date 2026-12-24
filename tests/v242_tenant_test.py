@@ -29,7 +29,7 @@ import tenants  # noqa: E402
 import webapp  # noqa: E402
 import licensing  # noqa: E402
 
-# 多租户功能回归使用不限量测试许可；生产环境仍执行 licensing.can_add 的免费版与许可证上限。
+# 多租户功能回归使用不限量测试许可；生产环境仍执行 licensing.can_add 的开源版与许可证上限。
 licensing.can_add = lambda conn: (True, "")
 
 R = []

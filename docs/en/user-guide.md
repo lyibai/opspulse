@@ -299,7 +299,7 @@ The "Licence" section at the bottom of the settings page shows the edition, lice
 
 - Paste the full licence (including the `-----BEGIN OPSPULSE LICENSE-----` and `-----END OPSPULSE LICENSE-----` lines) and click "Import". It takes effect immediately.
 - Over the limit: no further servers / devices can be added or enabled, enabled objects beyond the limit are not collected, and the page shows a warning. Websites are not counted.
-- After expiry OpsPulse runs as the Free edition (5 objects); no data is lost. Administrators see a reminder from 30 days before expiry.
+- After expiry OpsPulse runs as the open-source edition (20 devices); no data is lost. Administrators see a reminder from 30 days before expiry.
 
 ### 4.11 Branding (administrators)
 

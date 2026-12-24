@@ -10,7 +10,7 @@ The `v232_*` through `v248_*` suites additionally cover alert acknowledgement, A
 |---|---|---|
 | `theme_test.py` | Interface styles: per-user preference API and validation, administrator default, sign-in page default, user choice wins, sidebar switch saved to the account, kept after reload, account page and branding select | Playwright + Chrome |
 | `branding_test.py` | Branding settings, public vs signed-in data, sign-in page (product and neutral), logo validation | Playwright + Chrome |
-| `license_test.py` | Licence signing / verification, tampering, expiry, Free edition limit (add / enable / collector), console endpoints | — |
+| `license_test.py` | Licence signing / verification, tampering, expiry, open-source edition limit (add / enable / collector), console endpoints | — |
 | `agent_test.py` | AI access: tokens, scopes, MCP and REST, fix and operations requests, batch confirmation, kernels, reports | sandbox sshd |
 | `sync_test.py` | Configuration export / import / pull between two installations | — |
 | `storage_test.py` | Data retention, clean-up and disk guard | sandbox sshd |
