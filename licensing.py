@@ -43,7 +43,7 @@ import time
 import monitor_db as mdb
 
 FREE_NODES = 20
-RELEASE_DATE = "2026-12-10"                   # date of this release: perpetual licences cover releases up to updates_until
+RELEASE_DATE = "2026-12-25"                   # date of this release: perpetual licences cover releases up to updates_until
 GRACE_DAYS = 14
 REVOKED_BUILTIN = set()                       # licence IDs revoked by the vendor, updated with each release
 V2_DOMAIN = b"OPSPULSE-LICENSE-V2\n"
