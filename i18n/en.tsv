@@ -5068,3 +5068,9 @@ id 无效 => Invalid id
 邮件订购 => Order by e-mail
 邮件续订 => Renew by e-mail
 订购流程：① 点“邮件订购”，邮件里已填好本安装的激活请求码、版本和已启用数量，补充公司与所需档位后发送；② 收到订单确认后付款；③ 收到许可证后在下方第 2 步导入。 => How to order: ① click “Order by e-mail”; the message already contains this installation's activation request code, version and enabled count, so add your company and the tier you need, then send it; ② pay once you receive the order confirmation; ③ import the licence you receive in step 2 below.
+# 2.52.4 登录页 Cookie 提示
+本站只使用必要的 Cookie：用于保持登录状态和打开共享链接，不用于广告或跟踪。界面语言、风格等偏好只保存在你的浏览器中。 => This site uses only essential cookies: to keep you signed in and to open shared links. They are not used for advertising or tracking. Preferences such as language and theme are stored only in your browser.
+知道了 => Got it
+登录页 Cookie 提示：访客首次打开登录页时在底部显示 Cookie 说明，点“知道了”后该浏览器不再显示 => Cookie notice on the sign-in page: shows a cookie notice at the bottom the first time a visitor opens the sign-in page; once they click “Got it”, it is not shown again in that browser
+说明内容：只使用保持登录和打开共享链接所必需的 Cookie，不用于广告或跟踪。 => Notice text: only the cookies needed to keep users signed in and to open shared links are used; none for advertising or tracking.
+名称、副标题、登录页文字、通知标签、Logo 和登录页 Cookie 提示都恢复为默认。确定？ => Restore the default name, subtitles, sign-in page text, notification tag, logo and sign-in Cookie notice?

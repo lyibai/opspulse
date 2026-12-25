@@ -1076,11 +1076,11 @@ CONFIG_TOOLS += [
         "name": "set_branding",
         "description": "Propose branding texts (blank = default): name, name_en, tagline, tagline_en, login_title, login_title_en, "
                        "login_sub, login_sub_en, login_note, login_note_en, notify_tag; theme_default dark / light; "
-                       "login_neutral; reset = everything back to default. The logo is uploaded on the Branding page.",
+                       "login_neutral; cookie_notice (Cookie notice on the sign-in page); reset = everything back to default. The logo is uploaded on the Branding page.",
         "parameters": {"type": "object", "properties": {
             "name": _S, "name_en": _S, "tagline": _S, "tagline_en": _S, "login_title": _S, "login_title_en": _S, "login_sub": _S,
             "login_sub_en": _S, "login_note": _S, "login_note_en": _S, "notify_tag": _S,
-            "theme_default": {"type": "string", "enum": ["dark", "light"]}, "login_neutral": _B, "reset": _B, "reason": _S},
+            "theme_default": {"type": "string", "enum": ["dark", "light"]}, "login_neutral": _B, "cookie_notice": _B, "reset": _B, "reason": _S},
             "required": ["reason"]}}},
     {"type": "function", "function": {
         "name": "set_security_policy",

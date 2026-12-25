@@ -430,6 +430,26 @@ check("2.52.3 价格页存在且被文档链接", os.path.exists(os.path.join(RO
 check("2.52.3 产品不请求外部价格数据（只给链接）", "fetch(" not in adm[adm.index("function licMailto("):adm.index("async function licenseSection")])
 check("2.52.3 英文包含订购按钮", '"邮件订购":"Order by e-mail"' in lang and '"查看价格":"View pricing"' in lang)
 
+# ---------------------------------------------------------------- 12. 2.52.4 登录页 Cookie 提示（可开关）
+import branding as _br  # noqa: E402
+check("2.52.4 Cookie 提示默认开启并对登录页公开", _br.load(conn)["cookie_notice"] is True and _br.public(conn).get("cookie_notice") is True)
+_br.save(conn, {"cookie_notice": False}, 1)
+check("2.52.4 关闭 Cookie 提示后登录页拿到 false", _br.public(conn)["cookie_notice"] is False)
+_br.save(conn, {"login_note": ""}, 2)
+check("2.52.4 保存其他品牌项不改变 Cookie 提示开关", _br.public(conn)["cookie_notice"] is False)
+_ch = _br.save(conn, {"cookie_notice": True}, 3)
+check("2.52.4 重新开启并记入变更", _br.public(conn)["cookie_notice"] is True and "cookie_notice" in _ch, _ch)
+_br.save(conn, {"cookie_notice": False}, 4); _br.save(conn, {"reset": True}, 5)
+check("2.52.4 恢复默认时 Cookie 提示回到开启", _br.public(conn)["cookie_notice"] is True)
+idx, app = src("static/index.html"), src("static/app.js")
+check("2.52.4 登录页有悬浮 Cookie 提示与“知道了”", 'id="cookieBar"' in idx and 'id="cookieOk"' in idx and idx.index('id="cookieBar"') > idx.index('<div id="login"')
+      and "不用于广告或跟踪" in idx and "cookie-bar" in src("static/style.css"))
+check("2.52.4 点击后记在浏览器、开关为 false 时不显示", "cookie_notice_ack" in app and "localStorage.setItem(COOKIE_ACK" in app
+      and "BRAND.b.cookie_notice === true" in app and "'cookie_notice'" in app)
+check("2.52.4 品牌与外观里有开关，AI 品牌工具可设置", "br_cookie" in adm and "body.cookie_notice" in adm
+      and '"cookie_notice"' in src("webapp.py") and '"cookie_notice": _B' in src("ai.py"))
+check("2.52.4 Cookie 提示有英文", "This site uses only essential cookies" in lang and '"知道了":"Got it"' in lang)
+
 conn.close()
 print("%d/%d passed" % (sum(R), len(R)))
 sys.exit(0 if all(R) else 1)

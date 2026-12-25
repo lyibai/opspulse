@@ -1809,6 +1809,8 @@ async function brandingSection(){
       <p class="dim" style="margin-top:0">留空的项使用默认文字（随界面语言自动翻译）；填写的文字原样显示。英文栏可选，英文界面优先显示英文栏的内容。</p>
       <label class="chk"><input type="checkbox" id="br_neutral" ${b.login_neutral ? 'checked' : ''}> 中性登录页：登录页不显示产品名称和功能介绍，默认标题改为“安全登录”（控制台对外网开放时建议开启）</label>
       <div class="dim" style="margin:4px 0 12px">登录页和 Logo 对外公开可见；平台名称只在登录后显示。</div>
+      <label class="chk"><input type="checkbox" id="br_cookie" ${b.cookie_notice ? 'checked' : ''}> 登录页 Cookie 提示：访客首次打开登录页时在底部显示 Cookie 说明，点“知道了”后该浏览器不再显示</label>
+      <div class="dim" style="margin:4px 0 12px">说明内容：只使用保持登录和打开共享链接所必需的 Cookie，不用于广告或跟踪。</div>
       ${BRAND_FIELDS.map(f=>`<div class="field"><label>${f[1]}</label><div class="row2">
           <div>${field(f[0], d[f[0]] || "（不显示）", f[3])}<span class="dim">${f[2]}</span></div>
           <div>${field(f[0] + '_en', 'English (optional)', f[3])}</div></div></div>`).join('')}
@@ -1861,13 +1863,14 @@ async function brandingSection(){
     if(logo !== null) body.logo = logo;
     body.theme_default = host.querySelector('#br_theme').value;
     body.login_neutral = host.querySelector('#br_neutral').checked;
+    body.cookie_notice = host.querySelector('#br_cookie').checked;
     const btn = e.currentTarget; btn.disabled = true;
     try{ done(await M.api('/api/admin/branding', body)); }
     catch(ex){ if(ex instanceof M.AuthError){ M.handleError(ex); return; } err.textContent = ex.message; }
     finally{ btn.disabled = false; }
   });
   host.querySelector('#brReset').addEventListener('click', async ()=>{
-    if(!await M.confirmDlg('恢复默认', '名称、副标题、登录页文字、通知标签和 Logo 都恢复为默认。确定？', '恢复默认', true)) return;
+    if(!await M.confirmDlg('恢复默认', '名称、副标题、登录页文字、通知标签、Logo 和登录页 Cookie 提示都恢复为默认。确定？', '恢复默认', true)) return;
     const res = await guard(()=>M.api('/api/admin/branding', {reset: true})); if(res) done(res);
   });
 }

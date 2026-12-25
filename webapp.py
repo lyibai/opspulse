@@ -7050,7 +7050,7 @@ def _apply_steward(h, u, tool, a, secrets):
         h.admin_post(u, "/api/admin/storage", data)
         return True, "已保存数据保留设置"
     if tool == "set_branding":
-        b = pick(tuple(branding.TEXT_LIMITS) + ("theme_default", "login_neutral", "reset"))
+        b = pick(tuple(branding.TEXT_LIMITS) + ("theme_default", "login_neutral", "cookie_notice", "reset"))
         b.pop("logo", None)
         h.admin_post(u, "/api/admin/branding", b)
         return True, "已保存品牌外观"

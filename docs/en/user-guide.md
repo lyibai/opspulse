@@ -316,6 +316,7 @@ The "Branding" section on the settings page applies your own brand (white label)
 
 - Every text item has an optional English version, used in the English interface; blank fields use the defaults.
 - **Neutral sign-in page**: hides the product name and feature list and uses "Secure Sign-in" as the default title. Recommended when the console is reachable from the internet — and keep the system's purpose, internal names, domains and IP addresses out of the sign-in text and logo.
+- **Cookie notice on the sign-in page** (on by default): the first time a visitor opens the sign-in page, a notice at the bottom explains that only essential cookies are used (to keep users signed in and to open shared links; none for advertising or tracking). Once the visitor clicks "Got it", it is not shown again in that browser. Untick it to turn the notice off.
 - "Restore defaults" resets everything. Changes are recorded in the audit log.
 
 ### 4.12 Interface style
