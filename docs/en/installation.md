@@ -1,6 +1,6 @@
 # OpsPulse Installation
 
-Applies to Standard (`main`, current version 2.52.3), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
+Applies to Standard (`main`, current version 2.52.4), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`); `release/1.6` is the legacy Standard branch kept at 1.6.x. All three lines use the same one-command script `deploy/get.sh` and installer `deploy/install.sh`; only the product-line option differs. Run the commands below as root (or with `sudo`).
 
 > **See it first**: two live demo sites with the same content, Seoul <https://mdemo.sel.lyibai.com> (outside mainland China) and Guangzhou <https://mdemo.can.lyibai.com> (mainland China). The demo account and today's password are on the sign-in page; data is simulated and reset every night at 3:00. This is what your console will look like once installed.
 
@@ -12,7 +12,7 @@ Applies to Standard (`main`, current version 2.52.3), Scale 1000 (`scale-1000`) 
 
 | Line | Monitored objects | One-command option | Recommended server |
 |---|---|---|---|
-| Standard (`main`, current 2.52.3) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
+| Standard (`main`, current 2.52.4) | up to about 200 | `--line standard` (default, downloads `main`) | 2 vCPU, 2–4 GB RAM, 20–40 GB disk |
 | Scale 1000 (`scale-1000`) | up to 1,000 | `--line 1000` (downloads `scale-1000`) | 4 vCPU, 8 GB RAM, 40–60 GB SSD |
 | Scale 5000 (`scale-5000`) | 1,000–5,000, several sites | `--line 5000` (downloads `scale-5000`) | central 4–8 vCPU, 8–16 GB, 80–120 GB SSD; collector node 2 vCPU 2 GB per ~1,000 objects |
 
@@ -76,7 +76,7 @@ Inside a git clone of this repository, `sudo bash deploy/get.sh ...` uses the cu
 Get the release package on a machine with internet access (from your supplier, or run `bash deploy/package.sh` in the code folder, which writes `dist/opspulse-<line>-<version>.tar.gz`, its `.sha256` and `get.sh`). Copy the three files into one folder on the server, then:
 
 ```bash
-sudo bash get.sh --package opspulse-standard-2.52.3.tar.gz --domain monitor.example.com --email admin@example.com
+sudo bash get.sh --package opspulse-standard-2.52.4.tar.gz --domain monitor.example.com --email admin@example.com
 ```
 
 The script checks the SHA-256 and stops on a mismatch. You can also unpack the package into an empty folder and run `sudo bash deploy/install.sh --domain …` from it.
