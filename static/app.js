@@ -279,6 +279,7 @@ function showLogin(msg){
   LG.token = ''; LG.done = null; LG.methods = null; setRecoveryMode(false); loginStep('pw');
   $('shell').hidden = true; $('login').hidden = false; document.title = brandLoginTitle();
   $('loginErr').textContent = msg || ''; $('p').value = '';
+  cookieBar();
   setTimeout(()=>($('u').value ? $('p') : $('u')).focus(), 0);
 }
 async function finishLogin(res){
@@ -389,7 +390,7 @@ function handleError(e){
    平台名称只在登录后由 /api/session 下发；“中性登录页”打开时，登录页不显示产品名称和功能介绍。
    留空的项用默认文字；自定义的文字原样显示，英文界面优先用“英文”栏。 */
 const BRAND = {b: {}, version: '', lic: '', page: ''};
-const BRAND_PUBLIC = ['login_title','login_title_en','login_sub','login_sub_en','login_note','login_note_en','logo','login_neutral','licensee'];
+const BRAND_PUBLIC = ['login_title','login_title_en','login_sub','login_sub_en','login_note','login_note_en','logo','login_neutral','licensee','cookie_notice'];
 const NEUTRAL = {login_title: '安全登录', login_sub: '仅限授权用户访问'};
 function brandText(k){
   const b = BRAND.b || {}, en = window.I18N && window.I18N.lang === 'en';
@@ -441,7 +442,20 @@ function applyBranding(b){
   const ic = document.querySelector('link[rel="icon"]');
   if(ic){ ic.type = logo ? logo.slice(5, logo.indexOf(';')) : 'image/svg+xml'; ic.href = logo || (neutral ? '/static/mark.svg' : '/static/favicon.svg'); }
   document.title = $('shell').hidden ? brandLoginTitle() : (BRAND.page ? BRAND.page + ' · ' : '') + brandName();
+  cookieBar();
 }
+/* 2.52.4 登录页 Cookie 提示：管理员在“品牌与外观”里可关闭；访客点“知道了”后记在本浏览器，之后不再显示。 */
+const COOKIE_ACK = 'cookie_notice_ack';
+function cookieAcked(){ try{ return !!localStorage.getItem(COOKIE_ACK); }catch(e){ return false; } }
+function cookieBar(){
+  const bar = $('cookieBar'); if(!bar) return;
+  bar.hidden = !(BRAND.b && BRAND.b.cookie_notice === true) || cookieAcked() || $('login').hidden;
+}
+document.addEventListener('click', e=>{
+  if(!e.target.closest || !e.target.closest('#cookieOk')) return;
+  try{ localStorage.setItem(COOKIE_ACK, String(Date.now())); }catch(err){}
+  $('cookieBar').hidden = true;
+});
 try{ const c = JSON.parse(localStorage.getItem('brand') || 'null'); if(c) BRAND.b = c; }catch(e){}
 
 /* 界面风格：深色（默认）/ 浅色玻璃。账号上的选择优先，其次是平台默认（品牌与外观里设置）。 */

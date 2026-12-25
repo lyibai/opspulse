@@ -45,12 +45,13 @@ def load(conn):
     out = {k: str(b.get(k) or "") for k in TEXT_LIMITS}
     out["logo"] = b.get("logo") or ""
     out["login_neutral"] = bool(b.get("login_neutral"))
+    out["cookie_notice"] = bool(b.get("cookie_notice", True))   # 2.52.4: Cookie notice on the sign-in page (on unless turned off)
     out["theme_default"] = b.get("theme_default") if b.get("theme_default") in THEMES else "dark"
     out["updated"] = int(b.get("updated") or 0)
     return out
 
 
-PUBLIC = ("login_title", "login_title_en", "login_sub", "login_sub_en", "login_note", "login_note_en", "logo", "login_neutral", "theme_default")
+PUBLIC = ("login_title", "login_title_en", "login_sub", "login_sub_en", "login_note", "login_note_en", "logo", "login_neutral", "theme_default", "cookie_notice")
 
 
 def public(conn):
@@ -108,6 +109,7 @@ def save(conn, data, now):
         new["logo"] = ""
         new["login_neutral"] = False
         new["theme_default"] = "dark"
+        new["cookie_notice"] = True
     else:
         new = {k: (_text(k, data[k]) if k in data else old[k]) for k in TEXT_LIMITS}
         if "logo" not in data or data["logo"] is None:
@@ -117,11 +119,12 @@ def save(conn, data, now):
         else:
             new["logo"] = check_logo(data["logo"])
         new["login_neutral"] = bool(data["login_neutral"]) if "login_neutral" in data else old["login_neutral"]
+        new["cookie_notice"] = bool(data["cookie_notice"]) if "cookie_notice" in data else old["cookie_notice"]
         td = data.get("theme_default", old["theme_default"])
         if td not in THEMES:
             raise mdb.ValidationError("界面风格无效")
         new["theme_default"] = td
-    changed = [k for k in list(TEXT_LIMITS) + ["logo", "login_neutral", "theme_default"] if new[k] != old[k]]
+    changed = [k for k in list(TEXT_LIMITS) + ["logo", "login_neutral", "theme_default", "cookie_notice"] if new[k] != old[k]]
     new["updated"] = now
     mdb.set_meta(conn, KEY, json.dumps(new, ensure_ascii=False))
     conn.commit()
