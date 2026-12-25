@@ -3,12 +3,17 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.4 — 25/12/2026
+
+- Licence page: “View pricing” now opens the pricing website https://www.lyb-world.com/pricing/ in the interface language (previously the pricing document on GitHub). The README, Overview and Licensing documents also give the website address. No other changes; no database or setting changes.
+  许可证页：“查看价格”改为按界面语言打开价格网站 https://www.lyb-world.com/pricing/ （原为 GitHub 上的价格文档）；README、产品介绍和许可证文档同时给出网站地址。无其他改动，无数据库或设置变更。
+
 ## 2.52.3 — 25/12/2026
 
 - Licence page: on the open-source edition it now shows how many of the 20 devices are in use (with a notice near and at the limit), a “View pricing” link and an “Order by e-mail” button that opens a message already containing this installation's activation request code, version and enabled count; when a commercial licence expires within 60 days or has expired, it offers “Renew by e-mail” instead. The limit messages shown when adding objects point to this page. No network request is made by the product.
   许可证页：开源版显示 20 台中已启用的数量（接近和达到上限时有提示），并提供“查看价格”链接和“邮件订购”按钮，邮件里已填好本安装的激活请求码、版本和已启用数量；商业版许可证 60 天内到期或已到期时改为“邮件续订”。新增监控对象时的数量上限提示指向该页面。产品本身不发起任何网络请求。
-- Pricing: published at https://www.lyb-world.com/pricing/ (the “View pricing” link on the licence page opens it in the interface language) and in docs/zh/pricing.md and docs/en/pricing.md, linked from the README, Overview and Licensing documents.
-  价格：发布在 https://www.lyb-world.com/pricing/ （许可证页“查看价格”按界面语言打开）以及 docs/zh/pricing.md、docs/en/pricing.md，README、产品介绍和许可证文档均已链接。
+- Pricing: published in docs/zh/pricing.md and docs/en/pricing.md (and a standalone page, site/pricing/index.html), linked from the README, Overview and Licensing documents.
+  价格：发布在 docs/zh/pricing.md 与 docs/en/pricing.md（另有独立网页 site/pricing/index.html），README、产品介绍和许可证文档均已链接。
 
 ## 2.52.2 — 24/12/2026
 
