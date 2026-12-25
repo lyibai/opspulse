@@ -5,8 +5,10 @@ Versions are released together for the three actively maintained product lines: 
 
 ## 2.52.4 — 25/12/2026
 
-- Licence page: “View pricing” now opens the pricing website https://www.lyb-world.com/pricing/ in the interface language (previously the pricing document on GitHub). The README, Overview and Licensing documents also give the website address. No other changes; no database or setting changes.
-  许可证页：“查看价格”改为按界面语言打开价格网站 https://www.lyb-world.com/pricing/ （原为 GitHub 上的价格文档）；README、产品介绍和许可证文档同时给出网站地址。无其他改动，无数据库或设置变更。
+- Licence page: “View pricing” now opens the pricing website https://www.lyb-world.com/pricing/ in the interface language (previously the pricing document on GitHub). The README, Overview and Licensing documents also give the website address.
+  许可证页：“查看价格”改为按界面语言打开价格网站 https://www.lyb-world.com/pricing/ （原为 GitHub 上的价格文档）；README、产品介绍和许可证文档同时给出网站地址。
+- Sign-in page: a cookie notice floats at the bottom the first time a visitor opens it. It states that only essential cookies are used (to keep users signed in and to open shared links; none for advertising or tracking). After “Got it” it is not shown again in that browser (remembered in the browser's local storage, not in a cookie). Administrators can turn it off under System settings → Branding (on by default). No database schema change.
+  登录页：访客首次打开时底部悬浮显示 Cookie 提示，说明只使用必要的 Cookie（保持登录状态和打开共享链接，不用于广告或跟踪）；点“知道了”后该浏览器不再显示（记在浏览器本地存储里，不另设 Cookie）。管理员可在“系统设置 → 品牌与外观”关闭（默认开启）。无数据库结构变更。
 
 ## 2.52.3 — 25/12/2026
 
