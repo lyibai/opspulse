@@ -419,7 +419,7 @@ check("HA 租约说明有英文", "Lease TTL %ss" in lang)
 # ---------------------------------------------------------------- 11. 2.52.3 许可证页购买入口与价格页
 import licensing as _lic  # noqa: E402
 _st = _lic.status(conn)
-check("2.52.3 许可证状态带价格链接与订购邮箱", _st["pricing_url"]["zh"].endswith("docs/zh/pricing.md") and _st["pricing_url"]["en"].endswith("docs/en/pricing.md")
+check("2.52.3 许可证状态带价格链接与订购邮箱", _st["pricing_url"]["zh"] == "https://www.lyb-world.com/pricing/?lang=zh" and _st["pricing_url"]["en"] == "https://www.lyb-world.com/pricing/?lang=en"
       and _st["sales_email"] == _lic.SALES_EMAIL)
 adm = src("static/admin.js")
 check("2.52.3 许可证页：开源版用量、查看价格、邮件订购 / 续订", "function licBuyPanel(" in adm and "function licMailto(" in adm and "${buy}" in adm

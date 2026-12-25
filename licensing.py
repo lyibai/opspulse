@@ -50,8 +50,8 @@ V2_DOMAIN = b"OPSPULSE-LICENSE-V2\n"
 REVOKE_DOMAIN = b"OPSPULSE-REVOCATIONS-V1\n"
 EDITIONS = {"free": "开源版", "pro": "专业版", "enterprise": "企业版"}
 # 2.52.3: where the licence page and the limit messages send administrators to see prices and order.
-PRICING_URL = {"zh": "https://github.com/lyibai/opspulse/blob/main/docs/zh/pricing.md",
-               "en": "https://github.com/lyibai/opspulse/blob/main/docs/en/pricing.md"}
+PRICING_URL = {"zh": "https://www.lyb-world.com/pricing/?lang=zh",
+               "en": "https://www.lyb-world.com/pricing/?lang=en"}
 SALES_EMAIL = "wwfu@outlook.com"
 DEVELOPER = "Lyibai.com"                      # shown on the licence page and in the documents
 
