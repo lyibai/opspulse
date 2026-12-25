@@ -204,7 +204,7 @@ Website monitoring is unlimited in every edition. Up to 20 devices, use the open
 
 ## Contact and licensing
 
-- Pricing: [docs/en/pricing.md](docs/en/pricing.md)
+- Pricing: [www.lyb-world.com/pricing](https://www.lyb-world.com/pricing/?lang=en) · [docs/en/pricing.md](docs/en/pricing.md)
 - Licences, quotes, deployment and customisation: **wwfu@outlook.com**
 - Questions and suggestions: open an issue in this repository; report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 

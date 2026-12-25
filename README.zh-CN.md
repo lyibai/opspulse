@@ -206,7 +206,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 
 ## 联系与授权
 
-- 价格：[docs/zh/pricing.md](docs/zh/pricing.md)
+- 价格：[www.lyb-world.com/pricing](https://www.lyb-world.com/pricing/?lang=zh) · [docs/zh/pricing.md](docs/zh/pricing.md)
 - 购买许可证、报价、部署与定制咨询：**wwfu@outlook.com**
 - 产品问题与建议：在本仓库提交 Issue；安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
 
