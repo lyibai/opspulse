@@ -4,7 +4,7 @@
 
 自托管的 AI 原生运维监控平台：服务器、网络与机房设备、数据库、多云资源、网站一处监控，内置安全扫描、AI 助手与 AI Agent、监控大屏和 3D 数字孪生。被监控端默认不装任何程序，一条命令部署，数据只保存在你自己的服务器上。
 
-开发者：[Lyibai.com](https://lyibai.com) · [English](README.md) · 当前版本 2.52.3
+开发者：[Lyibai.com](https://lyibai.com) · [English](README.md) · 当前版本 2.52.4
 
 ![全球运营指挥大屏](docs/images/zh-screen-global.webp)
 
@@ -175,7 +175,7 @@ curl -fsSL https://raw.githubusercontent.com/lyibai/opspulse/main/deploy/get.sh 
 | 千台版 | `scale-1000` | 1000 个以内 | 调度器即到即写、并发自适应、失败退避、共享缓存 |
 | 五千台版 | `scale-5000` | 1000–5000 个、多站点 | 各站点采集节点、读取进程、热备服务器 |
 
-三条产品线当前均为 2.52.3，许可证、账号和配置格式相同，可以原地升级到更高的产品线，数据全部保留。
+三条产品线当前均为 2.52.4，许可证、账号和配置格式相同，可以原地升级到更高的产品线，数据全部保留。
 
 | 版本 | 监控对象 | 功能 |
 |---|---|---|
