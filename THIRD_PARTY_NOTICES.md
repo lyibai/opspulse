@@ -30,6 +30,69 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
+## xterm.js (MIT)
+
+`static/xterm.js` and `static/xterm.css` are the xterm.js terminal emulator, used by the web terminal. They are served from
+this installation; nothing is loaded from a CDN. The licence text is also shipped as `static/LICENSE-xterm.txt`.
+
+```
+Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## xterm-addon-fit (MIT)
+
+`static/xterm-addon-fit.js` sizes the web terminal to its window. The licence text is also shipped as
+`static/LICENSE-xterm-addon-fit.txt`.
+
+```
+Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## Rajdhani font (SIL Open Font License 1.1)
+
+`static/twinx/fonts/rajdhani-latin-*-normal.woff2` (weights 400, 500, 600 and 700, Latin subset) are the Rajdhani font by
+the Indian Type Foundry, used for headings and figures in the digital twin displays. Copyright (c) 2014 Indian Type Foundry.
+The font is licensed under the SIL Open Font License, Version 1.1; the full licence text is shipped as
+`static/twinx/fonts/OFL-Rajdhani.txt`. The font files are unmodified and are not sold on their own.
+
 ## Open-source security scanners (optional, not bundled)
 
 The security checks can run these programs when an administrator has installed them. They are separate programs,
@@ -45,3 +108,19 @@ are not shipped with OpsPulse, and are only executed as external commands; their
 
 The vulnerability data used by Trivy and Grype comes from their upstream feeds under those projects' terms; the CISA
 Known Exploited Vulnerabilities catalogue is a U.S. government work.
+
+## Optional Python libraries (not bundled)
+
+OpsPulse itself uses only the Python standard library. The features below use a library only if an administrator has
+installed it with `pip`; these libraries are not shipped with OpsPulse and their licences apply to them.
+
+| Library | Licence | Used for |
+|---|---|---|
+| ReportLab | BSD-3-Clause | generating report PDFs on the server (without it, CSV export and the print page remain available) |
+| PyMySQL | MIT | connection test and migration tool for an external MySQL / MariaDB database |
+| mysqlclient (`MySQLdb`) | GPL-2.0-or-later | the same, as an alternative MySQL driver |
+| pg8000 | BSD-3-Clause | connection test and migration tool for an external PostgreSQL database |
+| psycopg2 | LGPL-3.0-or-later (with exceptions) | the same, as an alternative PostgreSQL driver |
+
+Fonts used inside generated PDFs are read from the server's own system fonts (or `MONITOR_PDF_FONT`), or ReportLab's
+built-in CID fonts; OpsPulse does not ship them.

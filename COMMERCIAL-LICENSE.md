@@ -46,8 +46,9 @@ ENGLISH
    compliance with the laws that apply to it. See docs/en/security-privacy.md.
 
 7. Third-party components
-   The Software includes third-party components under their own licences (xterm.js, xterm-addon-fit and three.js under
-   the MIT licence). See THIRD_PARTY_NOTICES.md.
+   The Software includes third-party components under their own licences: xterm.js, xterm-addon-fit and three.js under
+   the MIT licence, and the Rajdhani font under the SIL Open Font License 1.1. Optional programs and Python libraries
+   that an administrator installs separately are not part of the Software. See THIRD_PARTY_NOTICES.md.
 
 8. Warranty and liability
    The Software is provided "as is", without warranty of any kind beyond the guarantees that cannot be excluded under
@@ -100,7 +101,7 @@ ENGLISH
    你对自己的数据、备份及适用法律的合规负责。详见 docs/zh/security-privacy.md。
 
 7. 第三方组件
-   本软件包含按其自身许可发布的第三方组件（xterm.js、xterm-addon-fit、three.js，均为 MIT 许可），详见 THIRD_PARTY_NOTICES.md。
+   本软件包含按其自身许可发布的第三方组件：xterm.js、xterm-addon-fit、three.js（MIT 许可）和 Rajdhani 字体（SIL Open Font License 1.1）。管理员另行安装的可选程序和 Python 库不属于本软件。详见 THIRD_PARTY_NOTICES.md。
 
 8. 保证与责任
    除依《澳大利亚消费者法》不可排除的保证外，本软件按“现状”提供，不作任何保证。在法律允许限制责任的范围内，许可方的责任以
