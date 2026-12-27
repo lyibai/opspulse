@@ -452,7 +452,7 @@ check("2.52.4 Cookie 提示有英文", "This site uses only essential cookies" i
 
 # ---------------------------------------------------------------- 13. 新图标（浏览器标签页、手机主屏幕）
 _fav = src("static/favicon.svg")
-check("新图标：SVG 为渐变方块与脉搏线", "linearGradient" in _fav and 'viewBox="0 0 64 64"' in _fav and "stroke=\"#fff\"" in _fav)
+check("新图标：SVG 为渐变六边形与脉搏线", "linearGradient" in _fav and 'viewBox="0 0 64 64"' in _fav and "stroke=\"#fff\"" in _fav)
 _ico = open(os.path.join(ROOT, "static/favicon.ico"), "rb").read()
 _png = open(os.path.join(ROOT, "static/apple-touch-icon.png"), "rb").read()
 check("新图标：favicon.ico 含 3 个尺寸、apple-touch-icon 为 180×180 PNG", _ico[:4] == b"\x00\x00\x01\x00" and int.from_bytes(_ico[4:6], "little") == 3
