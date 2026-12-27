@@ -761,9 +761,10 @@ issue_cert() {
   mkdir_p "$(cert_dir)"
   [ "$DRY" = 1 ] || chmod 700 "$(cert_dir)"
   if [ -n "$EMAIL" ]; then run "$acme" --register-account -m "$EMAIL" --server letsencrypt >>"$LOG_FILE" 2>&1 || true; fi
+  # ec-384: acme.sh 3.1.8 refuses ec-256 without --force, before it contacts the CA.
   # rc 2 = certificate already valid and not due for renewal
   local rc=0
-  run "$acme" --issue -d "$DOMAIN" -w "$(webroot)" --server letsencrypt --keylength ec-256 >>"$LOG_FILE" 2>&1 || rc=$?
+  run "$acme" --issue -d "$DOMAIN" -w "$(webroot)" --server letsencrypt --keylength ec-384 >>"$LOG_FILE" 2>&1 || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 2 ] || return 1
   run "$acme" --install-cert -d "$DOMAIN" --ecc --key-file "$(cert_dir)/$DOMAIN.key" \
       --fullchain-file "$(cert_dir)/$DOMAIN.crt" --reloadcmd "$(reload_cmd_string)" >>"$LOG_FILE" 2>&1 || return 1
