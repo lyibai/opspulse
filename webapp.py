@@ -1967,7 +1967,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/twin-view/"):                               # 1.6.2: digital twin display layouts
             return self.twin_view(path)
         if path == "/favicon.ico":
-            return self.serve_static("favicon.svg")
+            return self.serve_static("favicon.ico")              # browsers that do not use the SVG icon ask for this
         if path.startswith("/agent/"):                       # 1.7: agent program and installers (no secret inside)
             return self.agent_download(path[len("/agent/"):])
         if path == "/api/agent/pull":                        # 1.7: pull-mode config (Bearer agent key)
