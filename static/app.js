@@ -441,6 +441,7 @@ function applyBranding(b){
     const src = logo || def; if(i.getAttribute('src') !== src) i.src = src; });
   const ic = document.querySelector('link[rel="icon"]');
   if(ic){ ic.type = logo ? logo.slice(5, logo.indexOf(';')) : 'image/svg+xml'; ic.href = logo || (neutral ? '/static/mark.svg' : '/static/favicon.svg'); }
+  const ti = document.querySelector('link[rel="apple-touch-icon"]'); if(ti) ti.href = logo || '/static/apple-touch-icon.png';   // 添加到手机主屏幕时的图标
   document.title = $('shell').hidden ? brandLoginTitle() : (BRAND.page ? BRAND.page + ' · ' : '') + brandName();
   cookieBar();
 }
