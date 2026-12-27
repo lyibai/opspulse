@@ -3,6 +3,13 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.5 — 27/12/2026
+
+- New product icon: a blue gradient hexagon with a white pulse line and a teal “online” dot, used for the browser tab, bookmarks, the console logo and the digital twin display pages (which had no tab icon before). Added `favicon.ico` (16, 32 and 48 px) for browsers that do not use SVG icons, now returned at `/favicon.ico`, and a 180 px icon for “Add to Home Screen” on phones. A custom logo set under System settings → Branding still replaces both. No database or setting changes.
+  新图标：蓝色渐变六边形配白色脉搏线和青绿色“在线”点，用于浏览器标签、书签、控制台 Logo 和数字孪生大屏页（这些页面原来没有标签图标）。新增 `favicon.ico`（16、32、48 像素），供不使用 SVG 图标的浏览器使用，`/favicon.ico` 现在返回它；新增 180 像素的手机“添加到主屏幕”图标。在“系统设置 → 品牌与外观”上传的自定义 Logo 仍会替换这两处。无数据库或设置变更。
+- Third-party notices: THIRD_PARTY_NOTICES.md now also lists xterm.js and xterm-addon-fit (MIT), the Rajdhani font (SIL Open Font License 1.1) and the optional Python libraries that are not shipped; COMMERCIAL-LICENSE.md section 7 lists the font as well.
+  第三方声明：THIRD_PARTY_NOTICES.md 补充 xterm.js、xterm-addon-fit（MIT）、Rajdhani 字体（SIL Open Font License 1.1）和不随产品附带的可选 Python 库；COMMERCIAL-LICENSE.md 第 7 条同步列出该字体。
+
 ## 2.52.4 — 25/12/2026
 
 - Licence page: “View pricing” now opens the pricing website https://www.lyb-world.com/pricing/ in the interface language (previously the pricing document on GitHub). The README, Overview and Licensing documents also give the website address.
