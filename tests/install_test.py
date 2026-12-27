@@ -94,6 +94,8 @@ def arg(k): return a[a.index(k) + 1] if k in a else ""
 if "--register-account" in a: sys.exit(0)
 if "--issue" in a:
     if os.environ.get("ACME_FAIL") == "1": sys.exit(1)
+    if arg("--keylength") == "ec-256" and "--force" not in a:      # as acme.sh 3.1.8 does: refused before any challenge
+        print("ec-256 is deprecated, use --force to continue"); sys.exit(1)
     d, wr = arg("-d"), arg("-w")
     tok = "tok123"
     p = os.path.join(wr, ".well-known", "acme-challenge"); os.makedirs(p, exist_ok=True)
@@ -241,6 +243,9 @@ def nginx_flow():
         acme = open(base + "/acme.log").read()
         check("Let's Encrypt：先开 HTTP，经 Nginx 完成验证，再安装证书", "--issue -d %s" % DOMAIN in acme and "--install-cert" in acme
               and "letsencrypt" in acme and "ops@example.com" in acme, acme)
+        subj = subprocess.run(["openssl", "x509", "-noout", "-subject", "-in", base + "/etc/opspulse/ssl/" + DOMAIN + ".crt"],
+                              stdout=subprocess.PIPE, universal_newlines=True).stdout
+        check("网站使用签发的证书，没有退回自签名", "LE-" + DOMAIN in subj and "自签名" not in out, subj)
         conf = open(base + "/nginx/conf.d/opspulse-%s.conf" % DOMAIN).read()
         check("站点配置：HTTPS、HSTS、终端 WebSocket、真实 IP", "listen 443 ssl" in conf and "Strict-Transport-Security" in conf
               and "location /api/terminal/ws" in conf and "Upgrade $http_upgrade" in conf and "X-Real-IP $remote_addr" in conf
