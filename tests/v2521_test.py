@@ -450,6 +450,17 @@ check("2.52.4 品牌与外观里有开关，AI 品牌工具可设置", "br_cooki
       and '"cookie_notice"' in src("webapp.py") and '"cookie_notice": _B' in src("ai.py"))
 check("2.52.4 Cookie 提示有英文", "This site uses only essential cookies" in lang and '"知道了":"Got it"' in lang)
 
+# ---------------------------------------------------------------- 13. 新图标（浏览器标签页、手机主屏幕）
+_fav = src("static/favicon.svg")
+check("新图标：SVG 为渐变方块与脉搏线", "linearGradient" in _fav and 'viewBox="0 0 64 64"' in _fav and "stroke=\"#fff\"" in _fav)
+_ico = open(os.path.join(ROOT, "static/favicon.ico"), "rb").read()
+_png = open(os.path.join(ROOT, "static/apple-touch-icon.png"), "rb").read()
+check("新图标：favicon.ico 含 3 个尺寸、apple-touch-icon 为 180×180 PNG", _ico[:4] == b"\x00\x00\x01\x00" and int.from_bytes(_ico[4:6], "little") == 3
+      and _png[:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(_png[16:20], "big") == 180 and int.from_bytes(_png[20:24], "big") == 180)
+check("新图标：页面引用与 /favicon.ico 路由", all('rel="apple-touch-icon"' in src(f) for f in ("static/index.html", "static/screen.html"))
+      and all('rel="icon"' in src("static/twinx/%s.html" % n) for n in ("datacenter", "branch_room", "multicloud", "production"))
+      and 'return self.serve_static("favicon.ico")' in src("webapp.py") and "link[rel=\"apple-touch-icon\"]" in src("static/app.js"))
+
 conn.close()
 print("%d/%d passed" % (sum(R), len(R)))
 sys.exit(0 if all(R) else 1)
