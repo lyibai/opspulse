@@ -2949,7 +2949,7 @@ async function renderMfa(box){
   const pkSupported = M.passkeySupported();
   const only = (r.totp ? 1 : 0) + r.passkeys.length === 1;
   const pkRows = r.passkeys.map(c=>`<div class="list-item" data-pk="${esc(c.id)}"><span><b>${esc(c.name)}</b>
-      <small>${c.kind === 'passkey' ? '通行密钥' : '安全密钥'} · ${esc(c.alg)} · 添加于 ${esc(M.fmtDate(c.created_at))} · ${c.last_used ? '最近使用 ' + esc(M.fmtDate(c.last_used)) : '未使用过'}</small></span>
+      <small>${c.kind === 'passkey' ? '通行密钥' : '安全密钥'} · ${esc(c.alg)} · 添加于 ${esc(M.fmtDate(c.created_at))} · ${c.last_used ? '最近使用 ' + esc(M.fmtDate(c.last_used)) : '未使用过'}${c.rp_id && c.rp_id !== location.hostname ? ` · <span style="color:var(--warn)">在 ${esc(c.rp_id)} 下登记，当前网址不能使用</span>` : ''}</small></span>
       <span class="btn-group"><button class="btn sm" type="button" data-m="pk-rename">改名</button>
         ${r.required && only ? '' : '<button class="btn sm danger" type="button" data-m="pk-delete">删除</button>'}</span></div>`).join('');
   box.innerHTML = `

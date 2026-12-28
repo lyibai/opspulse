@@ -423,5 +423,18 @@ def finish_authentication(conn, cred, purpose, require_uv, username=None):
 
 def user_credentials(conn, username):
     return [dict(r) for r in conn.execute(
-        "SELECT id, name, kind, alg, transports, created_at, last_used FROM webauthn_credentials WHERE username=? "
+        "SELECT id, name, kind, alg, transports, rp_id, created_at, last_used FROM webauthn_credentials WHERE username=? "
         "ORDER BY created_at", (username,))]
+
+
+def site_ids(conn, username, rp_id):
+    """2.52.6: a passkey only works at the address (rp_id) it was registered at. Returns (ids usable here,
+    other addresses the account has passkeys for)."""
+    creds = user_credentials(conn, username)
+    return ([c["id"] for c in creds if c["rp_id"] == rp_id],
+            sorted({c["rp_id"] for c in creds if c["rp_id"] != rp_id}))
+
+
+def elsewhere_msg(rp_id, others):
+    return ("这个账号的通行密钥是在 %s 下登记的，在当前网址 %s 不能使用。请从原网址登录，或改用验证码 / 恢复码；"
+            "登录后可在“个人设置 → 二次验证与通行密钥”为当前网址再添加一个。" % ("、".join(others[:3]), rp_id))

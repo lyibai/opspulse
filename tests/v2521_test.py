@@ -461,6 +461,45 @@ check("新图标：页面引用与 /favicon.ico 路由", all('rel="apple-touch-i
       and all('rel="icon"' in src("static/twinx/%s.html" % n) for n in ("datacenter", "branch_room", "multicloud", "production"))
       and 'return self.serve_static("favicon.ico")' in src("webapp.py") and "link[rel=\"apple-touch-icon\"]" in src("static/app.js"))
 
+# ---------------------------------------------------------------- 14. 2.52.6 通行密钥：删除账号清理、按登记网址区分
+import webauthn as _wa  # noqa: E402
+import mfa as _mfa  # noqa: E402
+_now = int(time.time())
+def _mkuser(n):
+    conn.execute("DELETE FROM users WHERE username=?", (n,))
+    conn.execute("INSERT INTO users(username,pw_hash,role,enabled,session_ver,note,created_at) VALUES(?,?,?,1,1,'',?)", (n, "x", "viewer", _now))
+def _mkpk(cid, n, rp):
+    conn.execute("INSERT INTO webauthn_credentials(id,username,public_key,alg,sign_count,name,transports,kind,rp_id,created_at,last_used) "
+                 "VALUES(?,?,?,?,0,?,'','passkey',?,?,0)", (cid, n, "pk", -7, "k", rp, _now))
+_mkuser("pk_del"); _mkpk("pkdel1", "pk_del", "a.example.com")
+conn.execute("INSERT OR REPLACE INTO known_devices(username,device,first_seen,last_seen,last_ip) VALUES('pk_del','d1',1,1,'')")
+conn.commit()
+mdb.delete_user(conn, "pk_del"); conn.commit()
+check("2.52.6 删除账号同时删除通行密钥与设备记录",
+      conn.execute("SELECT COUNT(*) FROM webauthn_credentials WHERE username='pk_del'").fetchone()[0] == 0
+      and conn.execute("SELECT COUNT(*) FROM known_devices WHERE username='pk_del'").fetchone()[0] == 0)
+_mkuser("pk_del"); conn.commit()
+_r = conn.execute("SELECT * FROM users WHERE username='pk_del'").fetchone()
+check("2.52.6 同名重建的账号不再被当成已设置二次验证", _mfa.factors(conn, _r)["enrolled"] is False)
+_mkpk("pkorphan", "pk_gone", "a.example.com"); conn.commit()
+mdb.purge_orphans(conn); conn.commit()
+check("2.52.6 升级时清理已删除账号残留的通行密钥",
+      conn.execute("SELECT COUNT(*) FROM webauthn_credentials WHERE id='pkorphan'").fetchone()[0] == 0)
+_mkpk("pk_here", "pk_del", "a.example.com"); _mkpk("pk_there", "pk_del", "b.example.com"); conn.commit()
+_ids, _oth = _wa.site_ids(conn, "pk_del", "a.example.com")
+check("2.52.6 只使用当前网址登记的通行密钥", _ids == ["pk_here"] and _oth == ["b.example.com"], (_ids, _oth))
+_ids, _oth = _wa.site_ids(conn, "pk_del", "c.example.com")
+check("2.52.6 当前网址没有时提示在哪个网址登记", _ids == [] and "a.example.com" in _wa.elsewhere_msg("c.example.com", _oth)
+      and "c.example.com" in _wa.elsewhere_msg("c.example.com", _oth))
+check("2.52.6 列表带登记网址", all("rp_id" in c for c in _wa.user_credentials(conn, "pk_del")))
+mdb.delete_user(conn, "pk_del"); conn.commit()
+_wsrc = src("webapp.py")
+check("2.52.6 登录、二次确认、添加都按网址取密钥；删除账号走统一清理",
+      _wsrc.count("webauthn.site_ids(") == 3 and "mdb.delete_user(conn, username)" in _wsrc
+      and "mdb.delete_user(conn, rid)" in src("scim.py") and "purge_orphans(conn)" in src("monitor_db.py"))
+check("2.52.6 列表标出其他网址登记的密钥，并有英文", "c.rp_id !== location.hostname" in src("static/admin.js")
+      and "it can't be used at this address" in src("static/lang-en.js"))
+
 conn.close()
 print("%d/%d passed" % (sum(R), len(R)))
 sys.exit(0 if all(R) else 1)

@@ -388,8 +388,29 @@ def init_db():
         migrate_secrets(conn)                     # 1.6.3: encrypt secrets saved by earlier versions
     except vault.VaultError as e:
         print("secrets not migrated:", e, flush=True)
+    purge_orphans(conn)                           # 2.52.6: rows left by accounts deleted in earlier versions
     conn.commit()
     conn.close()
+
+
+USER_TABLES = ("webauthn_credentials", "user_identities", "group_members", "known_devices", "sessions")
+
+
+def delete_user(conn, username):
+    """2.52.6: delete an account with its passkeys, sign-in bindings, group memberships, devices and sessions.
+    Earlier versions kept the passkeys, so an account re-created with the same name counted as having two-step
+    verification set up (and the old keys still worked for it)."""
+    conn.execute("DELETE FROM users WHERE username=?", (username,))
+    for t in USER_TABLES:
+        conn.execute("DELETE FROM %s WHERE username=?" % t, (username,))
+
+
+def purge_orphans(conn):
+    for t in USER_TABLES:
+        try:
+            conn.execute("DELETE FROM %s WHERE username NOT IN (SELECT username FROM users)" % t)
+        except Exception as e:                    # a table this edition does not have
+            print("purge %s skipped: %s" % (t, e), flush=True)
 
 
 def get_meta(conn, k):

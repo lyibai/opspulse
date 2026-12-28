@@ -5078,3 +5078,7 @@ id 无效 => Invalid id
 登录页 Cookie 提示：访客首次打开登录页时在底部显示 Cookie 说明，点“知道了”后该浏览器不再显示 => Cookie notice on the sign-in page: shows a cookie notice at the bottom the first time a visitor opens the sign-in page; once they click “Got it”, it is not shown again in that browser
 说明内容：只使用保持登录和打开共享链接所必需的 Cookie，不用于广告或跟踪。 => Notice text: only the cookies needed to keep users signed in and to open shared links are used; none for advertising or tracking.
 名称、副标题、登录页文字、通知标签、Logo 和登录页 Cookie 提示都恢复为默认。确定？ => Restore the default name, subtitles, sign-in page text, notification tag, logo and sign-in Cookie notice?
+# 2.52.6 通行密钥：登记网址、删除账号清理
+在 %s 下登记，当前网址不能使用 => Registered at %s; it can't be used at this address
+这台设备上的通行密钥（或这把安全密钥）已经登记在你的账号里，不用重复添加；可以在“个人设置 → 二次验证与通行密钥”的列表里查看 => This device's passkey (or this security key) is already registered to your account, so there is no need to add it again; see the list under Settings → Two-step verification & passkeys
+这个账号的通行密钥是在 %s 下登记的，在当前网址 %s 不能使用。请从原网址登录，或改用验证码 / 恢复码；登录后可在“个人设置 → 二次验证与通行密钥”为当前网址再添加一个。 => This account's passkeys were registered at %s and can't be used at this address (%s). Sign in from the original address, or use a verification code / recovery code; after signing in you can add another one for this address under Settings → Two-step verification & passkeys.
