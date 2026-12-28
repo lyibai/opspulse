@@ -168,7 +168,7 @@ const b64uBuf = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); s += '='.repea
 const bufB64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 function pkErr(e){
   if(e && e.name === 'NotAllowedError') return '已取消，或等待超时';
-  if(e && e.name === 'InvalidStateError') return '这个密钥已经登记过了';
+  if(e && e.name === 'InvalidStateError') return '这台设备上的通行密钥（或这把安全密钥）已经登记在你的账号里，不用重复添加；可以在“个人设置 → 二次验证与通行密钥”的列表里查看';
   if(e && e.name === 'SecurityError') return '当前网址不支持通行密钥（需要通过 https 域名访问）';
   return (e && e.message) || String(e);
 }
