@@ -636,8 +636,7 @@ def _write(conn, kind, rid, method, body, base, operator, ip, headers):
     if method == "DELETE":
         if kind == "Users":
             _apply_user(conn, {"active": False}, row, operator)      # 先停用并撤销会话，保护最后一个管理员
-            conn.execute("DELETE FROM users WHERE username=?", (rid,))
-            conn.execute("DELETE FROM group_members WHERE username=?", (rid,))
+            mdb.delete_user(conn, rid)
         else:
             children = conn.execute("SELECT COUNT(*) FROM groups WHERE parent_id=?", (row["id"],)).fetchone()[0]
             if children:

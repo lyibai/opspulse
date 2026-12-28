@@ -4574,9 +4574,9 @@ class Handler(BaseHTTPRequestHandler):
             if not (fx["enrolled"] and mfa.allowed(policy)):
                 raise HttpError(400, "该账号未开启二次验证，请重新登录")
             if step == "passkey-begin":
-                ids = [c["id"] for c in webauthn.user_credentials(conn, username)]
+                ids, others = webauthn.site_ids(conn, username, self.rp_id())
                 if not ids:
-                    raise HttpError(400, "该账号没有登记通行密钥")
+                    raise HttpError(400, webauthn.elsewhere_msg(self.rp_id(), others) if others else "该账号没有登记通行密钥")
                 return self.send(200, {"options": webauthn.authentication_options("mfa", username, self.rp_id(), ids,
                                                                                  "preferred")})
             left = None
@@ -4654,11 +4654,11 @@ class Handler(BaseHTTPRequestHandler):
         self.body()
         conn = mdb.connect()
         try:
-            ids = [c["id"] for c in webauthn.user_credentials(conn, u["username"])]
+            ids, others = webauthn.site_ids(conn, u["username"], self.rp_id())
         finally:
             conn.close()
         if not ids:
-            raise HttpError(400, "你还没有登记通行密钥")
+            raise HttpError(400, webauthn.elsewhere_msg(self.rp_id(), others) if others else "你还没有登记通行密钥")
         return self.send(200, {"options": webauthn.authentication_options("stepup", u["username"], self.rp_id(), ids,
                                                                          "preferred")})
 
@@ -4720,7 +4720,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.step_up(conn, u, row, data, keys)
                 conn.commit()
                 if action == "passkey-begin":
-                    ids = [c["id"] for c in webauthn.user_credentials(conn, u["username"])]
+                    ids, _ = webauthn.site_ids(conn, u["username"], self.rp_id())    # 2.52.6: only this address's keys
                     return self.send(200, {"options": webauthn.registration_options(u["username"], self.rp_id(), ids)})
                 info = mfa.start_enrolment(conn, u["username"], self.site_name())
                 conn.commit()
@@ -6521,9 +6521,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(400, "不能删除自己的账号")
                 if row["role"] == "admin" and other_admins == 0:
                     raise HttpError(400, "至少需要保留一个启用的管理员")
-                conn.execute("DELETE FROM users WHERE username=?", (username,))
-                conn.execute("DELETE FROM group_members WHERE username=?", (username,))
-                conn.execute("DELETE FROM user_identities WHERE username=?", (username,))
+                mdb.delete_user(conn, username)
                 conn.commit()
                 self.audit(u, "user_delete", username)
                 return self.send(200, {"ok": True})
