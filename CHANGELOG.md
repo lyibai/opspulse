@@ -3,6 +3,15 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.6 — 28/12/2026
+
+- Passkeys: deleting an account now also deletes its passkeys, third-party sign-in bindings, group memberships, devices and sessions. Before, an account re-created with the same name was treated as already having two-step verification (it was asked for a passkey it never registered, and the old passkeys still worked for it). Leftovers from accounts deleted by earlier versions are removed when you upgrade.
+  通行密钥：删除账号时一并删除其通行密钥、第三方登录绑定、分组成员、设备与会话。原来同名重建的账号会被当成已设置二次验证（登录时要求一个从未登记的通行密钥，旧密钥仍能登录）。升级时清理旧版本删除账号留下的残留。
+- Passkeys only work at the address they were registered at. Sign-in, confirmation of sensitive actions and adding a passkey now use only the passkeys registered at the current address; if all of an account's passkeys belong to another address, the message names it. The passkey list shows keys registered at another address. Adding the same device twice gives a clearer message.
+  通行密钥只在登记时的网址下有效：登录、敏感操作确认和添加时只使用当前网址登记的密钥；账号的密钥都在其他网址登记时，提示写明是哪个网址；密钥列表标出其他网址登记的密钥；同一设备重复添加时提示更清楚。
+- No database structure or setting changes.
+  无数据库结构或设置项变更。
+
 ## 2.52.5 — 27/12/2026
 
 - New product icon: a blue gradient hexagon with a white pulse line and a teal “online” dot, used for the browser tab, bookmarks, the console logo and the digital twin display pages (which had no tab icon before). Added `favicon.ico` (16, 32 and 48 px) for browsers that do not use SVG icons, now returned at `/favicon.ico`, and a 180 px icon for “Add to Home Screen” on phones. A custom logo set under System settings → Branding still replaces both. No database or setting changes.
