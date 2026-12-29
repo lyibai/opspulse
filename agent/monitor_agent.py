@@ -3,7 +3,8 @@
 """服务器监控 Agent（被监控服务器上运行的采集程序）。
 
 特点
-  * 只依赖 Python 3.6+ 标准库，Linux / FreeBSD / OpenBSD / macOS / Windows 通用。
+  * 只依赖 Python 3.6+ 标准库，Linux / macOS / Windows / FreeBSD / OpenBSD / NetBSD / Solaris / illumos 通用；
+    AIX 已适配，未实机验证。
   * 默认主动推送：把采集结果用 HTTPS POST 给监控平台；失败时本地暂存，网络恢复后补发。
   * 也可以“平台拉取”：本程序在 9100 端口提供一个只读接口（Bearer 密钥），平台每 5 分钟来取一次，
     适合服务器不能主动外连的网络。配置 tls_cert / tls_key 后该接口走 HTTPS。
@@ -57,6 +58,12 @@ IS_WIN = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MAC = sys.platform == "darwin"
 IS_BSD = "bsd" in sys.platform or IS_MAC
+IS_FREEBSD = sys.platform.startswith("freebsd")
+IS_OPENBSD = sys.platform.startswith("openbsd")
+IS_NETBSD = sys.platform.startswith("netbsd")
+IS_SUN = sys.platform.startswith("sunos")          # 2.52.7: Solaris / illumos（OmniOS、OpenIndiana、SmartOS）
+IS_AIX = sys.platform.startswith("aix")            # 2.52.7: AIX（未实机验证）
+PS_ALL = "-e" if (IS_SUN or IS_AIX) else "-ax"     # 列出全部进程：Solaris / AIX 用 -e，macOS / BSD 用 -ax
 MAX_REPORT = 8 * 1024 * 1024
 MIN_INTERVAL, MAX_INTERVAL = 60, 3600
 LOG_MAX_LINES = 1000
@@ -337,6 +344,37 @@ def parse_cp_time(text):
     return sum(vals), vals[-1]
 
 
+def parse_kstat_cpu(text):
+    """Solaris / illumos：kstat -p cpu_stat:::idle 等 → (总节拍, 空闲节拍)，所有 CPU 求和；iowait 按空闲算（与 Linux 一致）。"""
+    tot = {"idle": 0, "user": 0, "kernel": 0, "wait": 0}
+    seen = False
+    for line in (text or "").splitlines():
+        p = line.split()
+        if len(p) == 2 and p[1].isdigit():
+            k = p[0].rsplit(":", 1)[-1]
+            if k in tot:
+                tot[k] += int(p[1])
+                seen = True
+    if not seen:
+        raise ValueError("kstat cpu")
+    return sum(tot.values()), tot["idle"] + tot["wait"]
+
+
+def parse_vmstat_idle(text):
+    """vmstat 1 2 的最后一行 → CPU 使用率（100 - id）；按表头找 id 列（Solaris、AIX 都适用）。"""
+    head, last = None, None
+    for line in (text or "").splitlines():
+        p = line.split()
+        if "id" in p and ("us" in p or "sy" in p):
+            head = p
+        elif head and p and all(re.match(r"^-?[\d.]+$", x) for x in p):
+            last = p
+    if not head or not last:
+        raise ValueError("vmstat")
+    off = len(last) - len(head)                    # 两行列数可能不同时从右对齐
+    return round(max(0.0, min(100.0, 100.0 - float(last[head.index("id") + off]))), 1)
+
+
 def cpu_times():
     """累计 CPU 节拍 (总数, 空闲)；平台据此计算两次上报之间的平均使用率。不支持的系统抛异常。"""
     if IS_LINUX:
@@ -346,11 +384,15 @@ def cpu_times():
     if IS_BSD:
         rc, out, _ = run([which("sysctl") or "/sbin/sysctl", "-n", "kern.cp_time"], timeout=6)
         return parse_cp_time(out if rc == 0 else "")
+    if IS_SUN:
+        rc, out, _ = run(["kstat", "-p", "cpu_stat:::idle", "cpu_stat:::user", "cpu_stat:::kernel",
+                          "cpu_stat:::wait"], timeout=8)
+        return parse_kstat_cpu(out if rc == 0 else "")
     raise OSError("unsupported")
 
 
 def cpu_pct():
-    if IS_LINUX or IS_BSD:
+    if IS_LINUX or IS_BSD or IS_SUN:
         try:
             t1, i1 = cpu_times()
             time.sleep(0.4)
@@ -380,6 +422,12 @@ def cpu_pct():
             return round((total - di) * 100.0 / total, 1) if total > 0 else 0.0
         except Exception:
             return 0.0
+    if IS_AIX or IS_SUN:
+        try:
+            rc, out, _ = run(["vmstat", "1", "2"], timeout=8)
+            return parse_vmstat_idle(out)
+        except Exception:
+            pass
     rc, out, _ = run(["ps", "-A", "-o", "pcpu="], timeout=6)      # 拿不到累计节拍时的兜底：进程占比之和 / 核数
     total = sum(num(x) for x in (out or "").split())
     return round(min(100.0, total / max(1, os.cpu_count() or 1)), 1)
@@ -411,11 +459,29 @@ def uptime_seconds():
             return int(ctypes.windll.kernel32.GetTickCount64() / 1000)
         except Exception:
             return 0
-    rc, out, _ = run(["/usr/sbin/sysctl", "-n", "kern.boottime"])
-    if rc != 0:
-        rc, out, _ = run(["/sbin/sysctl", "-n", "kern.boottime"])
-    m = re.search(r"sec\s*=\s*(\d+)", out or "")
-    return max(0, now() - int(m.group(1))) if m else 0
+    if IS_SUN:
+        rc, out, _ = run(["kstat", "-p", "unix:0:system_misc:boot_time"], timeout=6)
+        m = re.search(r"\s(\d{9,})\s*$", out or "")
+        if m:
+            return max(0, now() - int(m.group(1)))
+    if IS_BSD:
+        rc, out, _ = run(["/usr/sbin/sysctl", "-n", "kern.boottime"])
+        if rc != 0:
+            rc, out, _ = run(["/sbin/sysctl", "-n", "kern.boottime"])
+        m = re.search(r"sec\s*=\s*(\d+)", out or "") or re.match(r"^\s*(\d{9,})\s*$", out or "")   # OpenBSD 直接给秒数
+        if m:
+            return max(0, now() - int(m.group(1)))
+    rc, out, _ = run(["ps", "-o", "etime=", "-p", "1"], timeout=6)        # 通用兜底：1 号进程的运行时长
+    return parse_etime(out)
+
+
+def parse_etime(text):
+    """ps -o etime 格式 [[dd-]hh:]mm:ss → 秒。"""
+    m = re.match(r"^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$", text or "")
+    if not m:
+        return 0
+    d, h, mi, se = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + se
 
 
 def pretty_uptime(sec):
@@ -530,7 +596,91 @@ def memory():
                 swap += int(num(p[1]))
                 swap_used += int(num(p[2]))
         return total, max(0, total - free), free, swap // 1024, swap_used // 1024
+    if IS_OPENBSD or IS_NETBSD:
+        return bsd_memory()
+    if IS_SUN:
+        return sun_memory()
+    if IS_AIX:
+        return aix_memory()
     return 0, 0, 0, 0, 0
+
+
+def parse_vmstat_s(text):
+    """OpenBSD / NetBSD vmstat -s → {page_size, managed, free, inactive}（页数）。"""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*(\d+)\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        v, k = int(m.group(1)), m.group(2)
+        if k == "bytes per page":
+            out["page_size"] = v
+        elif k in ("pages managed", "pages free", "pages inactive"):
+            out[k.split()[1]] = v
+    return out
+
+
+def parse_swapctl(text):
+    """swapctl -sk：total: N 1K-blocks allocated, M used, K available → (总 KB, 已用 KB)。"""
+    m = re.search(r"total:\s*(\d+)\s+1K-blocks allocated,\s*(\d+)\s+used", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def bsd_memory():
+    rc, out, _ = run(["vmstat", "-s"], timeout=6)
+    v = parse_vmstat_s(out)
+    ps = v.get("page_size") or 4096
+    total = 0
+    for oid in ("hw.physmem64", "hw.physmem"):
+        rc, o, _ = run(["/sbin/sysctl", "-n", oid], timeout=5)
+        if rc == 0 and o.strip().isdigit():
+            total = int(o.strip()) // (1024 * 1024)
+            break
+    if not total:
+        total = v.get("managed", 0) * ps // (1024 * 1024)
+    free = (v.get("free", 0) + v.get("inactive", 0)) * ps // (1024 * 1024)
+    rc, sw, _ = run(["/sbin/swapctl", "-sk"], timeout=6)
+    swap, swap_used = parse_swapctl(sw)
+    return total, max(0, total - free), min(free, total), swap // 1024, swap_used // 1024
+
+
+def parse_sun_swap(text):
+    """Solaris swap -s：total: 123k bytes allocated + 45k reserved = 168k used, 789k available → (总 KB, 已用 KB)。"""
+    m = re.search(r"=\s*(\d+)k used,\s*(\d+)k available", text or "")
+    if not m:
+        return 0, 0
+    used, avail = int(m.group(1)), int(m.group(2))
+    return used + avail, used
+
+
+def sun_memory():
+    """Solaris / illumos：空闲 = freemem 页；ZFS ARC 占用的内存计入已用（系统需要时会释放）。"""
+    try:
+        ps = os.sysconf("SC_PAGESIZE")
+        total = os.sysconf("SC_PHYS_PAGES") * ps // (1024 * 1024)
+    except (ValueError, OSError, AttributeError):
+        ps, total = 4096, 0
+    rc, out, _ = run(["kstat", "-p", "unix:0:system_pages:freemem"], timeout=6)
+    m = re.search(r"\s(\d+)\s*$", out or "")
+    free = int(m.group(1)) * ps // (1024 * 1024) if m else 0
+    rc, sw, _ = run(["/usr/sbin/swap", "-s"], timeout=6)
+    swap, swap_used = parse_sun_swap(sw)
+    return total, max(0, total - free), min(free, total), swap // 1024, swap_used // 1024
+
+
+def aix_memory():
+    """AIX（未实机验证）：总量 lsattr realmem（KB），空闲 vmstat -v free pages（4 KB 页），分页空间 lsps -s。"""
+    rc, out, _ = run(["/usr/sbin/lsattr", "-El", "sys0", "-a", "realmem"], timeout=8)
+    m = re.search(r"realmem\s+(\d+)", out or "")
+    total = int(m.group(1)) // 1024 if m else 0
+    rc, out, _ = run(["/usr/bin/vmstat", "-v"], timeout=8)
+    m = re.search(r"^\s*(\d+)\s+free pages", out or "", re.M)
+    free = int(m.group(1)) * 4 // 1024 if m else 0
+    rc, out, _ = run(["/usr/sbin/lsps", "-s"], timeout=8)
+    m = re.search(r"^\s*(\d+)MB\s+(\d+)%", out or "", re.M)
+    swap = int(m.group(1)) if m else 0
+    swap_used = swap * int(m.group(2)) // 100 if m else 0
+    return total, max(0, total - free), min(free, total), swap, swap_used
 
 
 FS_OK = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "ufs", "apfs", "hfs", "ntfs", "ntfs3", "vfat",
@@ -583,23 +733,48 @@ def disks():
             out.append({"mount": mnt, "size": human_bytes(total), "used": human_bytes(real),
                         "pct": "%d%%" % round(pct(real, total)), "avail": human_bytes(total - real)})
         return out[:24]
-    rc, text, _ = run(["/bin/df", "-kP"], timeout=8)
-    if rc != 0:
-        rc, text, _ = run(["/usr/bin/df", "-kP"], timeout=8)
+    rc, text = 1, ""
+    cmds = [["/bin/df", "-kP"], ["/usr/bin/df", "-kP"]]
+    if IS_SUN:                                     # Solaris 的 POSIX 版 df 在 /usr/xpg4/bin；都没有时用 df -k（列相同）
+        cmds = [["/usr/xpg4/bin/df", "-kP"]] + cmds + [["/usr/bin/df", "-k"]]
+    for df in cmds:
+        rc, text, _ = run(df, timeout=8)
+        if rc == 0 and text.strip():
+            break
     if IS_MAC:
         return mac_disks(text)
-    # FreeBSD / OpenBSD
+    if IS_AIX and rc != 0:
+        rc, text, _ = run(["/usr/bin/df", "-k"], timeout=8)
+        return unix_disks(parse_df_aix(text))
+    return unix_disks([(r[0], r[1], r[2], r[4]) for r in parse_df(text)])
+
+
+PSEUDO_FS = ("proc", "procfs", "kernfs", "ptyfs", "devfs", "fdescfs", "linprocfs", "tmpfs", "mfs", "swap",
+             "mnttab", "objfs", "sharefs", "ctfs", "fd", "devices", "/proc", "dev")
+PSEUDO_MOUNT = ("/dev", "/proc", "/kern", "/system/", "/etc/", "/platform/", "/lib/", "/System/Volumes/")
+
+
+def parse_df_aix(text):
+    """AIX df -k：Filesystem 1024-blocks Free %Used Iused %Iused Mounted on → [(设备, 总 KB, 已用 KB, 挂载点)]。"""
+    rows = []
     for line in (text or "").splitlines()[1:]:
         p = line.split()
-        if len(p) < 6 or not p[1].isdigit():
-            continue
-        total_k, used_k = int(p[1]), int(p[2])
-        mount = p[-1]
-        if mount.startswith("/dev") or mount in ("/System/Volumes/Data",):
+        if len(p) >= 7 and p[1].isdigit() and p[2].isdigit():
+            total_k, free_k = int(p[1]), int(p[2])
+            rows.append((p[0], total_k, max(0, total_k - free_k), p[-1]))
+    return rows
+
+
+def unix_disks(rows):
+    """FreeBSD / OpenBSD / NetBSD / Solaris / AIX：去掉伪文件系统和系统挂载点。"""
+    out = []
+    for dev, total_k, used_k, mount in rows:
+        if total_k <= 0 or dev in PSEUDO_FS or mount.startswith(PSEUDO_MOUNT):
             continue
         out.append({"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k),
-                    "pct": "%d%%" % round(pct(used_k, total_k))})
+                    "avail": human_kb(max(0, total_k - used_k)), "pct": "%d%%" % round(pct(used_k, total_k))})
     return out[:24]
+
 
 
 RE_DF = re.compile(r"^(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(/.*)$")
@@ -643,10 +818,45 @@ def parse_ioreg_io(text):
     return {"read_bytes": r, "write_bytes": w}
 
 
+def parse_iostat_totals(text, rkey, wkey, unit=1024, skip=("cd", "pass", "md")):
+    """按表头取累计读写列：FreeBSD iostat -Ix（kr/i、kw/i，KB），AIX iostat -d（Kb_read、Kb_wrtn，KB）。"""
+    head, r, w = None, 0, 0
+    for line in (text or "").splitlines():
+        p = line.split()
+        if rkey in p and wkey in p:
+            head = p
+            continue
+        if not head or not p or p[0].startswith(skip):
+            continue
+        off = len(p) - len(head)
+        try:
+            r += float(p[head.index(rkey) + off])
+            w += float(p[head.index(wkey) + off])
+        except (ValueError, IndexError):
+            continue
+    return None if head is None else {"read_bytes": int(r * unit), "write_bytes": int(w * unit)}
+
+
+def parse_kstat_disk(text):
+    """Solaris / illumos：kstat -p -c disk 的 nread / nwritten（字节，按整盘统计，不含分区）。"""
+    r = sum(int(x) for x in re.findall(r":nread\s+(\d+)", text or ""))
+    w = sum(int(x) for x in re.findall(r":nwritten\s+(\d+)", text or ""))
+    return {"read_bytes": r, "write_bytes": w}
+
+
 def disk_io():
     if IS_MAC:
         rc, out, _ = run(["/usr/sbin/ioreg", "-r", "-c", "IOBlockStorageDriver", "-w0", "-k", "Statistics"], timeout=8)
         return parse_ioreg_io(out) if rc == 0 and "Bytes (Read)" in (out or "") else None
+    if IS_FREEBSD:
+        rc, out, _ = run(["/usr/sbin/iostat", "-I", "-x"], timeout=8)
+        return parse_iostat_totals(out, "kr/i", "kw/i") if rc == 0 else None
+    if IS_SUN:
+        rc, out, _ = run(["kstat", "-p", "-c", "disk"], timeout=8)
+        return parse_kstat_disk(out) if rc == 0 and ":nread" in (out or "") else None
+    if IS_AIX:
+        rc, out, _ = run(["/usr/bin/iostat", "-d"], timeout=8)
+        return parse_iostat_totals(out, "Kb_read", "Kb_wrtn") if rc == 0 else None
     if not IS_LINUX:
         return None
     read_b = write_b = 0
@@ -793,8 +1003,8 @@ def list_processes():
         return procs
     # 2.52.7: macOS 的 comm 是完整路径，可能含空格（如 Google Chrome Helper），分两次取，按 PID 合并
     ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
-    rc, out, _ = run([ps, "-ax", "-o", "pid=", "-o", "comm="], timeout=8)   # FreeBSD 要求每个字段单独 -o
-    rc2, out2, _ = run([ps, "-ax", "-o", "pid=", "-o", "args="], timeout=8)
+    rc, out, _ = run([ps, PS_ALL, "-o", "pid=", "-o", "comm="], timeout=8)   # FreeBSD 要求每个字段单独 -o
+    rc2, out2, _ = run([ps, PS_ALL, "-o", "pid=", "-o", "args="], timeout=8)
     args = {}
     for line in (out2 or "").splitlines():
         p = line.strip().split(None, 1)
@@ -875,18 +1085,43 @@ def listening_ports(procs):
         rows = mac_listen_ports()
         if rows:
             return rows[:300]
-    rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"], timeout=8)
-    rows = parse_sockstat(out)
-    if rows:
-        return rows[:300]
-    rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
-    for line in (out or "").splitlines():
-        if "LISTEN" not in line:
+    if IS_FREEBSD:
+        rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"], timeout=8)
+        rows = parse_sockstat(out)
+        if rows:
+            return rows[:300]
+    if IS_SUN:                                     # Solaris 11.4 起 netstat -u 带进程名；旧版本没有 -u 时只取地址
+        rc, out, _ = run([NETSTAT(), "-anu", "-P", "tcp"], timeout=10)
+        if rc != 0:
+            rc, out, _ = run([NETSTAT(), "-an", "-P", "tcp"], timeout=10)
+    elif IS_AIX:
+        rc, out, _ = run([NETSTAT(), "-an", "-f", "inet"], timeout=10)
+    else:
+        rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
+    return parse_netstat_listen(out)[:300]
+
+
+def parse_netstat_listen(text):
+    """netstat 里状态为 LISTEN 的 TCP 端口 → [{addr, proc}]，按地址去重。
+    BSD / AIX 行以 tcp 开头、本地地址在第 4 列；Solaris 行以本地地址开头，带 -u 时表头有 Command 列。"""
+    rows, seen, cmd_col = [], set(), None
+    for line in (text or "").splitlines():
+        if "Local Address" in line and "Command" in line:
+            cmd_col = 4                            # Local Address / Remote Address / User / Pid / Command
             continue
         p = line.split()
-        if len(p) >= 4 and p[3].endswith(".0.0") or len(p) >= 4:
-            rows.append({"addr": p[3], "proc": ""})
-    return rows[:300]
+        if len(p) < 2 or p[-1] not in ("LISTEN", "LISTENING"):
+            continue
+        if p[0].lower().startswith("tcp"):
+            addr = p[3] if len(p) > 4 else ""
+            proc = ""
+        else:
+            addr = p[0]
+            proc = p[cmd_col] if cmd_col is not None and len(p) > cmd_col + 1 else ""
+        if addr and addr not in seen:
+            seen.add(addr)
+            rows.append({"addr": addr, "proc": proc})
+    return rows
 
 
 def parse_sockstat(text):
@@ -934,7 +1169,7 @@ def mac_listen_ports():
 
 def top_processes(procs, meminfo):
     total_mb = meminfo[0] or 1
-    if IS_LINUX or IS_BSD:
+    if IS_LINUX or IS_BSD or IS_SUN or IS_AIX:
         rc, out, _ = run(["/bin/ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"], timeout=8)
         if rc != 0:
             rc, out, _ = run(["ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"], timeout=8)
@@ -945,7 +1180,7 @@ def top_processes(procs, meminfo):
                 rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
         if rows:
             return rows[:10]
-        rc, out, _ = run(["ps", "-ax", "-o", "pid=", "-o", "pcpu=", "-o", "pmem=", "-o", "comm="], timeout=8)   # comm 放最后：路径可含空格
+        rc, out, _ = run(["ps", PS_ALL, "-o", "pid=", "-o", "pcpu=", "-o", "pmem=", "-o", "comm="], timeout=8)   # comm 放最后：路径可含空格
         rows = []
         for line in (out or "").splitlines():
             p = line.split(None, 3)
@@ -1050,12 +1285,24 @@ def service_state(name):
         if "STOP_PENDING" in text:
             return "deactivating"
         return "unknown"
+    if IS_SUN:
+        return sun_service_state(name)
+    if IS_AIX:
+        return aix_service_state(name)
+    if IS_OPENBSD and which("rcctl"):
+        rc, out, err = run([which("rcctl"), "check", name], timeout=8)
+        if rc == 0:
+            return "active"
+        return "missing" if "does not exist" in ((out or "") + (err or "")) else "inactive"
     p = which("systemctl")
     if p:
         rc, out, _ = run([p, "is-active", name], timeout=6)
         state = (out or "").strip().splitlines()[0] if (out or "").strip() else ""
         if state in ("active", "inactive", "failed", "activating", "deactivating", "reloading"):
             return state
+    if IS_NETBSD and os.path.exists("/etc/rc.d/" + name):
+        rc, out, _ = run(["/etc/rc.d/" + name, "onestatus"], timeout=8)
+        return "active" if rc == 0 else "inactive"
     p = which("service")
     if p:
         rc, out, _ = run([p, name, "onestatus" if IS_BSD and not IS_MAC else "status"], timeout=8)
@@ -1065,6 +1312,34 @@ def service_state(name):
             return "missing"
         return "inactive"
     return "unknown"
+
+
+SMF_STATE = {"online": "active", "disabled": "inactive", "offline": "inactive", "maintenance": "failed",
+             "degraded": "failed", "uninitialized": "activating", "legacy_run": "active"}
+
+
+def sun_service_state(name):
+    """Solaris / illumos SMF：svcs -H -o state（online / disabled / maintenance …）。"""
+    rc, out, _ = run(["/usr/bin/svcs", "-H", "-o", "state", name], timeout=8)
+    if rc != 0:
+        return "missing"
+    lines = (out or "").split()
+    if not lines:
+        return "missing"
+    if "online" in lines:                         # 同名多个实例时，有一个在线就算在运行
+        return "active"
+    return SMF_STATE.get(lines[0], "unknown")
+
+
+def aix_service_state(name):
+    """AIX 系统资源控制器（未实机验证）：lssrc -s 名称 → active / inoperative。"""
+    rc, out, err = run(["/usr/bin/lssrc", "-s", name], timeout=8)
+    text = (out or "") + (err or "")
+    if rc != 0 or "not on file" in text:
+        return "missing"
+    if re.search(r"\sactive\s*$", text, re.M):
+        return "active"
+    return "inactive" if "inoperative" in text else "unknown"
 
 
 def containers():
@@ -2602,6 +2877,14 @@ depend() { need net; after firewall; }
         run(["rc-update", "add", SERVICE_NAME, "default"], timeout=30)
         rc, out, err = run(["rc-service", SERVICE_NAME, "restart"], timeout=60)
         return rc == 0, (out or err).strip()[:300] or "已安装 OpenRC 服务"
+    if IS_OPENBSD:
+        return _install_openbsd(py, script, cfg_path)
+    if IS_NETBSD:
+        return _install_netbsd(py, script, cfg_path)
+    if IS_SUN:
+        return _install_smf(py, script, cfg_path)
+    if IS_AIX:
+        return _install_aix(py, script, cfg_path)
     if IS_BSD and not IS_MAC:
         init = "/usr/local/etc/rc.d/monitor_agent"
         body = """#!/bin/sh
@@ -2643,7 +2926,129 @@ run_rc_command "$1"
     return False, "无法识别系统，请用 run 命令自行拉起"
 
 
+def _write_exec(path, body):
+    with io.open(path, "w", encoding="utf-8") as f:
+        f.write(body)
+    os.chmod(path, 0o755)
+
+
+def _install_openbsd(py, script, cfg_path):
+    _write_exec("/etc/rc.d/monitor_agent", """#!/bin/ksh
+daemon="%s"
+daemon_flags="%s --config %s run"
+. /etc/rc.d/rc.subr
+rc_bg=YES
+rc_reload=NO
+rc_cmd $1
+""" % (py, script, cfg_path))
+    run(["rcctl", "enable", "monitor_agent"], timeout=20)
+    rc, out, err = run(["rcctl", "restart", "monitor_agent"], timeout=60)
+    return rc == 0, (out or err).strip()[:300] or "已安装 rcctl 服务 monitor_agent"
+
+
+def _install_netbsd(py, script, cfg_path):
+    _write_exec("/etc/rc.d/monitor_agent", """#!/bin/sh
+# PROVIDE: monitor_agent
+# REQUIRE: NETWORKING
+$_rc_subr_loaded . /etc/rc.subr
+name="monitor_agent"
+rcvar=$name
+command="%s"
+command_args="%s --config %s run >>/var/log/monitor-agent.log 2>&1 &"
+procname="%s"
+load_rc_config $name
+run_rc_command "$1"
+""" % (py, script, cfg_path, py))
+    conf = read_file("/etc/rc.conf", 200000)
+    if not re.search(r"^monitor_agent=", conf, re.M):
+        with io.open("/etc/rc.conf", "a", encoding="utf-8") as f:
+            f.write("\nmonitor_agent=YES\n")
+    rc, out, err = run(["/etc/rc.d/monitor_agent", "restart"], timeout=60)
+    return rc == 0, (out or err).strip()[:300] or "已安装 rc.d 服务 monitor_agent"
+
+
+SMF_FMRI = "svc:/site/monitor-agent:default"
+SMF_MANIFEST = "/var/svc/manifest/site/monitor-agent.xml"
+
+
+def _xml(v):
+    return v.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _install_smf(py, script, cfg_path):
+    """Solaris / illumos：SMF 清单，duration=child（进程退出后由 SMF 自动拉起），日志在 /var/svc/log/。"""
+    if not os.path.isdir(os.path.dirname(SMF_MANIFEST)):
+        os.makedirs(os.path.dirname(SMF_MANIFEST))
+    body = """<?xml version="1.0"?>
+<!DOCTYPE service_bundle SYSTEM "/usr/share/lib/xml/dtd/service_bundle.dtd.1">
+<service_bundle type="manifest" name="monitor-agent">
+  <service name="site/monitor-agent" type="service" version="1">
+    <create_default_instance enabled="true"/>
+    <single_instance/>
+    <dependency name="network" grouping="require_all" restart_on="none" type="service">
+      <service_fmri value="svc:/milestone/network:default"/>
+    </dependency>
+    <exec_method type="method" name="start" exec="&quot;%s&quot; &quot;%s&quot; --config &quot;%s&quot; run" timeout_seconds="60"/>
+    <exec_method type="method" name="stop" exec=":kill" timeout_seconds="60"/>
+    <property_group name="startd" type="framework">
+      <propval name="duration" type="astring" value="child"/>
+    </property_group>
+    <stability value="Unstable"/>
+  </service>
+</service_bundle>
+""" % (_xml(py), _xml(script), _xml(cfg_path))
+    with io.open(SMF_MANIFEST, "w", encoding="utf-8") as f:
+        f.write(body)
+    rc, out, err = run(["/usr/sbin/svccfg", "import", SMF_MANIFEST], timeout=60)
+    if rc != 0:
+        return False, (err or out).strip()[:300]
+    run(["/usr/sbin/svcadm", "enable", SMF_FMRI], timeout=30)
+    rc, out, err = run(["/usr/sbin/svcadm", "restart", SMF_FMRI], timeout=30)
+    return rc == 0, (out or err).strip()[:300] or "已安装 SMF 服务 site/monitor-agent"
+
+
+def _install_aix(py, script, cfg_path):
+    """AIX（未实机验证）：注册为 SRC 子系统，异常退出自动重启；inittab 开机启动。"""
+    run(["/usr/bin/stopsrc", "-s", "monitor_agent"], timeout=30)
+    run(["/usr/bin/rmssys", "-s", "monitor_agent"], timeout=30)
+    rc, out, err = run(["/usr/bin/mkssys", "-s", "monitor_agent", "-p", py, "-a", "%s --config %s run" % (script, cfg_path),
+                        "-u", "0", "-S", "-n", "15", "-f", "9", "-R", "-o", "/var/log/monitor-agent.log",
+                        "-e", "/var/log/monitor-agent.log"], timeout=30)
+    if rc != 0:
+        return False, (err or out).strip()[:300]
+    rc0, _, _ = run(["/usr/sbin/lsitab", "monitor_agent"], timeout=10)
+    if rc0 != 0:
+        run(["/usr/sbin/mkitab", "monitor_agent:2:once:/usr/bin/startsrc -s monitor_agent >/dev/console 2>&1"], timeout=10)
+    rc, out, err = run(["/usr/bin/startsrc", "-s", "monitor_agent"], timeout=30)
+    return rc == 0, (out or err).strip()[:300] or "已注册 SRC 子系统 monitor_agent"
+
+
 def uninstall_service():
+    if IS_OPENBSD and os.path.exists("/etc/rc.d/monitor_agent"):
+        run(["rcctl", "stop", "monitor_agent"], timeout=40)
+        run(["rcctl", "disable", "monitor_agent"], timeout=20)
+        _rm("/etc/rc.d/monitor_agent")
+        return True, "已停止并删除 rcctl 服务"
+    if IS_NETBSD and os.path.exists("/etc/rc.d/monitor_agent"):
+        run(["/etc/rc.d/monitor_agent", "stop"], timeout=40)
+        _rm("/etc/rc.d/monitor_agent")
+        conf = read_file("/etc/rc.conf", 200000)
+        if re.search(r"^monitor_agent=", conf, re.M):
+            with io.open("/etc/rc.conf", "w", encoding="utf-8") as f:
+                f.write(re.sub(r"^monitor_agent=.*\n?", "", conf, flags=re.M))
+        return True, "已停止并删除 rc.d 服务"
+    if IS_SUN and os.path.exists(SMF_MANIFEST):
+        run(["/usr/sbin/svcadm", "disable", "-s", SMF_FMRI], timeout=60)
+        run(["/usr/sbin/svccfg", "delete", "site/monitor-agent"], timeout=30)
+        _rm(SMF_MANIFEST)
+        return True, "已停止并删除 SMF 服务"
+    if IS_AIX:
+        rc, _, _ = run(["/usr/bin/lssrc", "-s", "monitor_agent"], timeout=10)
+        if rc == 0:
+            run(["/usr/bin/stopsrc", "-s", "monitor_agent"], timeout=30)
+            run(["/usr/bin/rmssys", "-s", "monitor_agent"], timeout=30)
+            run(["/usr/sbin/rmitab", "monitor_agent"], timeout=10)
+            return True, "已停止并删除 SRC 子系统"
     if IS_WIN:
         run(["schtasks", "/End", "/TN", "MonitorAgent"], timeout=20)
         rc, out, err = run(["schtasks", "/Delete", "/TN", "MonitorAgent", "/F"], timeout=20)
@@ -2681,6 +3086,13 @@ def uninstall_service():
             pass
         return True, "已停止并删除 launchd 服务"
     return False, "没有找到已安装的服务"
+
+
+def _rm(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------ 命令行

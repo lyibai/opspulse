@@ -1,5 +1,5 @@
 #!/bin/sh
-# 服务器监控 Agent · Linux / FreeBSD / OpenBSD / macOS 安装脚本
+# 服务器监控 Agent · Linux / macOS / FreeBSD / OpenBSD / NetBSD / Solaris / illumos / AIX 安装脚本
 #
 # 在线安装（推荐）：
 #   curl -fsSL https://监控平台地址/agent/install.sh | sh -s -- --server https://监控平台地址 --token 接入令牌
@@ -126,6 +126,21 @@ dl() {
     if [ "$INSECURE" = "1" ]; then curl -fsSkL --connect-timeout 15 "$1" -o "$2"; else curl -fsSL --connect-timeout 15 "$1" -o "$2"; fi
   elif command -v wget >/dev/null 2>&1; then
     if [ "$INSECURE" = "1" ]; then wget --no-check-certificate -T 15 -qO "$2" "$1"; else wget -T 15 -qO "$2" "$1"; fi
+  elif [ -n "${PY:-}" ]; then
+    # 没有 curl / wget（AIX 等常见）：用已找到的 Python 下载；代理沿用 http_proxy / https_proxy
+    "$PY" - "$1" "$2" "$INSECURE" <<'PYDL'
+import ssl, sys
+try:
+    from urllib.request import urlopen
+except ImportError:
+    from urllib2 import urlopen
+ctx = ssl.create_default_context()
+if sys.argv[3] == "1":
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+data = urlopen(sys.argv[1], timeout=60, context=ctx).read() if sys.argv[1].startswith("https") else urlopen(sys.argv[1], timeout=60).read()
+open(sys.argv[2], "wb").write(data)
+PYDL
   else
     die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
   fi
@@ -214,7 +229,8 @@ uninstall_agent() {
   fi
 }
 
-[ "$(id -u)" = "0" ] || die "需要 root 权限安装（sudo sh $0 ...）"
+UID_NOW=$(id -u 2>/dev/null || /usr/xpg4/bin/id -u 2>/dev/null || echo "")   # 部分 Solaris 的 /usr/bin/id 不支持 -u
+[ "$UID_NOW" = "0" ] || die "需要 root 权限安装（sudo sh $0 ...）"
 
 if [ "$UNINSTALL" = "1" ]; then
   uninstall_agent
@@ -232,7 +248,7 @@ case "$MODE" in push|pull) ;; *) die "--mode 只能是 push 或 pull" ;; esac
 PY=$(find_python) || PY=$(bundled_python) || die "没有找到 Python 3.6 及以上。请先安装 python3（Debian/Ubuntu: apt install python3；CentOS: yum install python3；FreeBSD: pkg install python3；macOS: 平台管理员运行 tools/fetch_agent_python.py 准备独立版 Python，或执行 xcode-select --install），或用 --python 指定路径"
 say "使用 Python：$PY（$("$PY" -c 'import platform; print(platform.python_version())')）"
 
-TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent)
+TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent 2>/dev/null || { d="/tmp/monitor-agent.$$"; mkdir -m 700 "$d" && echo "$d"; })
 trap 'rm -rf "$TMP"' EXIT INT TERM
 SRC="$TMP/monitor_agent.py"
 
@@ -300,6 +316,7 @@ else
 fi
 
 # 方便手工排错：monitor-agent status
+mkdir -p /usr/local/bin
 cat > /usr/local/bin/monitor-agent <<EOF
 #!/bin/sh
 exec "$PY" "$PROGRAM_DIR/monitor_agent.py" --config "$CONFIG" "\$@"
