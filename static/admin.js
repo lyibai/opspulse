@@ -177,7 +177,7 @@ function connCell(s){
     const st = !a.id ? '<span class="badge warn">未接入</span>' : a.revoked ? '<span class="badge err">已吊销</span>'
       : a.online ? '<span class="badge ok">在线</span>' : a.asleep ? '<span class="badge muted">休眠中</span>' : '<span class="badge err">未上报</span>';
     return `${st} <span class="badge">${a.endpoint ? '终端设备' : 'Agent'}</span> <span class="mono">${esc(a.ip || s.host || '')}</span>
-      <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · 平台拉取' : ' · 主动推送'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.ago != null ? ' · ' + M.fmtAgo(a.ago) + '上报' : ''}</span>`;
+      <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · <span>平台拉取</span>' : ' · <span>主动推送</span>'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.ago != null ? ' · <span>上次上报：' + M.fmtAgo(a.ago) + '</span>' : ''}</span>`;
   }
   if(s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine){
     const sn = s.snmp, db = sn.db, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
@@ -3216,7 +3216,7 @@ function haRender(){
     <td data-l="设备类型">${haDevice(a)}</td>
     <td data-l="版本">${esc(a.agent_version || '-')}</td>
     <td data-l="地址">${esc(a.ip || '-')}</td>
-    <td data-l="最近上报">${a.last_seen ? M.fmtFull(a.last_seen) : '从未'}<span class="sub">${a.ago != null ? M.fmtAgo(a.ago) : ''}${a.reports ? ' · 共 ' + a.reports + ' 次' : ''}</span></td>
+    <td data-l="最近上报">${a.last_seen ? M.fmtFull(a.last_seen) : '从未'}<span class="sub">${a.ago != null ? M.fmtAgo(a.ago) : ''}${a.reports ? ' · <span>共 ' + a.reports + ' 次</span>' : ''}</span></td>
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
       <button class="btn sm" type="button" data-open="${esc(a.server_id)}">监控对象</button>
       ${a.server_enabled === 0 ? '<span class="badge muted">已停用</span>' : ''}
