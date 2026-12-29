@@ -1,0 +1,52 @@
+name: agent-platforms
+
+# 2.52.7: run the host agent on real macOS (Apple silicon and Intel) and BSD / Solaris machines,
+# check every metric for sanity and cross-check it against the system's own tools.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agent/**"
+      - "hostagent.py"
+      - "tests/agent_unix_test.py"
+      - "tests/agent_platform_check.py"
+      - ".github/workflows/agent-platforms.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: sw_vers; uname -m; /usr/bin/python3 --version
+      - name: Parsers
+        run: /usr/bin/python3 tests/agent_unix_test.py
+      - name: Real machine check (as root, like the launchd service)
+        run: sudo /usr/bin/python3 tests/agent_platform_check.py
+      - name: Real machine check (as a normal user)
+        run: /usr/bin/python3 tests/agent_platform_check.py
+      - name: Enrol and report end to end
+        run: /usr/bin/python3 -W ignore tests/v223_agent_test.py
+
+  freebsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y python3
+          run: |
+            freebsd-version
+            python3 tests/agent_unix_test.py
+            python3 tests/agent_platform_check.py
