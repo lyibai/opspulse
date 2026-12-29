@@ -296,6 +296,18 @@ def node_count(conn):
     return conn.execute("SELECT COUNT(*) FROM servers WHERE enabled=1").fetchone()[0]
 
 
+ENDPOINT_WHERE = ("EXISTS (SELECT 1 FROM agents a WHERE a.server_id=servers.id AND a.revoked=0 AND "
+                  "(a.device_override='endpoint' OR (a.device_override='' AND a.device_type IN ('laptop','desktop'))))")
+
+
+def endpoint_ids(conn):
+    """2.52.7: 已启用的终端设备（笔记本 / 台式机）对象 ID。没有 agents 表时为空。"""
+    try:
+        return set(r[0] for r in conn.execute("SELECT id FROM servers WHERE enabled=1 AND " + ENDPOINT_WHERE))
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def _binding(conn, p, now):
     """v2: (ok, error, grace_days_left)."""
     iid, _sec = install_identity(conn)
@@ -359,11 +371,18 @@ def status(conn, today=None, now=None):
                 out["warn"] = "这是旧版许可证，没有绑定服务器。可免费换发为绑定本机的新版许可证"
             if ok:
                 out.update(edition=p["edition"], edition_label=EDITIONS[p["edition"]], max_nodes=int(p.get("max_nodes") or 0))
+                if "max_endpoints" in p:       # 2.52.7: 许可证单独给出终端设备数量时，终端设备不占监控对象数（0 = 不限）
+                    ends = len(endpoint_ids(conn))
+                    out.update(max_endpoints=int(p.get("max_endpoints") or 0), endpoints_used=ends,
+                               used=max(0, out["used"] - ends))
                 if exp:
                     out["days_left"] = (exp - today).days
             else:
                 out["error"] = err
     out["over"] = bool(out["max_nodes"]) and out["used"] > out["max_nodes"]
+    if out.get("max_endpoints"):
+        out["endpoints_over"] = out["endpoints_used"] > out["max_endpoints"]
+        out["over"] = out["over"] or out["endpoints_over"]
     return out
 
 
@@ -387,7 +406,15 @@ def can_add(conn, n=1):
 def allowed(servers, conn):
     """Collector: the first max_nodes enabled servers (by display order) are monitored."""
     st = status(conn)
-    return servers if not st["max_nodes"] else servers[:st["max_nodes"]]
+    if "max_endpoints" not in st:
+        return servers if not st["max_nodes"] else servers[:st["max_nodes"]]
+    ends = endpoint_ids(conn)                     # 2.52.7: 服务器与终端设备分别按各自的数量限制
+    srv = [s for s in servers if s["id"] not in ends]
+    eps = [s for s in servers if s["id"] in ends]
+    srv = srv if not st["max_nodes"] else srv[:st["max_nodes"]]
+    eps = eps if not st["max_endpoints"] else eps[:st["max_endpoints"]]
+    keep = set(s["id"] for s in srv + eps)
+    return [s for s in servers if s["id"] in keep]
 
 
 def install(conn, text):
