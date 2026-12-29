@@ -604,7 +604,7 @@ def install_commands(base_url):
     return {
         "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__" % (base, base),
         "linux_pull": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__ --mode pull" % (base, base),
-        "windows": ("$s='%s'; $t='__TOKEN__'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+        "windows": ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='__TOKEN__'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
                     "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
                     "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t"
                     % base),
@@ -618,7 +618,7 @@ def commands_for(base_url, token, mode="push", pull_port=9100):
     """2.24: 绑定某一台监控对象的一次性安装命令（令牌已填好，页面只显示一次）。"""
     base = (base_url or "").rstrip("/")
     mode_arg = " --mode pull --pull-port %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""
-    win = ("$s='%s'; $t='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+    win = ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
            "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
            "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
            % (base, token, " -Mode pull -PullPort %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""))
