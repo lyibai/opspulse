@@ -133,5 +133,18 @@ www      nginx      1001  6   tcp4   *:80                  *:*
 check("FreeBSD sockstat 端口与进程名", A.parse_sockstat(SOCK) == [{"addr": "*:22", "proc": "sshd"}, {"addr": "*:80", "proc": "nginx"}],
       A.parse_sockstat(SOCK))
 
+NETSTAT_MAC = """Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                        81262     0   13456789    81262     0   13456789     0
+lo0        16384 127           127.0.0.1         81262     -   13456789    81262     -   13456789     -
+en0        1500  <Link#6>    a4:83:e7:11:22:33  9054321     0 9876543210  4012345     0  987654321     0
+en0        1500  fe80::1c2b:3 fe80:6::1c2b:3a  9054321     - 9876500000  4012345     -  987600000     -
+en0        1500  192.168.1     192.168.1.23      9054321     - 9876511111  4012345     -  987611111     -
+utun3      1380  <Link#20>                          123     0      45678      456     0      78901     0
+en5        1500  <Link#9>                          1000     0     200000      500     0     100000     0
+"""
+rx, tx, ifs = A.parse_netstat_ib(NETSTAT_MAC)
+check("netstat -ibn 每块网卡只算 <Link> 行，跳过回环和 utun，无 MAC 行对齐", (rx, tx, ifs) == (9876743210, 987754321, ["en0", "en5"]),
+      (rx, tx, ifs))
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)
