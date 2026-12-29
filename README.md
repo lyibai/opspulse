@@ -60,7 +60,7 @@ Many monitoring tools start by asking for a client on every machine. OpsPulse do
 - After a host is added, the databases, web services and containers running on it are discovered and offered for monitoring;
 - Enter a subnet and the network scan identifies servers, network devices and printers, then adds them in bulk without an agent, with an agent or over SNMP.
 
-Where SSH is not an option, the optional agent is a single file using the Python 3.6+ standard library, runs on Linux, Windows, macOS and BSD, and buffers data locally while offline.
+Where SSH is not an option, the optional agent is a single file using the Python 3.6+ standard library, runs on Linux, Windows, macOS, BSD and Solaris, and buffers data locally while offline. With fallback reporting addresses, a MacBook taken out of the office keeps reporting through a public entry point, and a closed lid does not raise alerts.
 
 ![Monitored objects](docs/images/en-servers.webp)
 

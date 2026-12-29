@@ -193,12 +193,13 @@ Operations → **Tickets & On-call**.
 
 ### 4.1b Monitoring Agent
 
-For servers where SSH or a read-only account is not an option, install the Monitoring Agent (single file, read-only collection, Linux, Windows and others).
+For servers where SSH or a read-only account is not an option, install the Monitoring Agent (single file, read-only collection, Linux, macOS, Windows, BSD, Solaris and others).
 
 1. Create an enrolment token under "Monitoring → Monitoring Agent": it is shown once, valid for 24 hours and installs one server by default.
 2. Choose the system, copy the command and run it as root / administrator on the target server.
 3. Choose the mode: **push** (the agent reports over HTTPS, buffers locally and resends after an outage) or **pull** (for servers that cannot connect out, the platform fetches once per collection cycle; use it only on trusted networks or VPNs and restrict the source address on the firewall).
-4. On registration the agent appears under "Monitored objects" and behaves like any other server; no report for more than 2 collection cycles shows it offline and raises an alert.
+4. On registration the agent appears under "Monitored objects" and behaves like any other server; no report for more than 2 collection cycles shows it offline and raises an alert. Laptops and desktops are treated as endpoints: while they are not reporting they show as "Asleep", and an offline alert is raised only after the period set in "Runtime & intelligence" (72 hours by default); the "Device type" column lets you set the type by hand.
+5. If the platform is on the office network and devices leave it, add a public entry point under "Agent reporting addresses" as a fallback address; agents switch to it when the primary address cannot be reached.
 
 Revoke an active agent's key before deleting it; deleting the monitored object removes the agent record and token too. See [the agent documentation](../Agent接入.md) (in Chinese) for details.
 

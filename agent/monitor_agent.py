@@ -269,6 +269,14 @@ def os_name():
     if IS_MAC:
         rc, out, _ = run(["/usr/bin/sw_vers", "-productVersion"])
         return ("macOS " + out.strip()) if rc == 0 else "macOS"
+    if IS_SUN:                                     # “Oracle Solaris 11.4 X86” / “OmniOS v11 r151060”
+        first = (read_file("/etc/release") or "").strip().splitlines()
+        if first and first[0].strip():
+            return re.sub(r"\s+", " ", first[0].strip())[:80]
+    if IS_AIX:
+        rc, out, _ = run(["/usr/bin/oslevel", "-s"], timeout=10)
+        if rc == 0 and out.strip():
+            return ("AIX " + out.strip())[:80]
     rc, out, _ = run(["/usr/bin/uname", "-sr"])
     if rc != 0:
         rc, out, _ = run(["/bin/uname", "-sr"])
@@ -746,7 +754,7 @@ def disks():
     if IS_AIX and rc != 0:
         rc, text, _ = run(["/usr/bin/df", "-k"], timeout=8)
         return unix_disks(parse_df_aix(text))
-    return unix_disks([(r[0], r[1], r[2], r[4]) for r in parse_df(text)])
+    return unix_disks(parse_df(text))
 
 
 PSEUDO_FS = ("proc", "procfs", "kernfs", "ptyfs", "devfs", "fdescfs", "linprocfs", "tmpfs", "mfs", "swap",
@@ -755,24 +763,43 @@ PSEUDO_MOUNT = ("/dev", "/proc", "/kern", "/system/", "/etc/", "/platform/", "/l
 
 
 def parse_df_aix(text):
-    """AIX df -k：Filesystem 1024-blocks Free %Used Iused %Iused Mounted on → [(设备, 总 KB, 已用 KB, 挂载点)]。"""
+    """AIX df -k：Filesystem 1024-blocks Free %Used Iused %Iused Mounted on → [(设备, 总 KB, 已用 KB, 可用 KB, 挂载点)]。"""
     rows = []
     for line in (text or "").splitlines()[1:]:
         p = line.split()
         if len(p) >= 7 and p[1].isdigit() and p[2].isdigit():
             total_k, free_k = int(p[1]), int(p[2])
-            rows.append((p[0], total_k, max(0, total_k - free_k), p[-1]))
+            rows.append((p[0], total_k, max(0, total_k - free_k), free_k, p[-1]))
     return rows
 
 
+def _zfs_pool(dev, mount):
+    """ZFS 数据集（如 rpool/ROOT/solaris、zroot/var）→ 池名；不是数据集返回空。"""
+    if "/" in dev and not dev.startswith("/") and ":" not in dev:
+        return dev.split("/", 1)[0]
+    return dev if mount == "/" + dev and "/" not in dev and not dev.startswith("/") else ""
+
+
 def unix_disks(rows):
-    """FreeBSD / OpenBSD / NetBSD / Solaris / AIX：去掉伪文件系统和系统挂载点。"""
-    out = []
-    for dev, total_k, used_k, mount in rows:
+    """FreeBSD / OpenBSD / NetBSD / Solaris / AIX：去掉伪文件系统和系统挂载点。
+    同一个 ZFS 池的各数据集共享空间，只列一项（优先 /），已用按池计算（总量 - 可用）。"""
+    out, pools = [], {}
+    for dev, total_k, used_k, avail_k, mount in rows:
         if total_k <= 0 or dev in PSEUDO_FS or mount.startswith(PSEUDO_MOUNT):
             continue
-        out.append({"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k),
-                    "avail": human_kb(max(0, total_k - used_k)), "pct": "%d%%" % round(pct(used_k, total_k))})
+        pool = _zfs_pool(dev, mount)
+        if pool:
+            if pool in pools:
+                if mount == "/":                         # / 排在后面时用它替换先出现的数据集
+                    out[pools[pool]]["mount"] = "/"
+                continue
+            used_k = max(0, total_k - avail_k)
+        item = {"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k),
+                "avail": human_kb(max(0, avail_k)), "pct": "%d%%" % round(pct(used_k, total_k))}
+        if pool:
+            pools[pool] = len(out)
+        out.append(item)
+    out.sort(key=lambda x: x["mount"] != "/")              # / 放第一
     return out[:24]
 
 
@@ -937,8 +964,38 @@ def net_counters():
                 except ValueError:
                     pass
         return 0, 0, []
+    if IS_SUN:
+        rc, out, _ = run(["kstat", "-p", "-c", "net", ":::rbytes64", ":::obytes64"], timeout=8)
+        return parse_kstat_net(out)
     rc, out, _ = run([NETSTAT(), "-ibn"], timeout=8)
     return parse_netstat_ib(out)
+
+
+def parse_kstat_net(text):
+    """Solaris / illumos kstat 网络计数 → (接收字节, 发送字节, 网卡)。同一块网卡在驱动模块（e1000g:0:e1000g0）
+    和 link 模块（link:0:net0）各有一份，有 link 模块时只用它，避免重复计数；跳过回环。"""
+    rows = []
+    for line in (text or "").splitlines():
+        p = line.split()
+        if len(p) != 2 or not p[1].isdigit():
+            continue
+        parts = p[0].split(":")
+        if len(parts) != 4 or parts[3] not in ("rbytes64", "obytes64"):
+            continue
+        rows.append((parts[0], parts[2], parts[3], int(p[1])))
+    use_link = any(r[0] == "link" for r in rows)
+    rx = tx = 0
+    names = []
+    for mod, name, stat, v in rows:
+        if (use_link and mod != "link") or name.startswith("lo"):
+            continue
+        if stat == "rbytes64":
+            rx += v
+            if name not in names:
+                names.append(name)
+        else:
+            tx += v
+    return rx, tx, names[:20]
 
 
 def tcp_established():
@@ -1085,8 +1142,8 @@ def listening_ports(procs):
         rows = mac_listen_ports()
         if rows:
             return rows[:300]
-    if IS_FREEBSD:
-        rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"], timeout=8)
+    if IS_FREEBSD or IS_NETBSD:
+        rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"] if IS_FREEBSD else ["/usr/bin/sockstat", "-l"], timeout=8)
         rows = parse_sockstat(out)
         if rows:
             return rows[:300]
@@ -2558,6 +2615,11 @@ def post_platform(cfg, path, payload, timeout=30):
                 if cfg.get("_active_url"):
                     print("上报地址切换为 %s" % base, flush=True)
                 cfg["_active_url"] = base
+                if cfg.get("_path"):                     # 记下来，重启后先用它；status 也能看到
+                    try:
+                        save_config(cfg["_path"], cfg)
+                    except OSError:
+                        pass
             return code, raw
     return code, raw
 
@@ -3209,6 +3271,12 @@ def cmd_status(args):
     last = read_last(cfg)
     print("监控 Agent %s" % VERSION)
     print("  平台       %s" % cfg["server_url"])
+    if cfg.get("server_urls"):
+        print("  备用地址   %s" % "、".join(cfg["server_urls"]))
+    if cfg.get("_active_url") and cfg["_active_url"] != cfg["server_url"]:
+        print("  上次连通   %s" % cfg["_active_url"])
+    if cfg.get("proxy"):
+        print("  代理       %s" % cfg["proxy"])
     print("  监控对象   %s" % cfg["agent_id"])
     print("  方式       %s，每 %d 秒" % ("平台拉取 :%d" % cfg.get("pull_port", 9100)
                                         if (cfg.get("mode") or "push") == "pull" else "主动推送", cfg.get("interval", 300)))
