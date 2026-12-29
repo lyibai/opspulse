@@ -313,16 +313,54 @@ def _linux_cpu_times():
     return sum(vals), idle
 
 
-def cpu_pct():
+_MAC_HOST = []
+
+
+def _mac_cpu_times():
+    """2.52.7: macOS 累计 CPU 节拍（user, system, idle, nice），取自 host_statistics(HOST_CPU_LOAD_INFO)。"""
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    if not _MAC_HOST:
+        lib.mach_host_self.restype = ctypes.c_uint
+        _MAC_HOST.append(lib.mach_host_self())         # 只取一次，避免每次采集泄漏一个端口
+    arr = (ctypes.c_uint * 4)()
+    cnt = ctypes.c_uint(4)
+    if lib.host_statistics(ctypes.c_uint(_MAC_HOST[0]), 3, ctypes.byref(arr), ctypes.byref(cnt)) != 0:
+        raise OSError("host_statistics")
+    return sum(arr), arr[2]
+
+
+def parse_cp_time(text):
+    """FreeBSD / OpenBSD / NetBSD 的 kern.cp_time：各状态累计节拍，最后一项是 idle。"""
+    vals = [int(x) for x in re.findall(r"\d+", text or "")]
+    if len(vals) < 4:
+        raise ValueError("cp_time")
+    return sum(vals), vals[-1]
+
+
+def cpu_times():
+    """累计 CPU 节拍 (总数, 空闲)；平台据此计算两次上报之间的平均使用率。不支持的系统抛异常。"""
     if IS_LINUX:
+        return _linux_cpu_times()
+    if IS_MAC:
+        return _mac_cpu_times()
+    if IS_BSD:
+        rc, out, _ = run([which("sysctl") or "/sbin/sysctl", "-n", "kern.cp_time"], timeout=6)
+        return parse_cp_time(out if rc == 0 else "")
+    raise OSError("unsupported")
+
+
+def cpu_pct():
+    if IS_LINUX or IS_BSD:
         try:
-            t1, i1 = _linux_cpu_times()
+            t1, i1 = cpu_times()
             time.sleep(0.4)
-            t2, i2 = _linux_cpu_times()
+            t2, i2 = cpu_times()
             dt = t2 - t1
-            return round((dt - (i2 - i1)) * 100.0 / dt, 1) if dt > 0 else 0.0
+            if dt > 0:
+                return round(max(0.0, min(100.0, (dt - (i2 - i1)) * 100.0 / dt)), 1)
         except Exception:
-            return 0.0
+            if IS_LINUX:
+                return 0.0
     if IS_WIN:
         try:
             class FT(ctypes.Structure):
@@ -342,9 +380,9 @@ def cpu_pct():
             return round((total - di) * 100.0 / total, 1) if total > 0 else 0.0
         except Exception:
             return 0.0
-    rc, out, _ = run(["ps", "-A", "-o", "pcpu="], timeout=6)
-    total = sum(num(x) for x in out.split())
-    return round(min(total, 100.0 * max(1, os.cpu_count() or 1)), 1)
+    rc, out, _ = run(["ps", "-A", "-o", "pcpu="], timeout=6)      # 拿不到累计节拍时的兜底：进程占比之和 / 核数
+    total = sum(num(x) for x in (out or "").split())
+    return round(min(100.0, total / max(1, os.cpu_count() or 1)), 1)
 
 
 def cpus():
@@ -393,6 +431,36 @@ def pretty_uptime(sec):
     return "%d 分钟" % max(1, m)
 
 
+def parse_vm_stat(text):
+    """vm_stat 输出 → {键: 页数}，并带 page_size。"""
+    out = {"page_size": 4096}
+    m = re.search(r"page size of (\d+) bytes", text or "")
+    if m:
+        out["page_size"] = int(m.group(1))
+    for k, v in re.findall(r'^"?([A-Za-z][^:"]*)"?:\s+(\d+)\.?\s*$', text or "", re.M):
+        out[k.strip()] = int(v)
+    return out
+
+
+def mac_used_mb(text):
+    """2.52.7: 与“活动监视器”一致的已用内存 = App 内存（匿名页 - 可清除页）+ 联动内存 + 被压缩内存。
+    旧版把“非活跃”页当作空闲，数值偏低。"""
+    v = parse_vm_stat(text)
+    anon = v.get("Anonymous pages")
+    if anon is None:                                     # 很老的 macOS 没有匿名页统计，退回 active + wired
+        pages = v.get("Pages active", 0) + v.get("Pages wired down", 0)
+    else:
+        pages = max(0, anon - v.get("Pages purgeable", 0)) + v.get("Pages wired down", 0) + \
+            v.get("Pages occupied by compressor", 0)
+    return int(pages * v["page_size"] // (1024 * 1024))
+
+
+def mac_mem_pressure():
+    """内存压力：normal / warn / critical（kern.memorystatus_vm_pressure_level 1 / 2 / 4）。"""
+    rc, out, _ = run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=5)
+    return {"1": "normal", "2": "warn", "4": "critical"}.get((out or "").strip(), "") if rc == 0 else ""
+
+
 def memory():
     """返回 (总内存 MB, 已用 MB, 空闲 MB, Swap 总 MB, Swap 已用 MB)。"""
     if IS_LINUX:
@@ -431,15 +499,9 @@ def memory():
     if IS_MAC:
         rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.memsize"])
         total = int(num(out.strip()) // (1024 * 1024))
-        free = 0
         rc, vm, _ = run(["/usr/bin/vm_stat"])
-        m = re.search(r"page size of (\d+) bytes", vm or "")
-        psize = int(m.group(1)) if m else 4096
-        for key in ("Pages free", "Pages inactive", "Pages speculative"):
-            m = re.search(r"%s:\s+(\d+)" % key, vm or "")
-            if m:
-                free += int(m.group(1))
-        free_mb = int(free * psize // (1024 * 1024))
+        used_mb = mac_used_mb(vm)
+        free_mb = max(0, total - used_mb)
         swap = swap_used = 0
         rc, sw, _ = run(["/usr/sbin/sysctl", "-n", "vm.swapusage"])
         m = re.search(r"total\s*=\s*([\d.]+)([MG])", sw or "")
@@ -448,7 +510,7 @@ def memory():
         m = re.search(r"used\s*=\s*([\d.]+)([MG])", sw or "")
         if m:
             swap_used = int(float(m.group(1)) * (1024 if m.group(2) == "G" else 1))
-        return total, max(0, total - free_mb), free_mb, swap, swap_used
+        return total, min(total, used_mb), free_mb, swap, swap_used
     # FreeBSD / OpenBSD
     rc, out, _ = run(["/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
                       "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
@@ -524,6 +586,9 @@ def disks():
     rc, text, _ = run(["/bin/df", "-kP"], timeout=8)
     if rc != 0:
         rc, text, _ = run(["/usr/bin/df", "-kP"], timeout=8)
+    if IS_MAC:
+        return mac_disks(text)
+    # FreeBSD / OpenBSD
     for line in (text or "").splitlines()[1:]:
         p = line.split()
         if len(p) < 6 or not p[1].isdigit():
@@ -537,7 +602,51 @@ def disks():
     return out[:24]
 
 
+RE_DF = re.compile(r"^(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(/.*)$")
+
+
+def parse_df(text):
+    """df -kP → [(设备, 总 KB, 已用 KB, 可用 KB, 挂载点)]；挂载点可以含空格。"""
+    rows = []
+    for line in (text or "").splitlines()[1:]:
+        m = RE_DF.match(line.strip())
+        if m:
+            rows.append((m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(6)))
+    return rows
+
+
+def mac_disks(text):
+    """2.52.7: APFS 下系统卷只读、用户数据在 /System/Volumes/Data，同一容器内各卷共享空间。
+    “/” 按容器计算：总量 = 容器大小，已用 = 总量 - 可用（含数据卷），与“关于本机 → 储存空间”一致。
+    只列 / 和 /Volumes 下的外接卷，不列 VM、Preboot、Update、模拟器、时间机器快照等系统卷。"""
+    rows = parse_df(text)
+    by_mount = dict((r[4], r) for r in rows)
+    out = []
+    root = by_mount.get("/System/Volumes/Data") or by_mount.get("/")
+    if root and root[1] > 0:
+        total_k, avail_k = root[1], root[3]
+        used_k = max(0, total_k - avail_k)
+        out.append({"mount": "/", "size": human_kb(total_k), "used": human_kb(used_k), "avail": human_kb(avail_k),
+                    "pct": "%d%%" % round(pct(used_k, total_k))})
+    for dev, total_k, used_k, avail_k, mount in rows:
+        if not mount.startswith("/Volumes/") or total_k <= 0 or "com.apple." in mount:
+            continue
+        out.append({"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k), "avail": human_kb(avail_k),
+                    "pct": "%d%%" % round(pct(used_k, total_k))})
+    return out[:24]
+
+
+def parse_ioreg_io(text):
+    """ioreg IOBlockStorageDriver 的 Statistics → 累计读写字节。"""
+    r = sum(int(x) for x in re.findall(r'"Bytes \(Read\)"\s*=\s*(\d+)', text or ""))
+    w = sum(int(x) for x in re.findall(r'"Bytes \(Write\)"\s*=\s*(\d+)', text or ""))
+    return {"read_bytes": r, "write_bytes": w}
+
+
 def disk_io():
+    if IS_MAC:
+        rc, out, _ = run(["/usr/sbin/ioreg", "-r", "-c", "IOBlockStorageDriver", "-w0", "-k", "Statistics"], timeout=8)
+        return parse_ioreg_io(out) if rc == 0 and "Bytes (Read)" in (out or "") else None
     if not IS_LINUX:
         return None
     read_b = write_b = 0
@@ -673,14 +782,22 @@ def list_processes():
             if len(p) >= 2:
                 procs.append({"pid": p[1], "name": p[0].replace(".exe", ""), "cmdline": ""})
         return procs
-    rc, out, _ = run(["/bin/ps", "-axo", "pid=,comm=,args="], timeout=8)
-    if rc != 0:
-        rc, out, _ = run(["ps", "-axo", "pid=,comm=,args="], timeout=8)
+    # 2.52.7: macOS 的 comm 是完整路径，可能含空格（如 Google Chrome Helper），分两次取，按 PID 合并
+    ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+    rc, out, _ = run([ps, "-axo", "pid=,comm="], timeout=8)
+    rc2, out2, _ = run([ps, "-axo", "pid=,args="], timeout=8)
+    args = {}
+    for line in (out2 or "").splitlines():
+        p = line.strip().split(None, 1)
+        if p and p[0].isdigit():
+            args[p[0]] = p[1] if len(p) > 1 else ""
     for line in (out or "").splitlines():
-        p = line.strip().split(None, 2)
+        p = line.strip().split(None, 1)
         if len(p) < 2 or not p[0].isdigit():
             continue
-        procs.append({"pid": p[0], "name": os.path.basename(p[1]), "cmdline": p[2] if len(p) > 2 else ""})
+        procs.append({"pid": p[0], "name": os.path.basename(p[1].strip()), "cmdline": args.get(p[0], "")})
+        if len(procs) > 3000:
+            break
     return procs
 
 
@@ -745,6 +862,10 @@ def listening_ports(procs):
                 seen.add(key)
                 rows.append({"addr": p[1].replace("0.0.0.0", "0.0.0.0"), "proc": names.get(p[4], "")})
         return rows[:300]
+    if IS_MAC:
+        rows = mac_listen_ports()
+        if rows:
+            return rows[:300]
     rc, out, _ = run(["/usr/bin/sockstat", "-l4", "-P", "tcp"], timeout=8)
     rows, seen = [], set()
     for line in (out or "").splitlines()[1:]:
@@ -768,6 +889,27 @@ def listening_ports(procs):
     return rows[:300]
 
 
+def parse_lsof_listen(text):
+    """lsof -F pcn 输出（p=PID、c=进程名、n=地址）→ [{addr, proc}]，按地址去重。"""
+    rows, seen, cmd = [], set(), ""
+    for line in (text or "").splitlines():
+        if line.startswith("c"):
+            cmd = line[1:]
+        elif line.startswith("n"):
+            addr = line[1:]
+            if "->" in addr or addr in seen:
+                continue
+            seen.add(addr)
+            rows.append({"addr": addr, "proc": cmd})
+    return rows
+
+
+def mac_listen_ports():
+    p = which("lsof") or "/usr/sbin/lsof"
+    rc, out, _ = run([p, "-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], timeout=10)
+    return parse_lsof_listen(out)
+
+
 def top_processes(procs, meminfo):
     total_mb = meminfo[0] or 1
     if IS_LINUX or IS_BSD:
@@ -781,12 +923,12 @@ def top_processes(procs, meminfo):
                 rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
         if rows:
             return rows[:10]
-        rc, out, _ = run(["ps", "-axo", "pid=,comm=,pcpu=,pmem="], timeout=8)
+        rc, out, _ = run(["ps", "-axo", "pid=,pcpu=,pmem=,comm="], timeout=8)   # comm 放最后：路径可含空格
         rows = []
         for line in (out or "").splitlines():
-            p = line.split()
+            p = line.split(None, 3)
             if len(p) >= 4:
-                rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
+                rows.append({"pid": p[0], "name": os.path.basename(p[3].strip()), "cpu": p[1], "mem": p[2]})
         rows.sort(key=lambda x: num(x["cpu"]), reverse=True)
         if rows:
             return rows[:10]
@@ -843,11 +985,35 @@ def running_services():
                 names.append(cur)
                 cur = ""
         return names[:300]
-    # FreeBSD / macOS：没有统一的“运行中服务”清单，只列 watch 里明确关注的服务
+    if IS_MAC:
+        rc, out, _ = run(["/bin/launchctl", "list"], timeout=10)
+        return parse_launchctl_list(out)[:300]
+    # FreeBSD：没有统一的“运行中服务”清单，只列 watch 里明确关注的服务
     return []
 
 
+def parse_launchctl_list(text):
+    """launchctl list（PID / Status / Label）→ 正在运行的非系统服务标签。系统自带的 com.apple.* 不列。"""
+    names = []
+    for line in (text or "").splitlines()[1:]:
+        p = line.split("\t") if "\t" in line else line.split()
+        if len(p) >= 3 and p[0].strip().isdigit() and not p[2].strip().startswith("com.apple."):
+            names.append(p[2].strip())
+    return sorted(set(names))
+
+
+def mac_service_state(name):
+    """launchd 服务状态；只写短名时也试 Homebrew 的 homebrew.mxcl.<名字>。"""
+    for label in ([name] if "." in name else [name, "homebrew.mxcl." + name]):
+        rc, out, _ = run(["/bin/launchctl", "list", label], timeout=6)
+        if rc == 0:
+            return "active" if re.search(r'"PID"\s*=\s*\d+', out or "") else "inactive"
+    return "missing"
+
+
 def service_state(name):
+    if IS_MAC:
+        return mac_service_state(name)
     if IS_WIN:
         rc, out, _ = run(["sc", "query", name], timeout=8)
         text = (out or "").upper()
@@ -929,6 +1095,9 @@ def reboot_pending():
 def ssh_state():
     if IS_WIN:
         return service_state("sshd")
+    if IS_MAC:                     # “远程登录”开启时 launchd 载入 com.openssh.sshd，按需启动，平时没有常驻进程
+        rc, _, _ = run(["/bin/launchctl", "list", "com.openssh.sshd"], timeout=6)
+        return "active" if rc == 0 else "inactive"
     for name in ("sshd", "ssh"):
         st = service_state(name)
         if st != "missing":
@@ -1539,6 +1708,135 @@ def discover_sqlite(cfg=None, limit=SQLITE_MAX_FILES):
 
 
 # ------------------------------------------------------------------ 采集入口
+# ------------------------------------------------------------------ macOS 专属信息（2.52.7）
+def parse_pmset_batt(text):
+    """pmset -g batt → {percent, state, source, remaining}；没有电池时返回 None。"""
+    m = re.search(r"InternalBattery[^\n]*?(\d+)%;\s*([^;]+);\s*([^\n]*)", text or "")
+    if not m:
+        return None
+    src = re.search(r"drawing from '([^']+)'", text or "")
+    rem = re.search(r"(\d+:\d+) remaining", m.group(3))
+    return {"percent": int(m.group(1)), "state": m.group(2).strip(), "source": src.group(1) if src else "",
+            "remaining": rem.group(1) if rem else ""}
+
+
+def parse_battery_health(text):
+    """ioreg AppleSmartBattery → {cycles, health_pct, condition}。Apple 芯片的 MaxCapacity 是百分比，真实容量在 AppleRawMaxCapacity。"""
+    def val(key):
+        m = re.search(r'"%s"\s*=\s*(\d+)' % key, text or "")
+        return int(m.group(1)) if m else None
+    out = {}
+    cyc = val("CycleCount")
+    if cyc is not None:
+        out["cycles"] = cyc
+    design = val("DesignCapacity")
+    raw = val("AppleRawMaxCapacity")
+    mx = val("MaxCapacity")
+    full = raw if raw else (mx if mx and mx > 100 else None)
+    if design and full:
+        out["health_pct"] = min(100, int(round(full * 100.0 / design)))
+    elif mx is not None and mx <= 100:
+        out["health_pct"] = mx
+    m = re.search(r'"PermanentFailureStatus"\s*=\s*(\d+)', text or "")
+    if m and m.group(1) != "0":
+        out["condition"] = "failure"
+    return out
+
+
+def parse_pmset_therm(text):
+    """pmset -g therm → {speed_limit, warning}；speed_limit < 100 表示因过热降频。"""
+    out = {}
+    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", text or "")
+    if m:
+        out["speed_limit"] = int(m.group(1))
+    out["warning"] = bool(re.search(r"(thermal|performance) warning level set to", text or "", re.I))
+    return out
+
+
+def _cmd_first_line(argv, timeout=8):
+    rc, out, err = run(argv, timeout=timeout)
+    return ((out or err or "").strip().splitlines() or [""])[0][:200] if rc != 127 else ""
+
+
+def _onoff(text, on_words, off_words):
+    t = (text or "").lower()
+    if any(w in t for w in off_words):
+        return "off"
+    if any(w in t for w in on_words):
+        return "on"
+    return ""
+
+
+def parse_softwareupdate(text):
+    """softwareupdate -l → 待安装更新标题列表。"""
+    titles = re.findall(r"Title:\s*([^,\n]+)", text or "")
+    if not titles:
+        titles = re.findall(r"^\s*\*\s*(?:Label:\s*)?(.+)$", text or "", re.M)
+    return [t.strip()[:120] for t in titles][:30]
+
+
+def mac_updates(cfg):
+    """待安装的系统更新，每天查一次并缓存（查询要联网，可能需要几十秒）。"""
+    path = os.path.join(state_dir(cfg), "mac_updates.json")
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            cached = json.load(f)
+        if now() - int(cached.get("ts", 0)) < 86400:
+            return cached
+    except (OSError, ValueError):
+        pass
+    rc, out, err = run(["/usr/sbin/softwareupdate", "-l"], timeout=120)
+    text = (out or "") + "\n" + (err or "")
+    if rc == 124:
+        return {"ts": now(), "error": "timeout"}
+    res = {"ts": now(), "pending": parse_softwareupdate(text)}
+    try:
+        with io.open(path, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return res
+
+
+def mac_info(cfg):
+    """电池、温控、机型与安全设置。全部只读，不需要“完全磁盘访问权限”，不采集序列号和 Wi-Fi 名称。"""
+    info = {}
+    rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.model"], timeout=5)
+    info["model"] = (out or "").strip()[:60]
+    rc, out, _ = run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], timeout=5)
+    info["chip"] = (out or "").strip()[:80]
+    rc, out, _ = run(["/usr/bin/sw_vers", "-buildVersion"], timeout=5)
+    info["build"] = (out or "").strip()[:20]
+    rc, out, _ = run(["/usr/bin/pmset", "-g", "batt"], timeout=6)
+    batt = parse_pmset_batt(out)
+    if batt:
+        rc, out, _ = run(["/usr/sbin/ioreg", "-rn", "AppleSmartBattery", "-w0"], timeout=8)
+        batt.update(parse_battery_health(out))
+        info["battery"] = batt
+    rc, out, _ = run(["/usr/bin/pmset", "-g", "therm"], timeout=6)
+    info["thermal"] = parse_pmset_therm(out)
+    sec = {}
+    sec["filevault"] = _onoff(_cmd_first_line(["/usr/bin/fdesetup", "status"]), ["filevault is on"], ["filevault is off"])
+    sec["firewall"] = _onoff(_cmd_first_line(["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"]),
+                             ["enabled", "state = 1", "state = 2"], ["disabled", "state = 0"])
+    sec["sip"] = _onoff(_cmd_first_line(["/usr/bin/csrutil", "status"]), ["status: enabled"], ["status: disabled"])
+    sec["gatekeeper"] = _onoff(_cmd_first_line(["/usr/sbin/spctl", "--status"]), ["assessments enabled"],
+                               ["assessments disabled"])
+    info["security"] = sec
+    upd = mac_updates(cfg)
+    if "pending" in upd:
+        info["updates"] = {"count": len(upd["pending"]), "titles": upd["pending"][:10], "checked": upd.get("ts")}
+    return info
+
+
+def device_type():
+    """laptop / desktop / server，平台据此决定离线是否按宕机告警。Mac 有内置电池即笔记本。"""
+    if IS_MAC:
+        rc, out, _ = run(["/usr/bin/pmset", "-g", "batt"], timeout=6)
+        return "laptop" if parse_pmset_batt(out) else "desktop"
+    return "server"
+
+
 def collect(cfg=None):
     cfg = cfg or {}
     t0 = time.time()
@@ -1550,11 +1848,10 @@ def collect(cfg=None):
         d["load1"], d["load5"], d["load15"] = l1, l5, l15
         d["cpus"] = cpus()
         d["cpu_pct"] = cpu_pct()
-        if IS_LINUX:                                    # 2.50: 累计计数，平台据此算两次上报之间的平均使用率
-            try:
-                d["cpu_ticks"] = list(_linux_cpu_times())
-            except Exception:
-                pass
+        try:                                            # 2.50: 累计计数，平台据此算两次上报之间的平均使用率；2.52.7 起含 macOS / BSD
+            d["cpu_ticks"] = list(cpu_times())
+        except Exception:
+            pass
         up = uptime_seconds()
         d["uptime_sec"] = up
         d["uptime"] = pretty_uptime(up)
@@ -1563,6 +1860,8 @@ def collect(cfg=None):
         d["mem_pct"] = pct(used, total)
         d["swap_total"], d["swap_used"] = swap, swap_used
         d["swap_pct"] = pct(swap_used, swap)
+        if IS_MAC:
+            d["mem_pressure"] = mac_mem_pressure()
         d["disks"] = disks()
         if d["disks"]:
             sysd = d["disks"][0]
@@ -1592,6 +1891,12 @@ def collect(cfg=None):
         d["watch"] = watch_states(cfg)
         d["reboot_pending"] = reboot_pending()
         d["stopped_auto"] = []
+        d["device_type"] = device_type()
+        if IS_MAC:
+            try:
+                d["mac"] = mac_info(cfg)
+            except Exception as e:              # Mac 附加信息失败不影响基础指标
+                d["mac"] = {"error": "%s: %s" % (type(e).__name__, e)}
     except Exception as e:
         d["collect_error"] = "%s: %s" % (type(e).__name__, e)
     d["collect_ms"] = int((time.time() - t0) * 1000)
