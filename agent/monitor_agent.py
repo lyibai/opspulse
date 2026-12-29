@@ -1010,10 +1010,16 @@ def tcp_established():
     if IS_WIN:
         rc, out, _ = run(["netstat", "-an"], timeout=12)
         return sum(1 for line in (out or "").splitlines() if "ESTABLISHED" in line)
-    rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
+    if IS_SUN:
+        rc, out, _ = run([NETSTAT(), "-an", "-P", "tcp"], timeout=8)
+    elif IS_NETBSD or IS_AIX:                       # NetBSD 的 -p tcp 输出的是协议统计，不是连接列表
+        rc, out, _ = run([NETSTAT(), "-an"], timeout=8)
+    else:
+        rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
     n = 0
     for line in (out or "").splitlines():
-        if "ESTABLISHED" in line:
+        p = line.split()
+        if p and p[-1] == "ESTABLISHED" and (IS_SUN or p[0].lower().startswith("tcp")):
             n += 1
     return n
 
@@ -1143,7 +1149,7 @@ def listening_ports(procs):
         if rows:
             return rows[:300]
     if IS_FREEBSD or IS_NETBSD:
-        rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"] if IS_FREEBSD else ["/usr/bin/sockstat", "-l"], timeout=8)
+        rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"] if IS_FREEBSD else ["/usr/bin/sockstat", "-ln"], timeout=8)
         rows = parse_sockstat(out)
         if rows:
             return rows[:300]
@@ -1153,6 +1159,8 @@ def listening_ports(procs):
             rc, out, _ = run([NETSTAT(), "-an", "-P", "tcp"], timeout=10)
     elif IS_AIX:
         rc, out, _ = run([NETSTAT(), "-an", "-f", "inet"], timeout=10)
+    elif IS_NETBSD:
+        rc, out, _ = run([NETSTAT(), "-an"], timeout=10)
     else:
         rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
     return parse_netstat_listen(out)[:300]
