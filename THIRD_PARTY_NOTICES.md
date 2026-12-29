@@ -93,6 +93,20 @@ the Indian Type Foundry, used for headings and figures in the digital twin displ
 The font is licensed under the SIL Open Font License, Version 1.1; the full licence text is shipped as
 `static/twinx/fonts/OFL-Rajdhani.txt`. The font files are unmodified and are not sold on their own.
 
+## Standalone Python for macOS agents (PSF License, optional, not bundled)
+
+`tools/fetch_agent_python.py` downloads CPython builds for macOS (Apple silicon and Intel) from the
+python-build-standalone project (https://github.com/astral-sh/python-build-standalone) and verifies them
+against the release's SHA256SUMS. They are not part of this repository or its packages. When an administrator
+prepares them, the platform serves them at `/agent/python/`, and the agent installer uses them only on a Mac
+that has no Python 3.6 or later.
+
+CPython is distributed under the Python Software Foundation License Version 2
+(https://docs.python.org/3/license.html). The builds include third-party libraries under their own licences
+(such as OpenSSL, SQLite, libffi, zlib, XZ Utils and bzip2), listed with their licences in the
+python-build-standalone documentation. The CPython licence is included in each build as
+`python/lib/python3.*/LICENSE.txt`.
+
 ## Open-source security scanners (optional, not bundled)
 
 The security checks can run these programs when an administrator has installed them. They are separate programs,

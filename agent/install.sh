@@ -13,7 +13,7 @@
 #   --pull-port 端口     拉取模式监听端口，默认 9100
 #   --dir 目录           配置文件目录，默认 /etc/monitor-agent
 #   --user 账号          以该账号运行服务（默认 root，普通账号采集到的指标会少一些）
-#   --python 路径        指定 python3（默认自动查找 3.6 及以上）
+#   --python 路径        指定 python3（默认自动查找 3.6 及以上；macOS 上没有时自动下载平台提供的独立版 Python）
 #   --insecure           不校验平台 HTTPS 证书（自签证书时临时使用）
 #   --ca-file 文件       用指定 CA 校验平台证书
 #   --server-alt 地址    备用上报地址（可多次指定或逗号分隔），主地址不通时自动改用，如内网平台 + 公网入口
@@ -103,12 +103,77 @@ find_python() {
   for c in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3.7 python3.6; do
     p=$(command -v "$c" 2>/dev/null || true)
     [ -n "$p" ] || continue
+    # macOS 没装命令行工具时 /usr/bin/python3 只是占位程序，一运行就弹安装窗口，跳过
+    if [ "$(uname -s)" = "Darwin" ] && [ "$p" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+      continue
+    fi
     if "$p" -c 'import sys; assert sys.version_info[:2] >= (3, 6)' >/dev/null 2>&1; then
       printf '%s' "$p"
       return
     fi
   done
+  # 上次安装时下载的独立版 Python
+  if [ -x "$PROGRAM_DIR/python/bin/python3" ] && "$PROGRAM_DIR/python/bin/python3" -c 'import sys' >/dev/null 2>&1; then
+    printf '%s' "$PROGRAM_DIR/python/bin/python3"
+    return
+  fi
   return 1
+}
+
+# 下载到文件：dl URL 输出文件
+dl() {
+  if command -v curl >/dev/null 2>&1; then
+    if [ "$INSECURE" = "1" ]; then curl -fsSkL --connect-timeout 15 "$1" -o "$2"; else curl -fsSL --connect-timeout 15 "$1" -o "$2"; fi
+  elif command -v wget >/dev/null 2>&1; then
+    if [ "$INSECURE" = "1" ]; then wget --no-check-certificate -T 15 -qO "$2" "$1"; else wget -T 15 -qO "$2" "$1"; fi
+  else
+    die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
+  fi
+}
+
+# macOS 上没有 Python 3.6 及以上时，使用平台提供的独立版 Python（python-build-standalone，PSF 许可）
+bundled_python() {
+  [ "$(uname -s)" = "Darwin" ] || return 1
+  case "$(uname -m)" in arm64|aarch64) arch="arm64" ;; x86_64) arch="x86_64" ;; *) return 1 ;; esac
+  f="python-macos-$arch.tar.gz"
+  work=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent-py)
+  got=""
+  if [ -n "$OFFLINE_DIR" ] && [ -f "$OFFLINE_DIR/$f" ]; then
+    cp "$OFFLINE_DIR/$f" "$work/$f"
+    [ -f "$OFFLINE_DIR/$f.sha256" ] && cp "$OFFLINE_DIR/$f.sha256" "$work/$f.sha256"
+    got="1"
+  else
+    OLD_IFS="$IFS"; IFS=","
+    for base in $SERVER $SERVER_ALT; do
+      IFS="$OLD_IFS"
+      base="${base%/}"
+      [ -n "$base" ] || continue
+      say "本机没有 Python 3.6 及以上，下载独立版 Python：$base/agent/python/macos-$arch.tar.gz" >&2
+      if dl "$base/agent/python/macos-$arch.tar.gz" "$work/$f" && dl "$base/agent/python/macos-$arch.tar.gz.sha256" "$work/$f.sha256"; then
+        got="1"; break
+      fi
+    done
+    IFS="$OLD_IFS"
+  fi
+  if [ -z "$got" ]; then
+    rm -rf "$work"
+    return 1
+  fi
+  if [ -f "$work/$f.sha256" ]; then
+    want=$(awk '{print $1}' "$work/$f.sha256")
+    have=$(shasum -a 256 "$work/$f" | awk '{print $1}')
+    if [ "$want" != "$have" ]; then
+      rm -rf "$work"
+      die "独立版 Python 校验失败（下载不完整或被篡改），请重试"
+    fi
+  fi
+  mkdir -p "$work/x" && tar xzf "$work/$f" -C "$work/x" || { rm -rf "$work"; die "独立版 Python 解压失败"; }
+  [ -x "$work/x/python/bin/python3" ] || { rm -rf "$work"; die "独立版 Python 文件不完整"; }
+  mkdir -p "$PROGRAM_DIR"
+  rm -rf "$PROGRAM_DIR/python"
+  mv "$work/x/python" "$PROGRAM_DIR/python"
+  rm -rf "$work"
+  printf '%s' "$PROGRAM_DIR/python/bin/python3"
 }
 
 uninstall_agent() {
@@ -164,7 +229,7 @@ esac
 [ -n "$TOKEN" ] || die "请用 --token 指定接入令牌（在控制台“监控 Agent”页生成）"
 case "$MODE" in push|pull) ;; *) die "--mode 只能是 push 或 pull" ;; esac
 
-PY=$(find_python) || die "没有找到 Python 3.6 及以上。请先安装 python3（Debian/Ubuntu: apt install python3；CentOS: yum install python3；FreeBSD: pkg install python3），或用 --python 指定路径"
+PY=$(find_python) || PY=$(bundled_python) || die "没有找到 Python 3.6 及以上。请先安装 python3（Debian/Ubuntu: apt install python3；CentOS: yum install python3；FreeBSD: pkg install python3；macOS: 平台管理员运行 tools/fetch_agent_python.py 准备独立版 Python，或执行 xcode-select --install），或用 --python 指定路径"
 say "使用 Python：$PY（$("$PY" -c 'import platform; print(platform.python_version())')）"
 
 TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent)
@@ -185,13 +250,7 @@ else
       *) die "Agent 来源不存在或不是 HTTP(S) 地址：$1" ;;
     esac
     say "下载 Agent：$1"
-    if command -v curl >/dev/null 2>&1; then
-      if [ "$INSECURE" = "1" ]; then curl -fsSkL --connect-timeout 15 "$1" -o "$SRC"; else curl -fsSL --connect-timeout 15 "$1" -o "$SRC"; fi
-    elif command -v wget >/dev/null 2>&1; then
-      if [ "$INSECURE" = "1" ]; then wget --no-check-certificate -T 15 -qO "$SRC" "$1"; else wget -T 15 -qO "$SRC" "$1"; fi
-    else
-      die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
-    fi
+    dl "$1" "$SRC"
   }
   if [ -n "$SOURCE" ]; then
     fetch "$SOURCE" || die "下载失败：$SOURCE"

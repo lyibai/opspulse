@@ -902,6 +902,14 @@ class Handler(BaseHTTPRequestHandler):
             data = hostagent.offline_package(self.agent_base_url())
             return self.send(200, data, "application/gzip", cache="no-cache", headers={
                 "Content-Disposition": 'attachment; filename="monitor-agent-offline.tar.gz"'})
+        if name.startswith("python/"):                       # 2.52.7: Mac 独立版 Python（文件较大，只在需要时下载）
+            path = hostagent.runtime_path(name[len("python/"):])
+            if not path:
+                raise HttpError(404, "not found")
+            with open(path, "rb") as f:
+                data = f.read()
+            ctype = "text/plain; charset=utf-8" if path.endswith(".sha256") else "application/gzip"
+            return self.send(200, data, ctype, cache="no-cache")
         data = hostagent.agent_file(name)
         if data is None:
             raise HttpError(404, "not found")

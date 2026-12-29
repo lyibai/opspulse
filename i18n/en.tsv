@@ -5149,3 +5149,9 @@ Agent 先连主地址，连不上时依次改用备用地址，并记住能连�
 已保存，下次上报起下发给 Agent => Saved; agents receive it with their next report
 地址格式不正确：%s（需要 https://域名[:端口]） => Invalid address: %s (expected https://domain[:port])
 备用上报地址最多 5 个 => Up to 5 fallback reporting addresses
+macOS 独立版 Python => Standalone Python for macOS
+Apple 芯片 => Apple silicon
+Intel 芯片 => Intel
+未准备 => Not prepared
+Mac 上没有 Python 3.6 及以上（未安装命令行工具）时，安装脚本自动从平台下载独立版 Python。准备方法：在平台服务器的程序目录运行  => When a Mac has no Python 3.6 or later (the Command Line Tools are not installed), the install script downloads a standalone Python from the platform. To prepare it, run 
+（需要能访问 github.com；不能访问时见该工具的离线导入说明）。 =>  in the program directory on the platform server (requires access to github.com; otherwise see the tool's offline import instructions).
