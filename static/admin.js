@@ -3243,6 +3243,29 @@ function haRender(){
         <div class="callout" style="margin-top:10px">Agent 只读采集，不需要给平台开 SSH 账号或数据库只读账号；采集结果用 HTTPS 上报（失败时本地暂存、恢复后补发）。
           拉取模式由平台每个采集周期来取一次，请只在可信网络 / VPN 内使用，并在防火墙上限制来源地址。</div>
       </div></div>
+    <div class="section"><div class="section-head"><h2>Agent 上报地址</h2></div>
+      <div class="panel panel-pad">
+        <div class="field"><label>主地址</label><div class="mono">${esc(r.base_url || '')}</div>
+          <p class="hint">安装命令里的平台地址，取自你打开控制台用的网址。</p></div>
+        <div class="field"><label for="ha_alt">备用上报地址（每行一个，最多 5 个）</label>
+          <textarea class="input mono" id="ha_alt" rows="3" spellcheck="false">${esc((r.alt_urls || []).join('\n'))}</textarea>
+          <p class="hint">Agent 先连主地址，连不上时依次改用备用地址，并记住能连通的那个。典型用法：平台在公司内网，员工笔记本带回家时经公网入口上报。保存后随下一次上报下发给所有 Agent，新生成的安装命令也会带上。</p></div>
+        <div class="tools"><button class="btn primary" type="button" id="ha_alt_save">保存</button></div>
+        <details class="dev-more"><summary>公网入口只开放 Agent 接口（Nginx 示例）</summary>
+          <p class="hint">公网入口只转发 Agent 安装和上报所需的两个路径，控制台和其他接口不对外开放。</p>
+          <pre class="mono db-example">server {
+    listen 443 ssl;
+    server_name agent.example.com;
+    ssl_certificate     /etc/ssl/agent.example.com.crt;
+    ssl_certificate_key /etc/ssl/agent.example.com.key;
+    client_max_body_size 4m;
+    location /agent/     { proxy_pass http://platform.internal:8080; }
+    location /api/agent/ { proxy_pass http://platform.internal:8080;
+                           proxy_set_header X-Forwarded-For $remote_addr; }
+    location /           { return 404; }
+}</pre></details>
+        <p class="muted" style="font-size:12px;margin-top:8px">需要经 HTTP 代理访问平台时，在安装命令末尾加 <span class="mono">--proxy http://proxy.example.com:3128</span>（Windows 为 <span class="mono">-Proxy</span>）；不加时沿用系统的代理设置（macOS 读取“系统设置 → 网络”里的代理）。</p>
+      </div></div>
     <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
       <div class="panel table-wrap"><table class="tbl stack">
         <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>设备类型</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
@@ -3270,6 +3293,10 @@ function haRender(){
     if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；吊销后可删除该 Agent 记录，需要恢复时请重新生成令牌并安装。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
   }));
+  HAU.el.querySelector('#ha_alt_save').addEventListener('click', async e=>{
+    const urls = HAU.el.querySelector('#ha_alt').value.split('\n').map(x=>x.trim()).filter(Boolean);
+    if(await guard(()=>M.api('/api/admin/hostagent/urls', {urls}), e.target)){ M.toast('已保存，下次上报起下发给 Agent'); haLoad(); }
+  });
   HAU.el.querySelectorAll('[data-dev]').forEach(sel=>sel.addEventListener('change', async ()=>{
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + sel.dataset.dev + '/device', {device: sel.value}))){ M.toast('已保存，下次上报起生效'); haLoad(); }
   }));
