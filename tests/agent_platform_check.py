@@ -73,10 +73,12 @@ check("开机时长 > 0", (d.get("uptime_sec") or 0) > 0, d.get("uptime_sec"))
 check("进程数 > 10", (d.get("procs") or 0) > 10, d.get("procs"))
 tp = d.get("top_procs") or []
 if not tp and not sys.platform.startswith("linux"):         # 诊断：直接看 ps 的输出
-    for argv in (["ps", "-axo", "pid=,pcpu=,pmem=,comm="], ["/bin/ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"]):
+    for argv in (["ps", "-ax", "-o", "pid=", "-o", "pcpu=", "-o", "comm="],):
         rc, out, err = A.run(argv)
         print("诊断", argv, "rc=%s" % rc, repr((out or "")[:300]), repr((err or "")[:200]))
 check("进程排行有数据且进程名不含路径", bool(tp) and all(not (x.get("name") or "/").startswith("/") for x in tp), tp[:3])
+named = [x for x in A.list_processes() if x.get("name")]
+check("进程列表带进程名（应用发现依赖）", len(named) > 10, len(named))
 disks = d.get("disks") or []
 check("磁盘列表第一项是 /", bool(disks) and disks[0].get("mount") == "/", disks[:2])
 check("网络累计流量 > 0", (d.get("net_rx_bytes") or 0) > 0, d.get("net_rx_bytes"))
@@ -97,7 +99,8 @@ if IS_MAC:
     check("不列 /System/Volumes 系统卷", all(not x["mount"].startswith("/System/") for x in disks), disks)
     check("磁盘读写累计", (d.get("disk_io") or {}).get("read_bytes", 0) > 0, d.get("disk_io"))
     ports = d.get("ports") or []
-    check("监听端口带进程名", not ports or any(x.get("proc") for x in ports), ports[:5])
+    if os.geteuid() == 0:            # 普通用户的 lsof 只能看到自己的进程；Agent 服务以 root 运行
+        check("监听端口带进程名", not ports or any(x.get("proc") for x in ports), ports[:5])
     m = d.get("mac") or {}
     check("Mac 附加信息没有错误", "error" not in m, m.get("error"))
     check("机型", bool(m.get("model")), m.get("model"))

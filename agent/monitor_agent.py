@@ -793,8 +793,8 @@ def list_processes():
         return procs
     # 2.52.7: macOS 的 comm 是完整路径，可能含空格（如 Google Chrome Helper），分两次取，按 PID 合并
     ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
-    rc, out, _ = run([ps, "-axo", "pid=,comm="], timeout=8)
-    rc2, out2, _ = run([ps, "-axo", "pid=,args="], timeout=8)
+    rc, out, _ = run([ps, "-ax", "-o", "pid=", "-o", "comm="], timeout=8)   # FreeBSD 要求每个字段单独 -o
+    rc2, out2, _ = run([ps, "-ax", "-o", "pid=", "-o", "args="], timeout=8)
     args = {}
     for line in (out2 or "").splitlines():
         p = line.strip().split(None, 1)
@@ -945,7 +945,7 @@ def top_processes(procs, meminfo):
                 rows.append({"pid": p[0], "name": p[1], "cpu": p[2], "mem": p[3]})
         if rows:
             return rows[:10]
-        rc, out, _ = run(["ps", "-axo", "pid=,pcpu=,pmem=,comm="], timeout=8)   # comm 放最后：路径可含空格
+        rc, out, _ = run(["ps", "-ax", "-o", "pid=", "-o", "pcpu=", "-o", "pmem=", "-o", "comm="], timeout=8)   # comm 放最后：路径可含空格
         rows = []
         for line in (out or "").splitlines():
             p = line.split(None, 3)
