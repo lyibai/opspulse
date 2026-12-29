@@ -866,15 +866,8 @@ def listening_ports(procs):
         rows = mac_listen_ports()
         if rows:
             return rows[:300]
-    rc, out, _ = run(["/usr/bin/sockstat", "-l4", "-P", "tcp"], timeout=8)
-    rows, seen = [], set()
-    for line in (out or "").splitlines()[1:]:
-        p = line.split()
-        if len(p) >= 6:
-            addr = "%s:%s" % (p[4], p[5])
-            if addr not in seen:
-                seen.add(addr)
-                rows.append({"addr": addr, "proc": p[0]})
+    rc, out, _ = run(["/usr/bin/sockstat", "-46l", "-P", "tcp"], timeout=8)
+    rows = parse_sockstat(out)
     if rows:
         return rows[:300]
     rc, out, _ = run(["/usr/bin/netstat", "-an", "-p", "tcp"], timeout=8)
@@ -887,6 +880,28 @@ def listening_ports(procs):
         if len(p) >= 4 and p[3].endswith(".0.0") or len(p) >= 4:
             rows.append({"addr": p[3], "proc": ""})
     return rows[:300]
+
+
+def parse_sockstat(text):
+    """FreeBSD sockstat -l：USER COMMAND PID FD PROTO LOCAL-ADDRESS FOREIGN-ADDRESS。按表头找列，按地址去重。
+    2.52.7 修正：旧版把用户名当进程名、把协议拼进地址。"""
+    lines = (text or "").splitlines()
+    if not lines:
+        return []
+    head = lines[0].split()
+    try:
+        ip, ic = head.index("PROTO"), head.index("COMMAND")
+    except ValueError:
+        ip, ic = 4, 1
+    rows, seen = [], set()
+    for line in lines[1:]:
+        p = line.split()
+        if len(p) > ip + 1 and p[ip].startswith("tcp"):
+            addr = p[ip + 1]
+            if addr not in seen:
+                seen.add(addr)
+                rows.append({"addr": addr, "proc": p[ic]})
+    return rows
 
 
 def parse_lsof_listen(text):
