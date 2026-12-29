@@ -1266,7 +1266,7 @@ function renderDrawer(){
   $('drawerDot').className = 'dot ' + st.dot;
   const kind = s.conn_type === 'snmp' ? 'net' : s.conn_type === 'device' ? 'device' : s.conn_type === 'windows' ? 'windows' : 'linux';
   const tabList = kind === 'net' ? NET_TABS.filter(t=>t.key !== 'vpn' || (d.fgt && d.fgt.vpn && d.fgt.vpn.length))
-    : kind === 'device' ? DEV_TABS.filter(t=>t.key !== 'sys' || d.sys_descr) : kind === 'windows' ? WIN_TABS : TABS;
+    : kind === 'device' ? DEV_TABS.filter(t=>t.key !== 'sys' || d.sys_descr) : kind === 'windows' ? WIN_TABS : (d.mac ? TABS.concat([{key:'mac', label:'Mac'}]) : TABS);
   if(!tabList.some(t=>t.key === drawerTab)) drawerTab = tabList[0].key;
   const kv = kind === 'device' ? [
     ['设备 ID', s.id], ['设备名称（sysName）', d.hostname], ['型号 / 版本', d.os], ['位置', d.location],
@@ -1283,6 +1283,8 @@ function renderDrawer(){
     ['服务器 ID', s.id], ['主机名', d.hostname], ['系统', d.os], ['IP', d.ip], ['运行时间', prettyUptime(d.uptime)],
     ['CPU 核数', d.cpus], ['IO 等待', d.cpu_iowait != null ? d.cpu_iowait + '%' : undefined],
     ['内存', d.mem_total ? `${d.mem_used} / ${d.mem_total} MB` : undefined],
+    ['内存压力', d.mem_pressure ? ({normal:'正常', warn:'偏高', critical:'严重'}[d.mem_pressure] || d.mem_pressure) : undefined],
+    ['设备类型', d.device_type && d.device_type !== 'server' ? ({laptop:'笔记本', desktop:'台式机'}[d.device_type] || d.device_type) + (d.endpoint ? '（终端设备）' : '') : undefined],
     ['Swap', d.swap_total ? `${d.swap_used} / ${d.swap_total} MB（${d.swap_pct}%）` : (d.swap_total === 0 ? '未启用' : undefined)],
     ['网络', d.net_rx_rate != null ? `↓ ${fmtRate(d.net_rx_rate)}　↑ ${fmtRate(d.net_tx_rate)}` : undefined],
     ['网卡', d.net_ifaces ? d.net_ifaces.join('、') : undefined], ['TCP 已建立', d.tcp_est],
@@ -1291,11 +1293,11 @@ function renderDrawer(){
   ].filter(r=>r[1] !== undefined && r[1] !== '' && r[1] !== null);
   if(s.group_id && groupPath(s.group_id)) kv.splice(1, 0, ['分组', groupPath(s.group_id)]);
   const tabs = tabList.map(t=>`<button type="button" class="tab${t.key===drawerTab?' active':''}" role="tab" aria-selected="${t.key===drawerTab}" data-tab="${t.key}">${t.label}</button>`).join('');
-  const panel = s.ok === 1 ? ({apps:appsHtml, users:usersHtml, ports:portsHtml, procs:procsHtml, winsvc:winSvcHtml, ifs:ifsHtml,
+  const panel = s.ok === 1 ? ({apps:appsHtml, users:usersHtml, ports:portsHtml, procs:procsHtml, winsvc:winSvcHtml, mac:macHtml, ifs:ifsHtml,
     vpn:vpnHtml, sys:sysHtml, dev:(dd)=>window.Mon.deviceItemsHtml ? window.Mon.deviceItemsHtml(dd) : ''})[drawerTab](d, s) : '<div class="empty">暂无数据</div>';
   setHtml($('drawerBody'), `
     <div class="btn-group" style="margin-bottom:12px">
-      <span class="badge ${st.cls}">${st.label}</span>${s.ok === 1 && kind === 'linux' ? authBadge(d.auth) : ''}
+      <span class="badge ${st.cls}">${st.label}</span>${s.ok === 1 && kind === 'linux' && !d.mac ? authBadge(d.auth) : ''}
     </div>
     ${alerts.length ? `<div class="mini-alerts">${alerts.map(a=>`<div><span class="badge ${LV[a.lv].cls}">${LV[a.lv].label}</span>${esc(a.t)}</div>`).join('')}</div>` : ''}
     ${s.ok === 1 ? gaugesHtml(d, s.id) : ''}
@@ -1549,6 +1551,26 @@ async function toggleWatch(sid, kind, name, on, btn){
     toast(on ? '已加入监控：' + name : '已取消监控：' + name);
     renderDrawer();
   }catch(e){ if(e instanceof AuthError){ handleError(e); return; } toast(e.message, 'err'); btn.disabled = false; }
+}
+function macHtml(d){                          // 2.52.7: Mac 专属信息（Agent 只读采集）
+  const m = d.mac || {}, b = m.battery, t = m.thermal || {}, sec = m.security || {}, u = m.updates;
+  if(m.error) return `<div class="empty">Mac 附加信息读取失败：${esc(m.error)}</div>`;
+  const onoff = (v, good) => v === 'on' ? `<span class="badge ${good ? 'ok' : 'warn'}">已开启</span>` : v === 'off' ? `<span class="badge ${good ? 'warn' : 'ok'}">已关闭</span>` : '<span class="badge muted">未知</span>';
+  const row = (k, v) => `<div class="list-item"><span>${k}</span><span>${v}</span></div>`;
+  let h = '<div class="grp">本机</div>' + row('机型', esc(m.model || '-')) + row('芯片', esc(m.chip || '-')) + row('系统版本', esc((d.os || '') + (m.build ? '（' + m.build + '）' : '')));
+  if(b){
+    const st = {charging:'充电中', discharging:'使用电池', charged:'已充满', 'AC attached':'已接电源', finishing:'即将充满'}[b.state] || b.state;
+    h += '<div class="grp">电池</div>' + row('电量', `<b>${b.percent}%</b> · ${esc(st || '')}${b.remaining && b.remaining !== '0:00' ? ' · 剩余 ' + esc(b.remaining) : ''}`)
+      + (b.health_pct != null ? row('健康度', `<span class="badge ${b.health_pct < 80 ? 'warn' : 'ok'}">${b.health_pct}%</span>${b.health_pct < 80 ? ' 建议检查或更换电池' : ''}`) : '')
+      + (b.cycles != null ? row('循环次数', esc(String(b.cycles))) : '') + (b.condition === 'failure' ? row('状态', '<span class="badge err">电池故障</span>') : '');
+  }
+  const thr = t.speed_limit != null && t.speed_limit < 100;
+  h += '<div class="grp">温度</div>' + row('过热降频', thr ? `<span class="badge warn">已降频，CPU 限速 ${t.speed_limit}%</span>` : t.warning ? '<span class="badge warn">有温度警告</span>' : '<span class="badge ok">正常</span>');
+  h += '<div class="grp">安全设置</div>' + row('FileVault 磁盘加密', onoff(sec.filevault, true)) + row('防火墙', onoff(sec.firewall, true))
+    + row('系统完整性保护（SIP）', onoff(sec.sip, true)) + row('Gatekeeper', onoff(sec.gatekeeper, true));
+  if(u) h += '<div class="grp">系统更新</div>' + (u.count ? u.titles.map(x=>row(esc(x), '<span class="badge warn">待安装</span>')).join('') : row('待安装更新', '<span class="badge ok">没有</span>'))
+    + (u.checked ? `<p class="muted" style="font-size:12px">每天检查一次，上次 ${fmtDate(u.checked)}</p>` : '');
+  return h;
 }
 function winSvcHtml(d, s){
   const w = (s.watch || {}).services || [], run = d.services || [], stopped = d.stopped_auto || [];

@@ -96,11 +96,43 @@ def ensure_schema(conn):
         first_seen INTEGER, last_seen INTEGER, last_report_ts INTEGER,
         reports INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_agents_server ON agents(server_id)")
+    acols = [r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()]
+    if "device_type" not in acols:             # 2.52.7: Agent 上报的设备类型 laptop / desktop / server
+        conn.execute("ALTER TABLE agents ADD COLUMN device_type TEXT NOT NULL DEFAULT ''")
+    if "device_override" not in acols:         # 管理员手工指定：'' 自动 / endpoint 终端设备 / server 服务器
+        conn.execute("ALTER TABLE agents ADD COLUMN device_override TEXT NOT NULL DEFAULT ''")
     logstore.ensure_schema(conn)
     conn.commit()
 
 
 # ------------------------------------------------------------------ helpers
+ENDPOINT_TYPES = ("laptop", "desktop")
+DEVICE_OVERRIDES = ("", "endpoint", "server")
+DEVICE_LABELS = {"laptop": "笔记本", "desktop": "台式机", "server": "服务器"}
+
+
+def is_endpoint(device_type, override=""):
+    """2.52.7: 终端设备（会休眠、关机、离开公司网络）离线时不按宕机告警。管理员手工指定优先，其次看 Agent 上报的设备类型。"""
+    if override == "endpoint":
+        return True
+    if override == "server":
+        return False
+    return device_type in ENDPOINT_TYPES
+
+
+ENDPOINT_SQL = ("(a.device_override='endpoint' OR (a.device_override='' AND a.device_type IN ('laptop','desktop')))")
+
+
+def set_device_override(conn, aid, value):
+    if value not in DEVICE_OVERRIDES:
+        raise AgentError(400, "设备类型只能是 自动 / 终端设备 / 服务器")
+    n = conn.execute("UPDATE agents SET device_override=? WHERE id=?", (value, aid)).rowcount
+    if not n:
+        raise AgentError(404, "Agent 不存在")
+    conn.commit()
+    return True
+
+
 def _hash(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
@@ -397,6 +429,8 @@ def report(conn, agent, server, payload, ip):
     arch = _text(payload.get("arch"), 20)
     kernel = _text(payload.get("kernel"), 80)
     version = _text(payload.get("version"), 20)
+    dtype = data.get("device_type") if data.get("device_type") in ("laptop", "desktop", "server") else ""
+    data["endpoint"] = is_endpoint(dtype or agent.get("device_type") or "", agent.get("device_override") or "")
     last = conn.execute("SELECT ts FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
                         (server["id"],)).fetchone()
     stored = not last or ts - last["ts"] >= MIN_STORE_GAP or ts < last["ts"]
@@ -412,7 +446,7 @@ def report(conn, agent, server, payload, ip):
     sets = ["last_seen=?", "last_report_ts=MAX(IFNULL(last_report_ts,0), ?)", "reports=reports+1", "ip=?"]
     args = [now, ts, ip]
     for col, val in (("name", hostname), ("os", os_name), ("arch", arch), ("kernel", kernel),
-                     ("agent_version", version)):
+                     ("agent_version", version), ("device_type", dtype)):
         if val:
             sets.append(col + "=?")
             args.append(val)
@@ -509,10 +543,15 @@ def maybe_mark_offline(c, server, now):
         return None                                   # 一个周期内只判断一次
     last_ok = c.execute("SELECT ts FROM snapshots WHERE server_id=? AND ok=1 ORDER BY ts DESC LIMIT 1",
                         (server["id"],)).fetchone()
+    ag = c.execute("SELECT device_type, device_override FROM agents WHERE server_id=? AND revoked=0", (server["id"],)).fetchone()
+    endpoint = bool(ag) and is_endpoint(ag["device_type"], ag["device_override"])
     if last_ok:
-        if now - last_ok["ts"] <= stale_after():
-            return None
-        msg = "Agent 未上报（最近一次 %d 分钟前）" % int((now - last_ok["ts"]) / 60)
+        if now - last_ok["ts"] <= (tuning.endpoint_offline_after() if endpoint else stale_after()):
+            return None                               # 2.52.7: 终端设备在设定时长内视为休眠，不写失败快照
+        if endpoint:
+            msg = "Agent 未上报（终端设备，最近一次 %d 小时前，可能长时间关机或离开网络）" % int((now - last_ok["ts"]) / 3600)
+        else:
+            msg = "Agent 未上报（最近一次 %d 分钟前）" % int((now - last_ok["ts"]) / 60)
     else:
         created = server.get("created_at") or now
         if now - created <= stale_after():
@@ -562,9 +601,13 @@ def overview(conn, base_url):
         a.pop("secret_enc", None)
         a["online"] = bool(a.get("last_seen") and now - a["last_seen"] <= stale_after() and not a.get("revoked"))
         a["ago"] = (now - a["last_seen"]) if a.get("last_seen") else None
+        a["endpoint"] = is_endpoint(a.get("device_type") or "", a.get("device_override") or "")
+        a["asleep"] = bool(a["endpoint"] and not a["online"] and a.get("last_seen") and not a.get("revoked")
+                           and now - a["last_seen"] <= tuning.endpoint_offline_after())
         agents.append(a)
     return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url),
             "interval": interval(), "stale_after": stale_after(), "version": AGENT_VERSION,
+            "endpoint_offline_hours": int(tuning.endpoint_offline_after() // 3600),
             "downloads": {"script": (base_url or "") + "/agent/monitor_agent.py",
                           "linux": (base_url or "") + "/agent/install.sh",
                           "windows": (base_url or "") + "/agent/install.ps1",

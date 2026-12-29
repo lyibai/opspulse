@@ -175,8 +175,8 @@ function connCell(s){
   if(s.conn_type === 'agent'){
     const a = s.agent || {};
     const st = !a.id ? '<span class="badge warn">未接入</span>' : a.revoked ? '<span class="badge err">已吊销</span>'
-      : a.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">未上报</span>';
-    return `${st} <span class="badge">Agent</span> <span class="mono">${esc(a.ip || s.host || '')}</span>
+      : a.online ? '<span class="badge ok">在线</span>' : a.asleep ? '<span class="badge muted">休眠中</span>' : '<span class="badge err">未上报</span>';
+    return `${st} <span class="badge">${a.endpoint ? '终端设备' : 'Agent'}</span> <span class="mono">${esc(a.ip || s.host || '')}</span>
       <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · 平台拉取' : ' · 主动推送'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.ago != null ? ' · ' + M.fmtAgo(a.ago) + '上报' : ''}</span>`;
   }
   if(s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine){
@@ -2005,15 +2005,16 @@ async function licenseSection(){
   if(!host){ host = document.createElement('div'); host.className = 'section'; host.id = 'licSec'; SY.el.querySelector('#sysLicense').appendChild(host); }
   const r = await guard(()=>M.api('/api/admin/license')); if(!r) return;
   const lim = r.max_nodes ? `${r.used} / ${r.max_nodes} 台` : `${r.used} 台（不限）`;
+  const epLim = r.max_endpoints == null ? '' : r.max_endpoints ? `${r.endpoints_used} / ${r.max_endpoints} 台` : `${r.endpoints_used} 台（不限）`;
   const bind = !r.installed ? '-' : r.format === 2 ? (r.bound ? '已绑定本服务器' : r.grace_days_left ? `硬件已变化，宽限期还剩 ${r.grace_days_left} 天` : '与本服务器不匹配')
     : r.format === 1 ? '旧版许可证，未绑定服务器' : '-';
   const term = r.term === 'perpetual' ? '永久授权' : r.term === 'subscription' ? '订阅' : '-';
   const rows = [['版本', r.edition_label], ['授权给', r.licensee || '-'], ['许可证编号', r.id || '-'], ['授权方式', term],
     ['到期', r.expires ? dmy(r.expires) : (r.licensee ? '永久' : '-')],
     ['免费更新截至', r.updates_until ? dmy(r.updates_until) : '-'],
-    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['服务器绑定', bind], ['已启用的监控对象', lim],
+    ['技术支持截止', r.support_until ? dmy(r.support_until) : '-'], ['服务器绑定', bind], ['已启用的监控对象', lim]].concat(epLim ? [['已启用的终端设备', epLim]] : []).concat([
     ['软件版本', r.version ? 'OpsPulse ' + r.version + (r.release_date ? '（' + dmy(r.release_date) + ' 发布）' : '') : '-'],
-    ['安装编号', r.install_id || '-'], ['开发者', r.developer || 'Lyibai.com']];
+    ['安装编号', r.install_id || '-'], ['开发者', r.developer || 'Lyibai.com']]);
   const sr = r.showroom || {};                       // 1.5.0：只有装了演示插件的展示环境才显示
   if(sr.installed) rows.push(['演示模式', sr.on ? '开启（由服务器 monitor.env 中的 MONITOR_DEMO=1 控制；去掉这一行并重启两个服务即关闭）' : '已安装演示插件，未开启']);
   const rev = r.revocations;
@@ -3178,7 +3179,14 @@ async function haLoad(){
 }
 function haState(a){
   if(a.revoked) return '<span class="badge err">已吊销</span>';
-  return a.online ? '<span class="badge ok">在线</span>' : '<span class="badge err">未上报</span>';
+  return a.online ? '<span class="badge ok">在线</span>' : a.asleep ? '<span class="badge muted" title="终端设备休眠、关机或离开网络，暂不告警">休眠中</span>' : '<span class="badge err">未上报</span>';
+}
+const HA_DEV = {laptop:'笔记本', desktop:'台式机', server:'服务器'};
+function haDevice(a){                       // 2.52.7: 设备类型（自动识别 / 手工指定）
+  const auto = '自动' + (a.device_type ? '（' + (HA_DEV[a.device_type] || a.device_type) + '）' : '');
+  const o = [['auto', auto], ['endpoint', '终端设备'], ['server', '服务器']].map(x=>
+    `<option value="${x[0]}" ${(a.device_override || 'auto') === x[0] ? 'selected' : ''}>${x[1]}</option>`).join('');
+  return `<select class="input sm" data-dev="${esc(a.id)}" aria-label="设备类型">${o}</select>`;
 }
 function haCmd(label, key, placeholder){
   const text = (HAU.install[key] || '').replace(/__TOKEN__/g, placeholder);
@@ -3205,6 +3213,7 @@ function haRender(){
     <td data-l="状态">${haState(a)} ${a.mode === 'pull' ? '<span class="badge">拉取</span>' : ''}</td>
     <td data-l="服务器"><b>${esc(a.server_name || a.name || a.server_id)}</b><span class="sub mono">${esc(a.server_id)}</span></td>
     <td data-l="系统">${esc(a.os || '-')}<span class="sub">${esc(a.arch || '')}${a.kernel ? ' · ' + esc(a.kernel) : ''}</span></td>
+    <td data-l="设备类型">${haDevice(a)}</td>
     <td data-l="版本">${esc(a.agent_version || '-')}</td>
     <td data-l="地址">${esc(a.ip || '-')}</td>
     <td data-l="最近上报">${a.last_seen ? M.fmtFull(a.last_seen) : '从未'}<span class="sub">${a.ago != null ? M.fmtAgo(a.ago) : ''}${a.reports ? ' · 共 ' + a.reports + ' 次' : ''}</span></td>
@@ -3236,11 +3245,13 @@ function haRender(){
       </div></div>
     <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
       <div class="panel table-wrap"><table class="tbl stack">
-        <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
-        <tbody>${agentRows || '<tr><td colspan="7" class="empty">还没有 Agent 接入。生成接入令牌并安装后，这里会自动出现。</td></tr>'}</tbody></table></div>
+        <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>设备类型</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
+        <tbody>${agentRows || '<tr><td colspan="8" class="empty">还没有 Agent 接入。生成接入令牌并安装后，这里会自动出现。</td></tr>'}</tbody></table></div>
       <p class="muted" style="font-size:12px;margin-top:8px">Agent 注册时会自动在“监控对象”里建一条记录，总览、历史、告警、周报、分组权限都与其他服务器一样使用。
         “未上报”超过 2 个采集周期会显示为离线并触发告警。在用 Agent 需先“吊销密钥”才能“删除”记录；
         删除对应监控对象时，Agent 记录和绑定令牌会自动清理。</p>
+      <p class="muted" style="font-size:12px;margin-top:4px"><span>终端设备（Mac 笔记本、台式机，或在“设备类型”里手工指定）合盖、关机、离开公司网络时显示“休眠中”，不按宕机告警；超过</span>
+        <b>${Number(r.endpoint_offline_hours) || 72}</b><span>小时没有上报才告警，可在“运行与智能”中调整。</span></p>
     </div>`;
   HAU.el.querySelector('#haNew').addEventListener('click', haNewToken);
   HAU.el.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click', ()=>{
@@ -3258,6 +3269,9 @@ function haRender(){
   HAU.el.querySelectorAll('[data-agent]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('吊销 Agent 密钥', '吊销后这台服务器立即停止上报并显示离线；吊销后可删除该 Agent 记录，需要恢复时请重新生成令牌并安装。', '吊销', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agent + '/revoke', {}))){ M.toast('已吊销'); haLoad(); }
+  }));
+  HAU.el.querySelectorAll('[data-dev]').forEach(sel=>sel.addEventListener('change', async ()=>{
+    if(await guard(()=>M.api('/api/admin/hostagent/agents/' + sel.dataset.dev + '/device', {device: sel.value}))){ M.toast('已保存，下次上报起生效'); haLoad(); }
   }));
   HAU.el.querySelectorAll('[data-agent-del]').forEach(b=>b.addEventListener('click', async ()=>{
     if(!await M.confirmDlg('删除 Agent 记录', '删除后该 Agent 接入记录将被移除，不影响监控对象和历史数据；需要重新接入时请生成新令牌并重新安装。', '删除', true)) return;
@@ -4734,6 +4748,8 @@ function renderTuning(){
       ${row('CPU 口径', `<select class="input sm" id="tu_cpu"><option value="avg" ${c.cpu_mode === 'avg' ? 'selected' : ''}>两次采集之间的平均值</option>
         <option value="instant" ${c.cpu_mode === 'instant' ? 'selected' : ''}>采集瞬间 1 秒的值</option></select>`,
         '平均值反映整个采集周期内的实际占用，不会漏掉两次采集之间的高峰，也不会被瞬时尖峰误报。')}
+      ${row('终端设备离线告警', `<span>超过</span>${num('tu_epo', c.endpoint_offline_hours, 1, 720)}<span>小时没有上报才告警</span>`,
+        'Mac 笔记本等终端设备合盖、关机、离开公司网络时显示“休眠中”，不按服务器宕机告警；超过这个时长仍未上报再告警。')}
       ${row('SSH 连接复用', `${sw('tu_ssh', c.ssh_reuse, '启用')}<span>空闲保留</span>${num('tu_sshp', c.ssh_persist, 30, 3600)}<span>秒</span>`,
         '复用已建立的 SSH 连接，省去每轮握手，适合采集周期较短、对象较多的场景。')}
     </div></div></div>
@@ -4778,7 +4794,7 @@ function renderTuning(){
 async function saveTuning(btn){
   const q = id => TUN.el.querySelector('#' + id), on = id => q(id).checked, n = id => Number(q(id).value);
   const levels = []; if(on('tu_ai_crit')) levels.push('crit'); if(on('tu_ai_warn')) levels.push('warn');
-  const body = {collect_interval:n('tu_iv'), cpu_mode:q('tu_cpu').value, ssh_reuse:on('tu_ssh'), ssh_persist:n('tu_sshp'),
+  const body = {collect_interval:n('tu_iv'), endpoint_offline_hours:n('tu_epo'), cpu_mode:q('tu_cpu').value, ssh_reuse:on('tu_ssh'), ssh_persist:n('tu_sshp'),
     history_peak:on('tu_peak'), history_fast:on('tu_fast'), api_cache:on('tu_cache'), ai_stream:on('tu_stream'),
     forecast:{enabled:on('tu_fc'), days:n('tu_fcd')}, anomaly:{enabled:on('tu_an'), sigma:n('tu_ans'), min_delta:n('tu_and')},
     surge:{enabled:on('tu_sg'), minutes:n('tu_sgm'), cpu:n('tu_sgc'), mem:n('tu_sgr'), disk:n('tu_sgd')},

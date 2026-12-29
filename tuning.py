@@ -20,6 +20,7 @@ PROBE_HOURS = (6, 12, 24, 72, 168)                      # 2.51: 设备基线主�
 
 DEFAULTS = {
     "collect_interval": 120,          # 采集周期（秒）；主机 Agent 的上报间隔跟随它（最短 60 秒）
+    "endpoint_offline_hours": 72,     # 2.52.7: 笔记本等终端设备超过 N 小时没有上报才告警（之前视为休眠、关机或离开网络）
     "cpu_mode": "avg",                # avg = 两次采集之间的平均使用率；instant = 采集瞬间 1 秒的使用率
     "history_peak": True,             # 概览趋势按时间段汇总时保留平均值与峰值（关闭 = 每段取一个样本）
     "history_fast": True,             # 超过 24 小时的概览历史改读小时汇总
@@ -113,6 +114,8 @@ def clean(cur, d):
             t[k] = _bool(d[k])
     if "ssh_persist" in d:
         t["ssh_persist"] = _int(d["ssh_persist"], 30, 3600, "SSH 连接保留时间")
+    if "endpoint_offline_hours" in d:
+        t["endpoint_offline_hours"] = _int(d["endpoint_offline_hours"], 1, 720, "终端设备离线告警时长")
     f = d.get("forecast")
     if isinstance(f, dict):
         if "enabled" in f:
@@ -220,6 +223,11 @@ def cached():
 def stale_after():
     """多久没有新数据算“数据过期”：至少 15 分钟，且不少于 3 个采集周期。"""
     return max(15 * 60, 3 * int(cached()["collect_interval"]))
+
+
+def endpoint_offline_after():
+    """2.52.7: 终端设备（笔记本 / 台式机）多久没有上报才按离线告警，单位秒。"""
+    return max(stale_after(), 3600 * int(cached().get("endpoint_offline_hours") or 72))
 
 
 def agent_interval():
