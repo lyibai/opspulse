@@ -458,7 +458,7 @@ def report(conn, agent, server, payload, ip):
     conn.commit()
     return {"ok": True, "stored": stored, "server_id": server["id"], "name": server["name"],
             "interval": interval(), "watch": mdb.watch_of(server), "version": AGENT_VERSION,
-            "log_targets": _enabled_log_targets(conn, server["id"]),
+            "log_targets": _enabled_log_targets(conn, server["id"]), "server_urls": alt_urls(conn),
             "logs_accepted": log_result["accepted"], "logs_skipped": log_result["skipped"]}
 
 
@@ -468,7 +468,8 @@ def pull_config(agent, server, conn=None):
     try:
         return {"ok": True, "interval": interval(), "watch": mdb.watch_of(server),
                 "server_id": server["id"], "name": server["name"], "version": AGENT_VERSION,
-                "mode": agent.get("mode") or "push", "log_targets": _enabled_log_targets(conn, server["id"])}
+                "mode": agent.get("mode") or "push", "log_targets": _enabled_log_targets(conn, server["id"]),
+                "server_urls": alt_urls(conn)}
     finally:
         if own:
             conn.close()
@@ -605,7 +606,8 @@ def overview(conn, base_url):
         a["asleep"] = bool(a["endpoint"] and not a["online"] and a.get("last_seen") and not a.get("revoked")
                            and now - a["last_seen"] <= tuning.endpoint_offline_after())
         agents.append(a)
-    return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url),
+    return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url, alt_urls(conn)),
+            "alt_urls": alt_urls(conn), "base_url": (base_url or "").rstrip("/"),
             "interval": interval(), "stale_after": stale_after(), "version": AGENT_VERSION,
             "endpoint_offline_hours": int(tuning.endpoint_offline_after() // 3600),
             "downloads": {"script": (base_url or "") + "/agent/monitor_agent.py",
@@ -642,29 +644,77 @@ def delete_agent(conn, aid):
     return True
 
 
-def install_commands(base_url):
+RE_ALT_URL = re.compile(r"^https?://[A-Za-z0-9._:\[\]-]{3,200}(/[A-Za-z0-9._~/-]{0,100})?$")
+
+
+def alt_urls(conn=None):
+    """2.52.7: 备用上报地址（如内网平台对外开放的公网 Agent 入口）。Agent 主地址不通时依次尝试。"""
+    own = conn is None
+    conn = conn or mdb.connect()
+    try:
+        raw = mdb.get_meta(conn, "agent_alt_urls")
+    finally:
+        if own:
+            conn.close()
+    try:
+        v = json.loads(raw) if raw else []
+    except ValueError:
+        v = []
+    return [u for u in v if isinstance(u, str) and RE_ALT_URL.match(u)][:5]
+
+
+def set_alt_urls(conn, values):
+    out = []
+    for v in values if isinstance(values, list) else str(values or "").replace(",", "\n").split("\n"):
+        u = str(v or "").strip().rstrip("/")
+        if not u:
+            continue
+        if not RE_ALT_URL.match(u):
+            raise AgentError(400, "地址格式不正确：%s（需要 https://域名[:端口]）" % u[:80])
+        if u not in out:
+            out.append(u)
+    if len(out) > 5:
+        raise AgentError(400, "备用上报地址最多 5 个")
+    mdb.set_meta(conn, "agent_alt_urls", json.dumps(out))
+    conn.commit()
+    return out
+
+
+def _alt_args(alts, win=False):
+    alts = [u for u in (alts if alts is not None else alt_urls())]
+    if not alts:
+        return ""
+    return (" -ServerAlt '%s'" if win else " --server-alt %s") % ",".join(alts)
+
+
+def install_commands(base_url, alts=None):
     base = (base_url or "").rstrip("/")
+    alts = [u for u in (alts if alts is not None else alt_urls()) if u != base]
+    a, aw = _alt_args(alts), _alt_args(alts, win=True)
     return {
-        "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__" % (base, base),
-        "linux_pull": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__ --mode pull" % (base, base),
+        "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__%s" % (base, base, a),
+        "linux_pull": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token __TOKEN__ --mode pull%s" % (base, base, a),
         "windows": ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='__TOKEN__'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
                     "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
-                    "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t"
-                    % base),
+                    "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
+                    % (base, aw)),
         "offline": ("# 在能上网的电脑下载 %s/agent/offline.tar.gz ，拷到服务器后执行：\n"
-                    "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token __TOKEN__"
-                    % (base, base)),
+                    "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token __TOKEN__%s"
+                    % (base, base, a)),
     }
 
 
 def commands_for(base_url, token, mode="push", pull_port=9100):
     """2.24: 绑定某一台监控对象的一次性安装命令（令牌已填好，页面只显示一次）。"""
     base = (base_url or "").rstrip("/")
+    alts = [u for u in alt_urls() if u != base]
     mode_arg = " --mode pull --pull-port %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""
+    mode_arg += _alt_args(alts)
     win = ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
            "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
            "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
-           % (base, token, " -Mode pull -PullPort %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else ""))
+           % (base, token, (" -Mode pull -PullPort %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else "")
+              + _alt_args(alts, win=True)))
     return {
         "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token %s%s" % (base, base, token, mode_arg),
         "windows": win,

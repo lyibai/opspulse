@@ -13,6 +13,8 @@
 #   -Interval    上报周期秒，默认 300
 #   -PullPort    拉取模式端口，默认 9100
 #   -Insecure    不校验平台 HTTPS 证书（自签证书时临时使用）
+#   -ServerAlt   备用上报地址（逗号分隔），主地址不通时自动改用，如内网平台 + 公网入口
+#   -Proxy       通过 HTTP 代理访问平台，如 http://proxy:3128；direct = 不走代理
 #   -NoService   只注册，不创建开机计划任务
 #   -Python      指定 python.exe 路径
 #   -Uninstall   停止并删除 Agent（-Purge 一并删除配置）
@@ -29,6 +31,8 @@ param(
   [int]$Interval = 0,
   [int]$PullPort = 9100,
   [switch]$Insecure,
+  [string]$ServerAlt = "",
+  [string]$Proxy = "",
   [switch]$NoService,
   [string]$Python = "",
   [switch]$Uninstall,
@@ -101,8 +105,9 @@ Say "使用 Python：$py（$pyver）"
 New-Item -ItemType Directory -Force -Path $ProgramDir | Out-Null
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 
-$url = "$Server/agent/monitor_agent.py"
-Say "下载 Agent：$url"
+$bases = @($Server) + @($ServerAlt -split "," | ForEach-Object { $_.Trim().TrimEnd("/") } | Where-Object { $_ -match "^https?://" })
+$iwrProxy = @{}
+if ($Proxy -and $Proxy -ne "direct") { $iwrProxy = @{ Proxy = $Proxy } }
 $old = [Net.ServicePointManager]::SecurityProtocol
 try {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -118,9 +123,21 @@ public class TrustAllCerts : ICertificatePolicy {
     }
     [Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCerts
   }
-  Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $AgentPath -TimeoutSec 60
+  $got = $false; $lastErr = ""
+  foreach ($b in $bases) {                    # 主地址不通时依次尝试备用地址
+    $url = "$b/agent/monitor_agent.py"
+    Say "下载 Agent：$url"
+    try {
+      Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $AgentPath -TimeoutSec 60 @iwrProxy
+      $got = $true; break
+    } catch {
+      $lastErr = $_.Exception.Message
+      Say "  $b 不可用，尝试下一个地址"
+    }
+  }
+  if (-not $got) { throw $lastErr }
 } catch {
-  Fail ("下载失败：" + $_.Exception.Message + "。请检查平台地址、防火墙或证书；离线安装请把 monitor_agent.py 拷到 " + $AgentPath)
+  Fail ("下载失败：" + $_.Exception.Message + "。请检查平台地址、代理、防火墙或证书；离线安装请把 monitor_agent.py 拷到 " + $AgentPath)
 } finally {
   [Net.ServicePointManager]::SecurityProtocol = $old
 }
@@ -133,6 +150,8 @@ $agentArgs = @($AgentPath, "--config", $ConfigPath, "enroll", "--server", $Serve
           "--mode", $Mode, "--pull-port", "$PullPort")
 if ($Interval -gt 0) { $agentArgs += @("--interval", "$Interval") }
 if ($Insecure) { $agentArgs += "--insecure" }
+if ($ServerAlt) { $agentArgs += @("--server-alt", $ServerAlt) }
+if ($Proxy) { $agentArgs += @("--proxy", $Proxy) }
 if ($NoService) { $agentArgs += "--no-service" }
 
 Say "注册到监控平台…"

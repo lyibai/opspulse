@@ -37,3 +37,4 @@ jobs:
           python -W ignore tests/deploy_test.py
           python -W ignore tests/agent_unix_test.py
           python -W ignore tests/endpoint_test.py
+          python -W ignore tests/agent_failover_test.py
