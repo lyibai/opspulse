@@ -206,8 +206,26 @@ swap 2000000 1000 1999000 1% /system/volatile
 swap 2000000 100 1999900 1% /tmp
 rpool/export/home 15000000 200000 15000000 2% /export/home
 """
-rows = A.unix_disks([(r[0], r[1], r[2], r[4]) for r in A.parse_df(DF_SUN)])
-check("Solaris df：只留 ZFS 数据集，跳过 /devices、/proc、swap、libc 挂载", [d["mount"] for d in rows] == ["/", "/export/home"], rows)
+rows = A.unix_disks(A.parse_df(DF_SUN))
+check("Solaris df：同一 ZFS 池只列 /，已用按池计算；跳过 /devices、/proc、swap、libc 挂载",
+      [(d["mount"], d["used"]) for d in rows] == [("/", A.human_kb(5000000))], rows)
+DF_ZFS2 = """Filesystem 1024-blocks Used Available Capacity Mounted on
+zroot/var/log 100000000 1000 60000000 1% /var/log
+zroot/ROOT/default 100000000 30000000 60000000 34% /
+zroot 100000000 100 60000000 1% /zroot
+/dev/ada1p1 50000000 10000000 40000000 20% /data
+"""
+rows = A.unix_disks(A.parse_df(DF_ZFS2))
+check("FreeBSD ZFS：/ 排在数据集后面时也合并为一项并排第一，普通分区照常列出",
+      [(d["mount"], d["pct"]) for d in rows] == [("/", "40%"), ("/data", "20%")], rows)
+KSTAT_NET = """e1000g:0:e1000g0:rbytes64\t1000
+e1000g:0:e1000g0:obytes64\t500
+link:0:net0:rbytes64\t1000
+link:0:net0:obytes64\t500
+lo:0:lo0:rbytes64\t99999
+"""
+check("Solaris kstat 网络：有 link 模块时只算它，跳过回环", A.parse_kstat_net(KSTAT_NET) == (1000, 500, ["net0"]), A.parse_kstat_net(KSTAT_NET))
+check("illumos 没有 link 模块时用驱动模块", A.parse_kstat_net("vioif:0:vioif0:rbytes64\t7\nvioif:0:vioif0:obytes64\t3\n") == (7, 3, ["vioif0"]))
 
 IOSTAT_FBSD = """                        extended device statistics
 device       r/i         w/i         kr/i         kw/i  qlen  tsvc_t/i      sb/i

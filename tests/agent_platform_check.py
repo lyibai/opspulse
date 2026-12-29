@@ -127,6 +127,9 @@ if IS_BSD or IS_SUN:                 # CI 虚拟机都经 SSH 连接：sshd 一�
     check("SSH 服务状态为运行中", d.get("ssh") == "active", d.get("ssh"))
     ports = A.listening_ports(A.list_processes())
     check("监听端口里有 22", any(re.search(r"[.:]22$", x.get("addr", "")) for x in ports), ports[:8])
+    if not ports or not d.get("tcp_est"):          # 诊断：直接看 netstat / sockstat 的输出
+        for cmd in (["netstat", "-an", "-p", "tcp"], ["netstat", "-an"], ["sockstat", "-l"]):
+            print("$ " + " ".join(cmd) + "\n" + "\n".join(sh(*cmd).splitlines()[:12]))
     check("交换区数值合理", 0 <= (d.get("swap_used") or 0) <= max(d.get("swap_total") or 0, 0) or not d.get("swap_total"),
           (d.get("swap_used"), d.get("swap_total")))
 if sys.platform.startswith("freebsd") or IS_SUN:
