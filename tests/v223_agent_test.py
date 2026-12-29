@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import re
 import os
 import socket
 import struct
@@ -382,6 +383,16 @@ ha_block = admin_js.split("监控 Agent（", 1)[-1].split("2.24 定制服务", 1
 check("Agent 页面事件绑定使用独立变量且无占位符", "HAZ.el" not in ha_block and "HAU.el" in ha_block
       and 'id="ha_name" maxlength="40" placeholder' not in admin_js, "HAZ/HAU/placeholder")
 
+# 2.52.7: 生成令牌后显示的安装命令必须填入令牌字符串，不能是对象（曾显示 [object Object]）
+check("令牌弹窗取 token 字段填入命令", "haShowToken((r.token && r.token.token) || r.token, r.install)" in admin_js, "haShowToken")
+inst = hostagent.install_commands("https://m.example.com")
+check("Windows 一行命令先启用 TLS 1.2", inst["windows"].startswith("[Net.ServicePointManager]::SecurityProtocol")
+      and "-bor 3072" in inst["windows"], inst["windows"][:80])
+ps1 = open(os.path.join(ROOT, "agent", "install.ps1"), "rb").read()
+check("install.ps1 以 UTF-8 BOM 保存（Windows PowerShell 5.1 中文系统按 GBK 读无 BOM 文件）", ps1[:3] == b"\xef\xbb\xbf", ps1[:3])
+ps1_text = ps1.decode("utf-8-sig")
+check("install.ps1 不覆盖自动变量 $args", not re.search(r"\$args\b", ps1_text), "args")
+check("install.ps1 卸载时不因原生命令 stderr 中断", 'if ($Uninstall) {\n  $ErrorActionPreference = "Continue"' in ps1_text, "uninstall")
 srv.shutdown()
 print("\n%d 项通过，%d 项跳过，%d 项失败" % (sum(R), len(SKIP), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)
