@@ -1,6 +1,7 @@
-# 服务器监控 Agent · Windows 安装脚本
+﻿# 服务器监控 Agent · Windows 安装脚本
 #
 # 在管理员 PowerShell 中运行：
+#   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 #   $s='https://监控平台地址'; $t='接入令牌'
 #   iwr "$s/agent/install.ps1" -UseBasicParsing -OutFile "$env:TEMP\monitor-agent-install.ps1"
 #   powershell -ExecutionPolicy Bypass -File "$env:TEMP\monitor-agent-install.ps1" -Server $s -Token $t
@@ -16,6 +17,7 @@
 #   -Python      指定 python.exe 路径
 #   -Uninstall   停止并删除 Agent（-Purge 一并删除配置）
 #
+# 文件以 UTF-8 BOM 保存：Windows PowerShell 5.1 没有 BOM 时按系统编码（中文系统为 GBK）读取，中文会乱码并导致语法错误。
 # 需要 Python 3.6 及以上（安装时勾选 Add Python to PATH）。脚本只使用 PowerShell 自带命令，
 # 不记录令牌；密钥保存在 C:\ProgramData\MonitorAgent\agent.json（仅 SYSTEM / 管理员可读）。
 
@@ -67,6 +69,7 @@ function Find-Python {
 if (-not (Test-Admin)) { Fail "请以管理员身份打开 PowerShell 后重试" }
 
 if ($Uninstall) {
+  $ErrorActionPreference = "Continue"   # 5.1 中原生命令写 stderr 且 2>$null 时，Stop 会直接中断卸载
   $py = Find-Python
   if ((Test-Path $AgentPath) -and $py) {
     & $py $AgentPath uninstall-service 2>$null | Out-Null
@@ -126,14 +129,14 @@ if ((Get-Item $AgentPath).Length -lt 5000) { Fail "下载的文件不完整，�
 & $py -m py_compile $AgentPath
 if ($LASTEXITCODE -ne 0) { Fail "Agent 程序无法运行，请确认 Python 版本为 3.6 及以上" }
 
-$args = @($AgentPath, "--config", $ConfigPath, "enroll", "--server", $Server, "--token", $Token,
+$agentArgs = @($AgentPath, "--config", $ConfigPath, "enroll", "--server", $Server, "--token", $Token,
           "--mode", $Mode, "--pull-port", "$PullPort")
-if ($Interval -gt 0) { $args += @("--interval", "$Interval") }
-if ($Insecure) { $args += "--insecure" }
-if ($NoService) { $args += "--no-service" }
+if ($Interval -gt 0) { $agentArgs += @("--interval", "$Interval") }
+if ($Insecure) { $agentArgs += "--insecure" }
+if ($NoService) { $agentArgs += "--no-service" }
 
 Say "注册到监控平台…"
-& $py @args
+& $py @agentArgs
 if ($LASTEXITCODE -ne 0) {
   Fail ("接入失败。请检查：1) 令牌是否过期 / 吊销 / 用完；2) 本机能否访问 " + $Server + "；3) 系统时间是否准确")
 }

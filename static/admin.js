@@ -3207,7 +3207,7 @@ function haNewToken(){
       try{
         const r = await M.api('/api/admin/hostagent/tokens', {name: dd.body.querySelector('#ha_name').value.trim(),
           hours: Number(dd.body.querySelector('#ha_hours').value) || 24, uses: Number(dd.body.querySelector('#ha_uses').value) || 1});
-        dd.close(); haShowToken(r.token, r.install); haLoad();
+        dd.close(); haShowToken((r.token && r.token.token) || r.token, r.install); haLoad();   // 2.52.7: 接口返回令牌记录，命令里要填的是其中的 token 字段
       }catch(e){ if(!authFail(e)) err.textContent = e.message; }
       finally{ btn.disabled = false; }
     }}]});
