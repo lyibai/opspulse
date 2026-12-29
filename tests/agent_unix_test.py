@@ -125,5 +125,13 @@ check("安全状态：防火墙关闭", A._onoff("Firewall is disabled. (State =
 check("FreeBSD kern.cp_time", A.parse_cp_time("1234 5 678 9 100000") == (101926, 100000))
 check("OpenBSD kern.cp_time（逗号分隔）", A.parse_cp_time("1234,5,678,9,0,100000") == (101926, 100000))
 
+SOCK = """USER     COMMAND    PID   FD  PROTO  LOCAL ADDRESS         FOREIGN ADDRESS
+root     sshd        812  4   tcp6   *:22                  *:*
+root     sshd        812  5   tcp4   *:22                  *:*
+www      nginx      1001  6   tcp4   *:80                  *:*
+"""
+check("FreeBSD sockstat 端口与进程名", A.parse_sockstat(SOCK) == [{"addr": "*:22", "proc": "sshd"}, {"addr": "*:80", "proc": "nginx"}],
+      A.parse_sockstat(SOCK))
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)

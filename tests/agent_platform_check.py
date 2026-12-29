@@ -72,6 +72,10 @@ check("已用内存在 (0, 总量]", 0 < (d.get("mem_used") or 0) <= (d.get("mem
 check("开机时长 > 0", (d.get("uptime_sec") or 0) > 0, d.get("uptime_sec"))
 check("进程数 > 10", (d.get("procs") or 0) > 10, d.get("procs"))
 tp = d.get("top_procs") or []
+if not tp and not sys.platform.startswith("linux"):         # 诊断：直接看 ps 的输出
+    for argv in (["ps", "-axo", "pid=,pcpu=,pmem=,comm="], ["/bin/ps", "-eo", "pid,comm,pcpu,pmem,rss", "--sort=-pcpu", "--no-headers"]):
+        rc, out, err = A.run(argv)
+        print("诊断", argv, "rc=%s" % rc, repr((out or "")[:300]), repr((err or "")[:200]))
 check("进程排行有数据且进程名不含路径", bool(tp) and all(not (x.get("name") or "/").startswith("/") for x in tp), tp[:3])
 disks = d.get("disks") or []
 check("磁盘列表第一项是 /", bool(disks) and disks[0].get("mount") == "/", disks[:2])
