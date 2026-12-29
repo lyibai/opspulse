@@ -19,7 +19,15 @@ mdb.DB_PATH = os.environ["MONITOR_DB"]
 mdb.init_db()
 import alerts  # noqa: E402
 import hostagent  # noqa: E402
-import licensing  # noqa: E402
+try:
+    import licensing  # noqa: E402
+except ImportError:                    # 自用版没有许可证模块
+    licensing = None
+
+
+def endpoint_ids(conn):
+    return set(r["server_id"] for r in conn.execute("SELECT server_id, device_type, device_override FROM agents WHERE revoked=0")
+               if hostagent.is_endpoint(r["device_type"], r["device_override"]))
 import tuning  # noqa: E402
 
 R = []
@@ -90,29 +98,32 @@ try:
     check("设备类型取值校验", False)
 except hostagent.AgentError:
     check("设备类型取值校验", True)
-check("许可证计数：终端设备集合", licensing.endpoint_ids(conn) == {srv_srv["id"]}, licensing.endpoint_ids(conn))
+check("终端设备集合（手工指定生效）", endpoint_ids(conn) == {srv_srv["id"]}, endpoint_ids(conn))
+if licensing:
+    check("许可证按同一规则统计终端设备", licensing.endpoint_ids(conn) == endpoint_ids(conn), licensing.endpoint_ids(conn))
 hostagent.set_device_override(conn, lap["id"], "")
 hostagent.set_device_override(conn, srv["id"], "")
-check("恢复自动识别后终端设备是笔记本", licensing.endpoint_ids(conn) == {lap_srv["id"]}, licensing.endpoint_ids(conn))
+check("恢复自动识别后终端设备是笔记本", endpoint_ids(conn) == {lap_srv["id"]}, endpoint_ids(conn))
 
 # ---- licence: separate counting only when the licence carries max_endpoints (signature check replaced here)
-orig_parse, orig_bind = licensing.parse, licensing._binding
-licensing._binding = lambda c_, p, n: (True, "", None)
-mdb.set_meta(conn, "license", "x")
-conn.commit()
-N = licensing.node_count(conn)                 # 含初始化时自带的“本机”
-licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "licensee": "T", "id": "OP-T"}
-st = licensing.status(conn)
-check("许可证没有 max_endpoints：终端设备照常占监控对象数", st["used"] == N and "max_endpoints" not in st and st["over"], st)
-servers = mdb.list_servers(conn, enabled_only=True)
-check("沿用旧规则：只采集前 N-1 台", len(licensing.allowed(servers, conn)) == N - 1)
-licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": 5, "licensee": "T", "id": "OP-T"}
-st = licensing.status(conn)
-check("许可证带 max_endpoints：服务器与终端设备分别计数", st["used"] == N - 1 and st["endpoints_used"] == 1 and not st["over"], st)
-check("分别限制后全部采集", len(licensing.allowed(servers, conn)) == N)
-licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": 0, "licensee": "T", "id": "OP-T"}
-check("max_endpoints 为 0 表示终端设备不限", licensing.status(conn)["max_endpoints"] == 0 and len(licensing.allowed(servers, conn)) == N)
-licensing.parse, licensing._binding = orig_parse, orig_bind
+if licensing:
+    orig_parse, orig_bind = licensing.parse, licensing._binding
+    licensing._binding = lambda c_, p, n: (True, "", None)
+    mdb.set_meta(conn, "license", "x")
+    conn.commit()
+    N = licensing.node_count(conn)                 # 含初始化时自带的“本机”
+    licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "licensee": "T", "id": "OP-T"}
+    st = licensing.status(conn)
+    check("许可证没有 max_endpoints：终端设备照常占监控对象数", st["used"] == N and "max_endpoints" not in st and st["over"], st)
+    servers = mdb.list_servers(conn, enabled_only=True)
+    check("沿用旧规则：只采集前 N-1 台", len(licensing.allowed(servers, conn)) == N - 1)
+    licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": 5, "licensee": "T", "id": "OP-T"}
+    st = licensing.status(conn)
+    check("许可证带 max_endpoints：服务器与终端设备分别计数", st["used"] == N - 1 and st["endpoints_used"] == 1 and not st["over"], st)
+    check("分别限制后全部采集", len(licensing.allowed(servers, conn)) == N)
+    licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": 0, "licensee": "T", "id": "OP-T"}
+    check("max_endpoints 为 0 表示终端设备不限", licensing.status(conn)["max_endpoints"] == 0 and len(licensing.allowed(servers, conn)) == N)
+    licensing.parse, licensing._binding = orig_parse, orig_bind
 
 ma = alerts.mac_alerts({"mem_pressure": "critical", "mac": {"thermal": {"speed_limit": 70}, "security": {"sip": "off", "filevault": "off"},
                                                                 "battery": {"health_pct": 72, "cycles": 900}, "updates": {"count": 2}}})
@@ -127,7 +138,7 @@ row = [x for x in ov["agents"] if x["id"] == lap["id"]][0]
 check("Agent 列表带 endpoint / asleep 字段与离线时长", "endpoint" in row and "asleep" in row and ov["endpoint_offline_hours"] >= 1, row)
 js = open(os.path.join(ROOT, "static", "admin.js"), encoding="utf-8").read()
 check("界面：休眠中状态、设备类型下拉、离线告警时长设置",
-      "休眠中" in js and "data-dev=" in js and "tu_epo" in js and "已启用的终端设备" in js)
+      "休眠中" in js and "data-dev=" in js and "tu_epo" in js and ("已启用的终端设备" in js or licensing is None))
 conn.close()
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)
