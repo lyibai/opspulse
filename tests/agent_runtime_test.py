@@ -173,6 +173,11 @@ else:
                 shutil.copy2(WORK + "/wrapper.bak", "/usr/local/bin/monitor-agent")
     srv.shutdown()
 
+import re  # noqa: E402
+sh_src = open(os.path.join(ROOT, "agent", "install.sh"), encoding="utf-8").read()
+bad = re.findall(r"\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]", sh_src)
+check("安装脚本里变量后紧跟中文时都用 ${}（macOS 的 bash 3.2 在 C 语言环境下会把中文字节当成变量名）", not bad, bad[:5])
+
 shutil.rmtree(WORK, ignore_errors=True)
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)

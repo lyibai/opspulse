@@ -246,7 +246,7 @@ esac
 case "$MODE" in push|pull) ;; *) die "--mode 只能是 push 或 pull" ;; esac
 
 PY=$(find_python) || PY=$(bundled_python) || die "没有找到 Python 3.6 及以上。请先安装 python3（Debian/Ubuntu: apt install python3；CentOS: yum install python3；FreeBSD: pkg install python3；macOS: 平台管理员运行 tools/fetch_agent_python.py 准备独立版 Python，或执行 xcode-select --install），或用 --python 指定路径"
-say "使用 Python：$PY（$("$PY" -c 'import platform; print(platform.python_version())')）"
+say "使用 Python：${PY}（$("$PY" -c 'import platform; print(platform.python_version())')）"
 
 TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent 2>/dev/null || { d="/tmp/monitor-agent.$$"; mkdir -m 700 "$d" && echo "$d"; })
 trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -309,7 +309,7 @@ else
     elif command -v pw >/dev/null 2>&1; then
       pw useradd "$RUN_USER" -s /usr/sbin/nologin -d "$STATE_DIR" -c "Monitor Agent"
     else
-      die "无法创建账号 $RUN_USER，请手动创建或改用 root 运行"
+      die "无法创建账号 ${RUN_USER}，请手动创建或改用 root 运行"
     fi
   fi
   chown -R "$RUN_USER" "$CONF_DIR" "$STATE_DIR" 2>/dev/null || true

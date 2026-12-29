@@ -233,6 +233,8 @@ finally:
 conn = mdb.connect()
 c = conn.cursor()
 old = int(time.time()) - 4 * hostagent.DEFAULT_INTERVAL
+# 在 Mac 上运行时 Agent 会上报为终端设备（离线按小时计）；这里验证服务器的离线判定，先指定为服务器
+c.execute("UPDATE agents SET device_override='server' WHERE server_id=?", (server["id"],))
 c.execute("UPDATE snapshots SET ts=? WHERE server_id=?", (old, server["id"]))
 conn.commit()
 before = c.execute("SELECT COUNT(*) FROM snapshots WHERE server_id=?", (server["id"],)).fetchone()[0]
