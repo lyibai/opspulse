@@ -146,5 +146,113 @@ rx, tx, ifs = A.parse_netstat_ib(NETSTAT_MAC)
 check("netstat -ibn 每块网卡只算 <Link> 行，跳过回环和 utun，无 MAC 行对齐", (rx, tx, ifs) == (9876743210, 987754321, ["en0", "en5"]),
       (rx, tx, ifs))
 
+# ---------------- Solaris / illumos / AIX / OpenBSD / NetBSD（2.52.7）
+KSTAT_CPU = """cpu_stat:0:cpu_stat0:idle\t1000
+cpu_stat:1:cpu_stat1:idle\t2000
+cpu_stat:0:cpu_stat0:user\t300
+cpu_stat:1:cpu_stat1:user\t100
+cpu_stat:0:cpu_stat0:kernel\t200
+cpu_stat:0:cpu_stat0:wait\t50
+"""
+check("Solaris kstat CPU 节拍：所有 CPU 求和，iowait 算空闲", A.parse_kstat_cpu(KSTAT_CPU) == (3650, 3050), A.parse_kstat_cpu(KSTAT_CPU))
+
+VMSTAT_SUN = """ kthr      memory            page            disk          faults      cpu
+ r b w   swap  free  re  mf pi po fr de sr s0 s1 -- --   in   sy   cs us sy id
+ 0 0 0 1922044 1167400 5 26  0  0  0  0  1  1  0  0  0  466  356  267  1  1 98
+ 0 0 0 1838824 1080440 0  8  0  0  0  0  0  0  0  0  0  441  245  224  2  3 95
+"""
+VMSTAT_AIX = """
+System configuration: lcpu=2 mem=4096MB
+
+kthr    memory              page              faults        cpu
+----- ----------- ------------------------ ------------ -----------
+ r  b   avm   fre  re  pi  po  fr   sr  cy  in   sy  cs us sy id wa
+ 1  0 213456 12345   0   0   0   0    0   0  10  200 150  3  2 94  1
+ 0  0 213456 12345   0   0   0   0    0   0  12  180 140  7  3 88  2
+"""
+check("vmstat 取最后一行 id 列（Solaris / AIX）", A.parse_vmstat_idle(VMSTAT_SUN) == 5.0 and A.parse_vmstat_idle(VMSTAT_AIX) == 12.0,
+      (A.parse_vmstat_idle(VMSTAT_SUN), A.parse_vmstat_idle(VMSTAT_AIX)))
+check("ps etime 转秒", (A.parse_etime("12-03:04:05\n"), A.parse_etime(" 03:04:05"), A.parse_etime("04:05"), A.parse_etime("x"))
+      == (1047845, 11045, 245, 0))
+
+VMSTAT_S = """     4096 bytes per page
+   256982 pages managed
+   180000 pages free
+    30000 pages active
+    20000 pages inactive
+       10 pages being paged out
+"""
+check("OpenBSD / NetBSD vmstat -s", A.parse_vmstat_s(VMSTAT_S) == {"page_size": 4096, "managed": 256982, "free": 180000,
+                                                                  "inactive": 20000}, A.parse_vmstat_s(VMSTAT_S))
+check("swapctl -sk", A.parse_swapctl("total: 1048576 1K-blocks allocated, 1024 used, 1047552 available") == (1048576, 1024))
+check("Solaris swap -s", A.parse_sun_swap("total: 120000k bytes allocated + 30000k reserved = 150000k used, 850000k available")
+      == (1000000, 150000))
+
+DF_AIX = """Filesystem    1024-blocks      Free %Used    Iused %Iused Mounted on
+/dev/hd4           524288    300000   43%     5000     7% /
+/dev/hd2          4194304   1000000   77%    40000     4% /usr
+/proc                   -         -    -         -     -  /proc
+"""
+rows = A.unix_disks(A.parse_df_aix(DF_AIX))
+check("AIX df -k：已用 = 总量 - 空闲，跳过 /proc", [(d["mount"], d["pct"]) for d in rows] == [("/", "43%"), ("/usr", "76%")], rows)
+DF_SUN = """Filesystem 1024-blocks Used Available Capacity Mounted on
+rpool/ROOT/solaris 20000000 5000000 15000000 25% /
+/devices 0 0 0 0% /devices
+proc 0 0 0 0% /proc
+ctfs 0 0 0 0% /system/contract
+mnttab 0 0 0 0% /etc/mnttab
+swap 2000000 1000 1999000 1% /system/volatile
+/usr/lib/libc/libc_hwcap1.so.1 20000000 5000000 15000000 25% /lib/libc.so.1
+swap 2000000 100 1999900 1% /tmp
+rpool/export/home 15000000 200000 15000000 2% /export/home
+"""
+rows = A.unix_disks([(r[0], r[1], r[2], r[4]) for r in A.parse_df(DF_SUN)])
+check("Solaris df：只留 ZFS 数据集，跳过 /devices、/proc、swap、libc 挂载", [d["mount"] for d in rows] == ["/", "/export/home"], rows)
+
+IOSTAT_FBSD = """                        extended device statistics
+device       r/i         w/i         kr/i         kw/i  qlen  tsvc_t/i      sb/i
+ada0     10000.0     20000.0     400000.0     800000.0     0     100.0      50.0
+cd0          5.0         0.0         10.0          0.0     0       0.1       0.1
+pass0        1.0         0.0          0.0          0.0     0       0.0       0.0
+"""
+check("FreeBSD iostat -Ix 累计读写（跳过光驱与 pass 设备）",
+      A.parse_iostat_totals(IOSTAT_FBSD, "kr/i", "kw/i") == {"read_bytes": 409600000, "write_bytes": 819200000})
+IOSTAT_AIX = """
+System configuration: lcpu=2 drives=2 paths=2 vdisks=0
+
+Disks:        % tm_act     Kbps      tps    Kb_read   Kb_wrtn
+hdisk0           1.0      20.5       3.2    1000000   2000000
+hdisk1           0.0       0.0       0.0        512         0
+"""
+check("AIX iostat -d 累计读写", A.parse_iostat_totals(IOSTAT_AIX, "Kb_read", "Kb_wrtn") == {"read_bytes": 1024524288, "write_bytes": 2048000000})
+check("Solaris kstat 整盘读写", A.parse_kstat_disk("sd:0:sd0:nread\t1048576\nsd:0:sd0:nwritten\t2097152\nsd:0:sd0:class\tdisk\n")
+      == {"read_bytes": 1048576, "write_bytes": 2097152})
+
+NETSTAT_OBSD = """Active Internet connections (including servers)
+Proto   Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp          0      0  *.22                   *.*                    LISTEN
+tcp          0      0  127.0.0.1.25           *.*                    LISTEN
+tcp          0      0  10.0.0.5.22            10.0.0.9.51234         ESTABLISHED
+tcp          0      0  *.22                   *.*                    LISTEN
+"""
+check("BSD netstat LISTEN（去重、不含已建立连接）", A.parse_netstat_listen(NETSTAT_OBSD) == [{"addr": "*.22", "proc": ""}, {"addr": "127.0.0.1.25", "proc": ""}],
+      A.parse_netstat_listen(NETSTAT_OBSD))
+NETSTAT_SUN_U = """
+TCP: IPv4
+   Local Address        Remote Address      User    Pid      Command       Swind Send-Q Rwind Recv-Q    State
+-------------------- -------------------- -------- ------ ------------- ------- ------ ------- ------ -----------
+      *.22                 *.*            root      612   sshd               0      0  128000      0 LISTEN
+127.0.0.1.4999             *.*            root      700   svc.configd        0      0  128000      0 LISTEN
+"""
+NETSTAT_SUN = """
+TCP: IPv4
+   Local Address        Remote Address    Swind Send-Q Rwind Recv-Q    State
+-------------------- -------------------- ----- ------ ----- ------ -----------
+      *.22                 *.*                0      0 128000      0 LISTEN
+"""
+check("Solaris netstat -u 带进程名", A.parse_netstat_listen(NETSTAT_SUN_U) == [{"addr": "*.22", "proc": "sshd"}, {"addr": "127.0.0.1.4999", "proc": "svc.configd"}],
+      A.parse_netstat_listen(NETSTAT_SUN_U))
+check("Solaris netstat 无 -u 时只取地址", A.parse_netstat_listen(NETSTAT_SUN) == [{"addr": "*.22", "proc": ""}])
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)

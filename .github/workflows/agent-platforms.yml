@@ -10,6 +10,7 @@ on:
       - "hostagent.py"
       - "tests/agent_unix_test.py"
       - "tests/agent_platform_check.py"
+      - "tests/ci_unix.sh"
       - "tools/fetch_agent_python.py"
       - ".github/workflows/agent-platforms.yml"
   workflow_dispatch:
@@ -60,3 +61,46 @@ jobs:
             freebsd-version
             python3 tests/agent_unix_test.py
             python3 tests/agent_platform_check.py
+
+  openbsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          prepare: for v in 3.13 3.12 3.11 3.10; do pkg_add -I python%$v && break; done
+          run: sh tests/ci_unix.sh
+
+  netbsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          prepare: /usr/sbin/pkg_add python312 || /usr/sbin/pkg_add python311 || /usr/sbin/pkg_add python310
+          run: sh tests/ci_unix.sh
+
+  solaris:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/solaris-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -q runtime/python-311 || pkg install -q runtime/python-39 || true
+          run: sh tests/ci_unix.sh
+
+  omnios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/omnios-vm@v1
+        with:
+          usesh: true
+          run: sh tests/ci_unix.sh

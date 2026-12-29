@@ -119,5 +119,18 @@ if IS_BSD:
     ncpu = sh("sysctl", "-n", "hw.ncpu").strip()
     check("CPU 核数与 hw.ncpu 一致", str(d.get("cpus")) == ncpu, (d.get("cpus"), ncpu))
 
+IS_SUN = sys.platform.startswith("sunos")
+if IS_SUN:
+    n = len([x for x in sh("/usr/sbin/psrinfo").splitlines() if x.strip()])
+    check("CPU 核数与 psrinfo 一致", d.get("cpus") == n, (d.get("cpus"), n))
+if IS_BSD or IS_SUN:                 # CI 虚拟机都经 SSH 连接：sshd 一定在运行、22 端口一定在监听
+    check("SSH 服务状态为运行中", d.get("ssh") == "active", d.get("ssh"))
+    ports = A.listening_ports(A.list_processes())
+    check("监听端口里有 22", any(re.search(r"[.:]22$", x.get("addr", "")) for x in ports), ports[:8])
+    check("交换区数值合理", 0 <= (d.get("swap_used") or 0) <= max(d.get("swap_total") or 0, 0) or not d.get("swap_total"),
+          (d.get("swap_used"), d.get("swap_total")))
+if sys.platform.startswith("freebsd") or IS_SUN:
+    check("磁盘读写累计", (d.get("disk_io") or {}).get("read_bytes", 0) > 0, d.get("disk_io"))
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)
