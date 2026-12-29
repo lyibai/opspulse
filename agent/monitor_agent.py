@@ -2197,7 +2197,21 @@ def collect_logs(cfg, targets=None, runner=None):
 
 
 # ------------------------------------------------------------------ 上报
-def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, ca_file=""):
+RE_URL = re.compile(r"^https?://[A-Za-z0-9._:\[\]-]{3,200}(/[A-Za-z0-9._~/-]{0,100})?$")
+
+
+def clean_urls(values, limit=5):
+    """备用上报地址：http(s):// 开头，去掉末尾斜杠，去重，最多 limit 个。"""
+    out = []
+    for v in values or []:
+        for u in str(v or "").split(","):
+            u = u.strip().rstrip("/")
+            if u and RE_URL.match(u) and u not in out:
+                out.append(u)
+    return out[:limit]
+
+
+def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, ca_file="", proxy=""):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     h = {"Content-Type": "application/json", "User-Agent": "monitor-agent/" + VERSION,
          "Accept": "application/json"}
@@ -2215,7 +2229,12 @@ def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, c
         if ca_file and os.path.isfile(ca_file):
             ctx.load_verify_locations(cafile=ca_file)
     try:
-        r = urlrequest.urlopen(req, timeout=timeout, context=ctx)
+        if proxy:          # 2.52.7: 显式代理（direct = 不走任何代理）；不配置时沿用环境变量和 macOS 系统代理
+            ph = urlrequest.ProxyHandler({} if proxy == "direct" else {"http": proxy, "https": proxy})
+            opener = urlrequest.build_opener(ph, urlrequest.HTTPSHandler(context=ctx)) if ctx else urlrequest.build_opener(ph)
+            r = opener.open(req, timeout=timeout)
+        else:
+            r = urlrequest.urlopen(req, timeout=timeout, context=ctx)
         raw = r.read(2 * 1024 * 1024)
         return r.status if hasattr(r, "status") else r.getcode(), raw
     except urlerror.HTTPError as e:
@@ -2242,19 +2261,41 @@ def auth_header(cfg):
     return {"Authorization": "Bearer %s.%s" % (cfg["agent_id"], cfg["secret"])}
 
 
+def server_candidates(cfg):
+    """上报地址的尝试顺序：上次连通的地址、主地址、平台下发或安装时指定的备用地址（2.52.7）。"""
+    return clean_urls([cfg.get("_active_url"), cfg.get("server_url")] + list(cfg.get("server_urls") or []), limit=7)
+
+
+def _reached(code):
+    """连到了平台（含 4xx 业务错误）；0 = 网络不通，502 / 503 / 504 = 代理或网关后面的平台不可用，换下一个地址。"""
+    return code != 0 and code not in (502, 503, 504)
+
+
+def post_platform(cfg, path, payload, timeout=30):
+    """依次尝试各个上报地址，记住连通的那个，下次先用它。内网地址不通时自动改用公网地址，反之亦然。"""
+    code, raw = 0, b"no server"
+    for base in server_candidates(cfg):
+        code, raw = _http_json_request(base + path, payload, headers=auth_header(cfg), timeout=timeout,
+                                       insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "",
+                                       proxy=cfg.get("proxy") or "")
+        if _reached(code):
+            if cfg.get("_active_url") != base:
+                if cfg.get("_active_url"):
+                    print("上报地址切换为 %s" % base, flush=True)
+                cfg["_active_url"] = base
+            return code, raw
+    return code, raw
+
+
 def send_report(cfg, payload):
-    url = cfg["server_url"].rstrip("/") + "/api/agent/report"
-    code, raw = _http_json_request(url, payload, headers=auth_header(cfg), timeout=30,
-                                   insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "")
+    code, raw = post_platform(cfg, "/api/agent/report", payload)
     return code, _json_or_text(raw)
 
 
 def fetch_config(cfg):
     """POST /api/agent/config；与上报共用 TLS、Bearer 鉴权和 JSON/gzip 实现。"""
-    url = cfg["server_url"].rstrip("/") + "/api/agent/config"
     payload = {"agent_id": cfg["agent_id"], "ts": now(), "version": VERSION}
-    code, raw = _http_json_request(url, payload, headers=auth_header(cfg), timeout=30,
-                                   insecure=bool(cfg.get("insecure")), ca_file=cfg.get("ca_file") or "")
+    code, raw = post_platform(cfg, "/api/agent/config", payload)
     return code, _json_or_text(raw)
 
 
@@ -2358,6 +2399,11 @@ def apply_server_config(cfg, body):
                 targets.append(target)
         if targets != cfg.get("log_targets", []):
             cfg["log_targets"] = targets
+            changed = True
+    if isinstance(body.get("server_urls"), list):          # 2.52.7: 平台下发的备用上报地址
+        alts = [u for u in clean_urls(body["server_urls"]) if u != (cfg.get("server_url") or "").rstrip("/")]
+        if alts != (cfg.get("server_urls") or []):
+            cfg["server_urls"] = alts
             changed = True
     if changed:
         save_config(cfg.get("_path") or default_config_path(), cfg)
@@ -2647,8 +2693,16 @@ def cmd_enroll(args):
     mode = args.mode if args.mode in ("push", "pull") else "push"
     payload = identity()
     payload.update({"token": args.token, "mode": mode, "pull_port": clip(args.pull_port, 1024, 65535)})
-    code, raw = _http_json_request(server + "/api/agent/enroll", payload, timeout=30, insecure=args.insecure,
-                                   ca_file=args.ca_file or "")
+    alts = [u for u in clean_urls(args.server_alt or []) if u != server]
+    proxy = (args.proxy or "").strip()
+    if proxy and proxy != "direct" and not re.match(r"^https?://[^\s]{3,200}$", proxy):
+        raise SystemExit("--proxy 需要完整地址，如 http://proxy.example.com:3128，或 direct 表示不走代理")
+    code, raw = 0, b""
+    for base in [server] + alts:                         # 注册时也按顺序尝试，哪个通用哪个
+        code, raw = _http_json_request(base + "/api/agent/enroll", payload, timeout=30, insecure=args.insecure,
+                                       ca_file=args.ca_file or "", proxy=proxy)
+        if _reached(code):
+            break
     body = _json_or_text(raw)
     if code != 200:
         raise SystemExit("接入失败（%s）：%s" % (code, body.get("error") or raw[:200]))
@@ -2661,6 +2715,10 @@ def cmd_enroll(args):
            "state_dir": args.state_dir or default_state_dir(), "databases": []}
     if args.ca_file:
         cfg["ca_file"] = args.ca_file
+    if alts or body.get("server_urls"):
+        cfg["server_urls"] = [u for u in clean_urls(alts + list(body.get("server_urls") or [])) if u != server]
+    if proxy:
+        cfg["proxy"] = proxy
     save_config(cfg_path, cfg)
     print("接入成功：")
     print("  监控对象   %s（%s）" % (body.get("name"), body.get("server_id")))
@@ -2782,6 +2840,9 @@ def main(argv=None):
     p.add_argument("--state-dir", dest="state_dir", default="")
     p.add_argument("--ca-file", dest="ca_file", default="")
     p.add_argument("--insecure", action="store_true")
+    p.add_argument("--server-alt", dest="server_alt", action="append", default=[],
+                   help="备用上报地址（可多次指定或用逗号分隔），主地址不通时自动改用")
+    p.add_argument("--proxy", default="", help="HTTP 代理，如 http://proxy:3128；direct = 不走代理；默认沿用环境变量与系统代理")
     p.add_argument("--no-service", action="store_true")
     p.add_argument("--user", default="", help="以哪个账号运行服务（默认 root / SYSTEM）")
     p.set_defaults(func=cmd_enroll)

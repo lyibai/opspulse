@@ -16,6 +16,8 @@
 #   --python 路径        指定 python3（默认自动查找 3.6 及以上）
 #   --insecure           不校验平台 HTTPS 证书（自签证书时临时使用）
 #   --ca-file 文件       用指定 CA 校验平台证书
+#   --server-alt 地址    备用上报地址（可多次指定或逗号分隔），主地址不通时自动改用，如内网平台 + 公网入口
+#   --proxy 地址         通过 HTTP 代理访问平台，如 http://proxy:3128；direct = 不走代理
 #   --no-service         只安装和注册，不装开机服务
 #   --uninstall          停止并删除 Agent（保留配置；加 --purge 一并删除）
 #
@@ -38,6 +40,8 @@ UNINSTALL="0"
 PURGE="0"
 OFFLINE_DIR=""
 SOURCE=""
+SERVER_ALT=""
+PROXY=""
 
 PROGRAM_DIR="/usr/local/lib/monitor-agent"
 STATE_DIR="/var/lib/monitor-agent"
@@ -67,6 +71,9 @@ while [ $# -gt 0 ]; do
     --user) need_value "$@"; RUN_USER="$2"; shift 2 ;;
     --python) need_value "$@"; PYTHON="$2"; shift 2 ;;
     --ca-file) need_value "$@"; CA_FILE="$2"; shift 2 ;;
+    --server-alt) need_value "$@"; SERVER_ALT="${SERVER_ALT:+$SERVER_ALT,}$2"; shift 2 ;;
+    --server-alt=*) SERVER_ALT="${SERVER_ALT:+$SERVER_ALT,}${1#*=}"; shift ;;
+    --proxy) need_value "$@"; PROXY="$2"; shift 2 ;;
     --offline-dir) need_value "$@"; OFFLINE_DIR="$2"; shift 2 ;;
     --source) need_value "$@"; SOURCE="$2"; shift 2 ;;
     --insecure) INSECURE="1"; shift ;;
@@ -80,6 +87,12 @@ done
 
 SERVER="${SERVER%/}"
 CONFIG="$CONF_DIR/agent.json"
+# curl / wget 都读这两个环境变量；direct 表示不走代理
+if [ -n "$PROXY" ] && [ "$PROXY" != "direct" ]; then
+  http_proxy="$PROXY"; https_proxy="$PROXY"; export http_proxy https_proxy
+elif [ "$PROXY" = "direct" ]; then
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY 2>/dev/null || true
+fi
 
 find_python() {
   if [ -n "$PYTHON" ]; then
@@ -166,26 +179,34 @@ elif [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
   say "使用已上传的 Agent：$SOURCE"
   cp "$SOURCE" "$SRC"
 else
-  [ -n "$SOURCE" ] || SOURCE="$SERVER/agent/monitor_agent.py"
-  case "$SOURCE" in
-    http://*|https://*) ;;
-    *) die "Agent 来源不存在或不是 HTTP(S) 地址：$SOURCE" ;;
-  esac
-  say "下载 Agent：$SOURCE"
-  if command -v curl >/dev/null 2>&1; then
-    if [ "$INSECURE" = "1" ]; then
-      curl -fsSkL "$SOURCE" -o "$SRC"
+  fetch() {
+    case "$1" in
+      http://*|https://*) ;;
+      *) die "Agent 来源不存在或不是 HTTP(S) 地址：$1" ;;
+    esac
+    say "下载 Agent：$1"
+    if command -v curl >/dev/null 2>&1; then
+      if [ "$INSECURE" = "1" ]; then curl -fsSkL --connect-timeout 15 "$1" -o "$SRC"; else curl -fsSL --connect-timeout 15 "$1" -o "$SRC"; fi
+    elif command -v wget >/dev/null 2>&1; then
+      if [ "$INSECURE" = "1" ]; then wget --no-check-certificate -T 15 -qO "$SRC" "$1"; else wget -T 15 -qO "$SRC" "$1"; fi
     else
-      curl -fsSL "$SOURCE" -o "$SRC"
+      die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
     fi
-  elif command -v wget >/dev/null 2>&1; then
-    if [ "$INSECURE" = "1" ]; then
-      wget --no-check-certificate -qO "$SRC" "$SOURCE"
-    else
-      wget -qO "$SRC" "$SOURCE"
-    fi
+  }
+  if [ -n "$SOURCE" ]; then
+    fetch "$SOURCE" || die "下载失败：$SOURCE"
   else
-    die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
+    GOT=""
+    OLD_IFS="$IFS"; IFS=","
+    for base in $SERVER $SERVER_ALT; do       # 主地址不通时依次尝试备用地址
+      IFS="$OLD_IFS"
+      base="${base%/}"
+      [ -n "$base" ] || continue
+      if fetch "$base/agent/monitor_agent.py"; then GOT="1"; break; fi
+      say "  $base 不可用，尝试下一个地址"
+    done
+    IFS="$OLD_IFS"
+    [ -n "$GOT" ] || die "所有平台地址都无法下载 Agent，请检查网络、代理或防火墙"
   fi
 fi
 grep -q "MONITOR_AGENT" "$SRC" 2>/dev/null || grep -q "服务器监控 Agent" "$SRC" 2>/dev/null || die "获取的文件不像是 Agent 程序，请检查平台地址或安装来源"
@@ -229,6 +250,8 @@ chmod 755 /usr/local/bin/monitor-agent
 set -- --server "$SERVER" --token "$TOKEN" --mode "$MODE" --pull-port "$PULL_PORT"
 [ -n "$INTERVAL" ] && set -- "$@" --interval "$INTERVAL"
 [ -n "$CA_FILE" ] && set -- "$@" --ca-file "$CA_FILE"
+[ -n "$SERVER_ALT" ] && set -- "$@" --server-alt "$SERVER_ALT"
+[ -n "$PROXY" ] && set -- "$@" --proxy "$PROXY"
 [ "$INSECURE" = "1" ] && set -- "$@" --insecure
 [ "$NO_SERVICE" = "1" ] && set -- "$@" --no-service
 [ "$RUN_USER" != "root" ] && set -- "$@" --user "$RUN_USER"

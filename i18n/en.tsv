@@ -5135,3 +5135,17 @@ FileVault 磁盘加密未开启，设备丢失时数据可能被读取 => FileVa
 电池健康度 %s（循环 %s 次），建议检查或更换 => Battery health %s (%s cycles); have it checked or replaced
 有 %d 个系统更新待安装 => %d software updates pending
 Agent 未上报（终端设备，最近一次 %d 小时前，可能长时间关机或离开网络） => Agent not reporting (endpoint, last report %d hours ago; it may have been shut down or off the network for a long time)
+# 2.52.7 备用上报地址 / 代理
+Agent 上报地址 => Agent reporting addresses
+主地址 => Primary address
+安装命令里的平台地址，取自你打开控制台用的网址。 => The platform address used in install commands, taken from the URL you opened the console with.
+备用上报地址（每行一个，最多 5 个） => Fallback reporting addresses (one per line, up to 5)
+Agent 先连主地址，连不上时依次改用备用地址，并记住能连通的那个。典型用法：平台在公司内网，员工笔记本带回家时经公网入口上报。保存后随下一次上报下发给所有 Agent，新生成的安装命令也会带上。 => Agents try the primary address first, fall back to these addresses in order when it cannot be reached, and remember the one that works. Typical use: the platform sits on the office network and staff laptops taken home report through a public entry point. Once saved, the list is sent to every agent with its next report and included in newly generated install commands.
+公网入口只开放 Agent 接口（Nginx 示例） => Public entry point exposing only the agent endpoints (Nginx example)
+公网入口只转发 Agent 安装和上报所需的两个路径，控制台和其他接口不对外开放。 => The public entry point forwards only the two paths agents need for installing and reporting; the console and all other endpoints stay private.
+需要经 HTTP 代理访问平台时，在安装命令末尾加  => To reach the platform through an HTTP proxy, append 
+（Windows 为  =>  (on Windows, 
+）；不加时沿用系统的代理设置（macOS 读取“系统设置 → 网络”里的代理）。 => ) to the install command. Without it, the system proxy settings apply (on macOS, the proxy configured in System Settings → Network).
+已保存，下次上报起下发给 Agent => Saved; agents receive it with their next report
+地址格式不正确：%s（需要 https://域名[:端口]） => Invalid address: %s (expected https://domain[:port])
+备用上报地址最多 5 个 => Up to 5 fallback reporting addresses

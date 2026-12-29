@@ -993,6 +993,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(e.code, e.message)
                 self.audit(u, "agent_" + m.group(2), m.group(1))
                 return self.send(200, {"ok": True})
+            if path == "/api/admin/hostagent/urls":             # 2.52.7: 备用上报地址
+                try:
+                    urls = hostagent.set_alt_urls(conn, data.get("urls"))
+                except hostagent.AgentError as e:
+                    raise HttpError(e.code, e.message)
+                self.audit(u, "agent_alt_urls", "", "、".join(urls) or "清空")
+                return self.send(200, {"ok": True, "alt_urls": urls})
             m = re.match(r"^/api/admin/hostagent/agents/([0-9a-f]{16})/device$", path)
             if m:                                             # 2.52.7: 手工指定终端设备 / 服务器
                 value = str(data.get("device") or "")
