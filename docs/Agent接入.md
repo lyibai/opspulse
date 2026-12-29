@@ -42,7 +42,7 @@ Windows Server 2016 及以上通用。安装脚本会自动装成开机服务。
 
 ## 3. 安装
 
-### 3.1 Linux / FreeBSD / macOS（在线）
+### 3.1 Linux / macOS / BSD / Solaris / AIX（在线）
 
 在控制台“监控 Agent”页生成令牌，复制页面上给出的完整命令，到目标服务器用 root 执行：
 
@@ -52,7 +52,19 @@ curl -fsSL https://monitor.example.com/agent/install.sh | sh -s -- \
 ```
 
 脚本会：检查 Python 3.6+ → 下载 Agent → 建目录（`/etc/monitor-agent`、`/var/lib/monitor-agent`）→ 注册到平台 →
-安装开机服务（systemd / OpenRC / FreeBSD rc.d / launchd）→ 启动并打印状态。
+安装开机服务 → 启动并打印状态。各系统的开机服务：
+
+| 系统 | 开机服务 |
+|---|---|
+| Linux | systemd；没有 systemd 时 OpenRC |
+| macOS | launchd（`/Library/LaunchDaemons/com.monitor.agent.plist`） |
+| FreeBSD | rc.d（`/usr/local/etc/rc.d/monitor_agent`） |
+| OpenBSD | rcctl（`/etc/rc.d/monitor_agent`） |
+| NetBSD | rc.d（`/etc/rc.d/monitor_agent`，`/etc/rc.conf` 里 `monitor_agent=YES`） |
+| Solaris / illumos | SMF（`svc:/site/monitor-agent`，日志在 `/var/svc/log/`） |
+| AIX | SRC 子系统 `monitor_agent`，`/etc/inittab` 开机启动 |
+
+系统里没有 curl 和 wget 时（AIX 常见），脚本用找到的 Python 下载。
 
 平台拉取模式（Agent 监听 9100，适合服务器不能主动外连、但平台能访问它）：
 
@@ -98,7 +110,52 @@ sh agent-install.sh --server https://monitor.example.com --token agt_xxxxxxxx --
 
 Windows 用 `agent-install.ps1`（文件已放在解压目录，参数相同）。离线包只是把程序与脚本打包，令牌仍然需要联网注册一次。
 
-### 3.4 常用参数
+### 3.4 macOS（笔记本与台式机）
+
+命令与 Linux 相同，在“终端”里用 `sudo` 执行。
+
+* **没有 Python 也能装**：macOS 自带的 `/usr/bin/python3` 要先装“命令行开发者工具”才能用。没有可用的 Python 时，
+  安装脚本自动从平台下载独立版 Python（python-build-standalone，PSF 许可），校验 SHA-256 后放到程序目录里使用，
+  不影响系统里的其他 Python。平台管理员需要先在平台服务器的程序目录运行一次：
+
+  ```bash
+  python3 tools/fetch_agent_python.py
+  ```
+
+  它从发布页下载 Apple 芯片与 Intel 两个版本，按发布页的 SHA256SUMS 校验，保存在数据库同目录的 `agent-runtime/`。
+  平台服务器不能访问 github.com 时，在别的电脑下载两个 `cpython-3.12.*-{aarch64,x86_64}-apple-darwin-install_only_stripped.tar.gz`
+  和 `SHA256SUMS`，拷到平台服务器后用 `--from-dir 目录` 导入。“监控 Agent”页会显示两个版本是否已准备好。
+* **采集内容**：CPU、内存（与“活动监视器”口径一致：App 内存 + 联动内存 + 被压缩内存）、内存压力、APFS 磁盘
+  （“/” 按容器计算，与“关于本机 → 储存空间”一致，不列系统卷）、磁盘读写、网络、进程、监听端口（带进程名）、
+  launchd 服务、远程登录（SSH）状态。另有“Mac”标签：机型、芯片、电池电量 / 健康度 / 循环次数、过热降频、
+  FileVault、防火墙、系统完整性保护（SIP）、Gatekeeper、待安装的系统更新（每天查一次）。
+* **告警**：内存压力严重、过热降频、SIP 关闭为警告；FileVault 未开启、电池健康度低于 80%、有待安装更新为提示。
+* **隐私权限**：Agent 不读取个人文件，不需要“完全磁盘访问权限”。
+
+### 3.5 终端设备（笔记本、台式机）
+
+笔记本和台式机会合盖、关机、带离公司网络，不应按服务器的规则频繁告警离线。Agent 上报设备类型
+（笔记本 / 台式机 / 服务器），平台把笔记本和台式机当作**终端设备**：
+
+* 一段时间没上报时显示“休眠中”，只给一条提示，不按旧数据触发 CPU、内存等告警；
+* 超过“运行与智能 → 终端设备离线告警”设定的时长（默认 72 小时，可设 1–720 小时）才按离线告警；
+* 自动识别不准时，在“监控 Agent”页的“设备类型”列手工指定为终端设备或服务器，下次上报起生效。
+
+许可证带终端设备数量时，终端设备单独计数、不占监控对象数；许可证不带这一项时，终端设备与服务器一样计入监控对象数。
+
+### 3.6 内网、公网与代理
+
+Agent 只需要能访问平台，内网、公网都可以。平台在公司内网、设备会带离公司时，可以设置多个上报地址：
+
+* **备用上报地址**：在“监控 Agent”页设置最多 5 个（如公网入口 `https://agent.example.com`）。Agent 先连主地址，
+  连不上（网络不通，或网关返回 502 / 503 / 504）时依次改用备用地址，并记住能连通的那个；平台返回 401 等
+  业务错误时不切换。保存后随下一次上报下发给所有 Agent，新生成的安装命令也会带上 `--server-alt`。
+* **公网入口只开放 Agent 接口**：公网入口只需转发 `/agent/` 和 `/api/agent/` 两个路径，控制台不对外开放。
+  “监控 Agent”页附有 Nginx 配置示例。
+* **HTTP 代理**：安装命令末尾加 `--proxy http://代理地址:端口`（Windows 为 `-Proxy`），`direct` 表示不走代理。
+  不加时沿用 `http_proxy` / `https_proxy` 环境变量；macOS 上沿用“系统设置 → 网络”里的代理。
+
+### 3.7 常用参数
 
 | 参数 | 说明 |
 |---|---|
@@ -106,7 +163,9 @@ Windows 用 `agent-install.ps1`（文件已放在解压目录，参数相同）�
 | `--mode push\|pull` | 主动推送（默认）或平台拉取 |
 | `--pull-port 端口` | 拉取模式监听端口，默认 9100 |
 | `--user 账号` | 以普通账号运行（采集到的全局信息会少一些；默认 root / SYSTEM） |
-| `--python 路径` | 指定 python3 |
+| `--python 路径` | 指定 python3（macOS 上没有时自动使用平台提供的独立版 Python） |
+| `--server-alt 地址` | 备用上报地址，可多次指定或用逗号分隔（Windows：`-ServerAlt`） |
+| `--proxy 地址` | 通过 HTTP 代理访问平台；`direct` 表示不走代理（Windows：`-Proxy`） |
 | `--insecure` / `--ca-file` | 自签证书时跳过校验，或用指定 CA 校验 |
 | `--no-service` | 只注册，不装开机服务 |
 | `--uninstall [--purge]` | 停止并删除程序（`--purge` 同时删除配置与本地暂存） |
@@ -127,10 +186,10 @@ monitor-agent --help
 | 系统 | 主机名、操作系统版本、内核、架构、IP、运行时间、时钟 |
 | CPU | 使用率、核数、负载（1 / 5 / 15 分钟） |
 | 内存 | 总量、已用、可用、使用率、Swap / 页面文件 |
-| 磁盘 | 每个真实分区的总量、已用、使用率；Linux 另有磁盘读写字节数 |
+| 磁盘 | 每个真实分区的总量、已用、使用率；Linux、macOS、FreeBSD、Solaris / illumos、AIX 另有磁盘读写字节数 |
 | 网络 | 入 / 出流量（平台按两次快照算速率）、网卡、TCP 已建立连接数 |
 | 进程 | 进程数、CPU / 内存占用最高的进程 |
-| 服务 | 运行中的 systemd / OpenRC / Windows 服务；启动失败的服务；SSH 服务状态；是否等待重启 |
+| 服务 | 运行中的 systemd / OpenRC / Windows 服务；启动失败的服务；SSH 服务状态；是否等待重启。勾选的关注服务按各系统检查：launchd、rc.d、rcctl、SMF、AIX SRC |
 | 端口 | 监听中的 TCP 端口与对应进程 |
 | 容器 | Docker / Podman 容器名称、状态、端口 |
 | 用户 | 当前登录用户 |
@@ -215,7 +274,8 @@ Agent 每轮在本机做三件事：
 
 | 现象 | 处理 |
 |---|---|
-| 安装时提示找不到 Python | 安装 python3（Debian / Ubuntu `apt install python3`，CentOS `yum install python3`，FreeBSD `pkg install python3`），或 `--python` 指定 |
+| 安装时提示找不到 Python | 安装 python3（Debian / Ubuntu `apt install python3`，CentOS `yum install python3`，FreeBSD `pkg install python3`，OpenBSD `pkg_add python`，NetBSD `pkg_add python312`，Solaris `pkg install runtime/python-311`），或 `--python` 指定。macOS 见 3.4 |
+| 设备带离公司后不再上报 | 设置备用上报地址（见 3.6）；`monitor-agent status` 看最近一次使用的地址 |
 | 接入失败 403 | 令牌过期、吊销或用完；重新生成。也可能是服务器时间偏差太大，先校准 NTP |
 | 接入失败、连接超时 | 服务器能否访问平台：`curl -I https://monitor.example.com/api/version`；检查代理 / 防火墙 |
 | 证书错误 | 平台用自签证书时加 `--insecure`，或 `--ca-file` 指定 CA |
@@ -237,7 +297,7 @@ Agent 每轮在本机做三件事：
 ## 10. 卸载
 
 ```bash
-# Linux / FreeBSD / macOS
+# Linux / macOS / BSD / Solaris / AIX
 curl -fsSL https://monitor.example.com/agent/install.sh | sh -s -- --uninstall          # 保留配置
 curl -fsSL https://monitor.example.com/agent/install.sh | sh -s -- --uninstall --purge  # 连配置一起删
 ```

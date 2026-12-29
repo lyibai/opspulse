@@ -60,7 +60,7 @@
 - 添加一台主机后，平台会自动发现上面跑着的数据库、Web 服务和容器，提示你一键加入监控；
 - 输入一个网段，内网扫描会识别服务器、网络设备和打印机，按无 Agent / Agent / SNMP 方式批量接入。
 
-确实不方便开 SSH 账号的机器，可以选装 Agent：单文件、Python 3.6+ 标准库，支持 Linux、Windows、macOS 和 BSD，断网时本地暂存、恢复后补发。
+确实不方便开 SSH 账号的机器，可以选装 Agent：单文件、Python 3.6+ 标准库，支持 Linux、Windows、macOS、BSD 和 Solaris，断网时本地暂存、恢复后补发；可设备用上报地址，Mac 笔记本带离公司后经公网入口继续上报，合盖休眠不告警。
 
 ![监控对象](docs/images/zh-servers.webp)
 
