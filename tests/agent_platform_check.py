@@ -130,6 +130,7 @@ if IS_BSD or IS_SUN:                 # CI 虚拟机都经 SSH 连接：sshd 一�
     if not ports or not d.get("tcp_est"):          # 诊断：直接看 netstat / sockstat 的输出
         for cmd in (["netstat", "-an", "-p", "tcp"], ["netstat", "-an"], ["sockstat", "-l"]):
             print("$ " + " ".join(cmd) + "\n" + "\n".join(sh(*cmd).splitlines()[:12]))
+    check("已建立的 TCP 连接 > 0（CI 经 SSH 连着）", (d.get("tcp_est") or 0) > 0, d.get("tcp_est"))
     check("交换区数值合理", 0 <= (d.get("swap_used") or 0) <= max(d.get("swap_total") or 0, 0) or not d.get("swap_total"),
           (d.get("swap_used"), d.get("swap_total")))
 if sys.platform.startswith("freebsd") or IS_SUN:
