@@ -34,8 +34,8 @@ jobs:
         run: sudo /usr/bin/python3 tests/agent_platform_check.py
       - name: Real machine check (as a normal user)
         run: /usr/bin/python3 tests/agent_platform_check.py
-      - name: Enrol and report end to end
-        run: /usr/bin/python3 -W ignore tests/v223_agent_test.py
+      - name: Enrol and report end to end (as root, like the installer)
+        run: sudo /usr/bin/python3 -W ignore tests/v223_agent_test.py
 
   freebsd:
     runs-on: ubuntu-latest
