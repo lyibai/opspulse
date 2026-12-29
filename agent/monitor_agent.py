@@ -666,6 +666,41 @@ VIRTUAL_IF = ("lo", "docker", "veth", "ifb", "br-", "virbr", "cni", "flannel", "
               "vnet", "kube", "utun", "awdl", "llw", "bridge")
 
 
+def NETSTAT():
+    """netstat 的位置：macOS 在 /usr/sbin，FreeBSD 在 /usr/bin，OpenBSD 在 /usr/bin，部分系统在 /bin。"""
+    return which("netstat") or "netstat"
+
+
+BSD_VIRTUAL_IF = VIRTUAL_IF + ("gif", "stf", "anpi", "ap1", "pflog", "pfsync", "enc", "lo")
+
+
+def parse_netstat_ib(text):
+    """netstat -ibn（macOS / BSD）→ (累计接收字节, 累计发送字节, 网卡列表)。
+    同一网卡有 <Link#N> 行和每个 IP 地址各一行，只取 <Link> 行（没有时取第一行）；跳过回环与虚拟网卡。"""
+    header, per = None, {}
+    for line in (text or "").splitlines():
+        p = line.split()
+        if not p:
+            continue
+        if "Ibytes" in line and "Obytes" in line:
+            header = p
+            continue
+        name = p[0].rstrip("*")
+        if not header or len(p) < len(header) - 1 or name.startswith(BSD_VIRTUAL_IF):
+            continue
+        try:                                      # 从右往左对齐：没有 MAC 地址的网卡行少一列
+            off = len(p) - len(header)
+            ib, ob = int(p[header.index("Ibytes") + off]), int(p[header.index("Obytes") + off])
+        except (ValueError, IndexError):
+            continue
+        link = len(p) > 2 and p[2].startswith("<Link")
+        if name not in per or (link and not per[name][2]):
+            per[name] = (ib, ob, link)
+    rx = sum(v[0] for v in per.values())
+    tx = sum(v[1] for v in per.values())
+    return rx, tx, list(per)[:20]
+
+
 def net_counters():
     rx = tx = 0
     ifaces = []
@@ -692,32 +727,8 @@ def net_counters():
                 except ValueError:
                     pass
         return 0, 0, []
-    rc, out, _ = run(["/usr/bin/netstat", "-ibn"], timeout=8)
-    if rc != 0:
-        rc, out, _ = run(["/sbin/netstat", "-ibn"], timeout=8)
-    header = None
-    seen = set()
-    for line in (out or "").splitlines():
-        p = line.split()
-        if not p:
-            continue
-        if "Ibytes" in line and "Obytes" in line:
-            header = p
-            continue
-        if not header or len(p) < len(header) or p[0] == "lo0":
-            continue
-        try:
-            ib, ob = int(p[header.index("Ibytes")]), int(p[header.index("Obytes")])
-        except (ValueError, IndexError):
-            continue
-        key = (p[0], ib, ob)
-        if key in seen:
-            continue
-        seen.add(key)
-        rx += ib
-        tx += ob
-        ifaces.append(p[0])
-    return rx, tx, ifaces[:20]
+    rc, out, _ = run([NETSTAT(), "-ibn"], timeout=8)
+    return parse_netstat_ib(out)
 
 
 def tcp_established():
@@ -732,9 +743,7 @@ def tcp_established():
     if IS_WIN:
         rc, out, _ = run(["netstat", "-an"], timeout=12)
         return sum(1 for line in (out or "").splitlines() if "ESTABLISHED" in line)
-    rc, out, _ = run(["/usr/bin/netstat", "-an", "-p", "tcp"], timeout=8)
-    if rc != 0:
-        rc, out, _ = run(["/sbin/netstat", "-an", "-p", "tcp"], timeout=8)
+    rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
     n = 0
     for line in (out or "").splitlines():
         if "ESTABLISHED" in line:
@@ -870,9 +879,7 @@ def listening_ports(procs):
     rows = parse_sockstat(out)
     if rows:
         return rows[:300]
-    rc, out, _ = run(["/usr/bin/netstat", "-an", "-p", "tcp"], timeout=8)
-    if rc != 0:
-        rc, out, _ = run(["/sbin/netstat", "-an", "-p", "tcp"], timeout=8)
+    rc, out, _ = run([NETSTAT(), "-an", "-p", "tcp"], timeout=8)
     for line in (out or "").splitlines():
         if "LISTEN" not in line:
             continue
