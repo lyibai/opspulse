@@ -859,6 +859,15 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(e.code, e.message)
                 self.audit(u, "agent_" + m.group(2), m.group(1))
                 return self.send(200, {"ok": True})
+            m = re.match(r"^/api/admin/hostagent/agents/([0-9a-f]{16})/device$", path)
+            if m:                                             # 2.52.7: 手工指定终端设备 / 服务器
+                value = str(data.get("device") or "")
+                try:
+                    hostagent.set_device_override(conn, m.group(1), "" if value == "auto" else value)
+                except hostagent.AgentError as e:
+                    raise HttpError(e.code, e.message)
+                self.audit(u, "agent_device", m.group(1), value or "auto")
+                return self.send(200, {"ok": True})
         finally:
             conn.close()
         raise HttpError(404, "not found")
@@ -4949,9 +4958,13 @@ class Handler(BaseHTTPRequestHandler):
             acfg, _ = alerts.load_settings(conn)
             agents = {}
             now = int(time.time())
-            for r in conn.execute("SELECT server_id, id, os, arch, agent_version, mode, last_seen, revoked FROM agents"):
+            for r in conn.execute("SELECT server_id, id, os, arch, agent_version, mode, last_seen, revoked, device_type, "
+                                  "device_override FROM agents"):
                 a = dict(r)
                 a["online"] = bool(a["last_seen"] and now - a["last_seen"] <= hostagent.stale_after() and not a["revoked"])
+                a["endpoint"] = hostagent.is_endpoint(a.pop("device_type") or "", a.pop("device_override") or "")
+                a["asleep"] = bool(a["endpoint"] and not a["online"] and a["last_seen"] and not a["revoked"]
+                                   and now - a["last_seen"] <= tuning.endpoint_offline_after())
                 a["ago"] = (now - a["last_seen"]) if a["last_seen"] else None
                 agents[a["server_id"]] = a
             tenant_opts = tenants.options(conn) if sc.platform_admin else []

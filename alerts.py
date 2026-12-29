@@ -301,6 +301,15 @@ def _grade(v, pair):
     return "crit" if v >= pair[1] else "warn" if v >= pair[0] else None
 
 
+def _ago_text(sec):
+    sec = int(sec)
+    if sec >= 86400:
+        return "%d 天 %d 小时" % (sec // 86400, sec % 86400 // 3600)
+    if sec >= 3600:
+        return "%d 小时 %d 分钟" % (sec // 3600, sec % 3600 // 60)
+    return "%d 分钟" % max(1, sec // 60)
+
+
 def evaluate(server, snap, thr, now=None):
     """Current alerts for one server. snap: {ts, ok, data, error} or None. Returns a list of
     {key, lv, t}; keys are stable so the notification engine can track them across cycles."""
@@ -309,6 +318,10 @@ def evaluate(server, snap, thr, now=None):
     if not snap or not snap.get("ts"):
         return [{"key": "pending", "lv": "info", "t": "已加入监控，等待首次采集"}]
     d = snap.get("data") or {}
+    age = now - snap["ts"]
+    if d.get("endpoint") and snap.get("ok") and age > tuning.stale_after():
+        if age <= tuning.endpoint_offline_after():     # 2.52.7: 终端设备休眠 / 关机 / 离开网络，提示但不告警
+            return [{"key": "asleep", "lv": "info", "t": "终端设备休眠、关机或离开网络（%s前最后上报）" % _ago_text(age)}]
     if now - snap["ts"] > tuning.stale_after():
         out.append({"key": "stale", "lv": "warn", "t": "已 %d 分钟没有新数据，采集服务可能停止" % ((now - snap["ts"]) // 60)})
     if not snap.get("ok"):
@@ -380,6 +393,34 @@ def evaluate(server, snap, thr, now=None):
         out.append({"key": "reboot", "lv": "info", "t": "Windows 更新后等待重启"})
     if "passwordauthentication yes" in str(d.get("auth") or "").lower():
         out.append({"key": "sshpw", "lv": "info", "t": "SSH 允许密码登录，建议改为仅密钥"})
+    out.extend(mac_alerts(d, off))
+    return out
+
+
+def mac_alerts(d, off=()):
+    """2.52.7: Mac 专属状态。内存压力、过热降频、SIP 为警告；FileVault、电池老化、待装更新为提示（不发通知）。"""
+    out = []
+    if d.get("mem_pressure") == "critical" and "mem" not in off:
+        out.append({"key": "mempressure", "lv": "warn", "t": "内存压力严重（系统正在大量压缩内存或使用交换）"})
+    m = d.get("mac")
+    if not isinstance(m, dict):
+        return out
+    t = m.get("thermal") or {}
+    if isinstance(t.get("speed_limit"), int) and t["speed_limit"] < 100:
+        out.append({"key": "thermal", "lv": "warn", "t": "过热降频，CPU 限速 %d%%" % t["speed_limit"]})
+    sec = m.get("security") or {}
+    if sec.get("sip") == "off":
+        out.append({"key": "mac_sip", "lv": "warn", "t": "系统完整性保护（SIP）已关闭"})
+    if sec.get("filevault") == "off":
+        out.append({"key": "mac_fv", "lv": "info", "t": "FileVault 磁盘加密未开启，设备丢失时数据可能被读取"})
+    b = m.get("battery") or {}
+    if b.get("condition") == "failure":
+        out.append({"key": "battery", "lv": "warn", "t": "电池故障，建议送修"})
+    elif isinstance(b.get("health_pct"), int) and b["health_pct"] < 80:
+        out.append({"key": "battery", "lv": "info", "t": "电池健康度 %d%%（循环 %s 次），建议检查或更换" % (b["health_pct"], b.get("cycles", "?"))})
+    u = m.get("updates") or {}
+    if u.get("count"):
+        out.append({"key": "mac_updates", "lv": "info", "t": "有 %d 个系统更新待安装" % u["count"]})
     return out
 
 
