@@ -10,6 +10,7 @@ on:
       - "hostagent.py"
       - "tests/agent_unix_test.py"
       - "tests/agent_platform_check.py"
+      - "tools/fetch_agent_python.py"
       - ".github/workflows/agent-platforms.yml"
   workflow_dispatch:
 
@@ -36,6 +37,15 @@ jobs:
         run: /usr/bin/python3 tests/agent_platform_check.py
       - name: Enrol and report end to end (as root, like the installer)
         run: sudo /usr/bin/python3 -W ignore tests/v223_agent_test.py
+      - name: Standalone Python (download, verify, run the agent with it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          /usr/bin/python3 tools/fetch_agent_python.py --dir "$RUNNER_TEMP/rt"
+          arch=$(uname -m); [ "$arch" = "arm64" ] || arch=x86_64
+          mkdir -p "$RUNNER_TEMP/py" && tar xzf "$RUNNER_TEMP/rt/python-macos-$arch.tar.gz" -C "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/python/bin/python3" --version
+          sudo "$RUNNER_TEMP/py/python/bin/python3" tests/agent_platform_check.py
 
   freebsd:
     runs-on: ubuntu-latest

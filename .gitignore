@@ -4,6 +4,7 @@ monitor.db
 *.sqlite
 logs/
 term_logs/
+agent-runtime/
 *.log
 
 # 安装脚本在安装目录生成的代码备份与证书验证目录
