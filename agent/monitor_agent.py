@@ -1797,27 +1797,36 @@ def parse_softwareupdate(text):
     return [t.strip()[:120] for t in titles][:30]
 
 
-def mac_updates(cfg):
-    """待安装的系统更新，每天查一次并缓存（查询要联网，可能需要几十秒）。"""
-    path = os.path.join(state_dir(cfg), "mac_updates.json")
-    try:
-        with io.open(path, encoding="utf-8") as f:
-            cached = json.load(f)
-        if now() - int(cached.get("ts", 0)) < 86400:
-            return cached
-    except (OSError, ValueError):
-        pass
-    rc, out, err = run(["/usr/sbin/softwareupdate", "-l"], timeout=120)
-    text = (out or "") + "\n" + (err or "")
-    if rc == 124:
-        return {"ts": now(), "error": "timeout"}
-    res = {"ts": now(), "pending": parse_softwareupdate(text)}
+_UPD_THREAD = []
+
+
+def _mac_updates_refresh(path):
+    rc, out, err = run(["/usr/sbin/softwareupdate", "-l"], timeout=300)
+    res = {"ts": now(), "pending": parse_softwareupdate((out or "") + "\n" + (err or ""))} if rc != 124 else \
+        {"ts": now(), "error": "timeout"}
     try:
         with io.open(path, "w", encoding="utf-8") as f:
             json.dump(res, f, ensure_ascii=False)
     except OSError:
         pass
-    return res
+
+
+def mac_updates(cfg):
+    """待安装的系统更新，每天查一次。查询要联网、可能要几十秒，放在后台线程里做，采集只读缓存，
+    不拖慢上报，也不让平台拉取模式超时（2.52.7）。"""
+    path = os.path.join(state_dir(cfg), "mac_updates.json")
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        cached = {}
+    if now() - int(cached.get("ts", 0) or 0) >= 86400 and not (_UPD_THREAD and _UPD_THREAD[0].is_alive()):
+        import threading
+        t = threading.Thread(target=_mac_updates_refresh, args=(path,), name="mac-updates")
+        t.daemon = True
+        t.start()
+        _UPD_THREAD[:] = [t]
+    return cached
 
 
 def mac_info(cfg):
