@@ -3189,6 +3189,11 @@ function haRender(){
 }</pre></details>
         <p class="muted" style="font-size:12px;margin-top:8px">需要经 HTTP 代理访问平台时，在安装命令末尾加 <span class="mono">--proxy http://proxy.example.com:3128</span>（Windows 为 <span class="mono">-Proxy</span>）；不加时沿用系统的代理设置（macOS 读取“系统设置 → 网络”里的代理）。</p>
       </div></div>
+    <div class="section"><div class="section-head"><h2>macOS 独立版 Python</h2></div>
+      <div class="panel panel-pad">
+        ${['arm64','x86_64'].map(k=>{ const m=(r.mac_python||{})[k]||{}; return `<div style="margin:4px 0"><span style="display:inline-block;min-width:90px">${k==='arm64'?'Apple 芯片':'Intel 芯片'}</span> ${m.ready?`<span class="badge ok">已就绪</span> <span class="mono">Python ${esc(m.python||'')}</span>`:'<span class="badge muted">未准备</span>'}</div>`; }).join('')}
+        <p class="hint">Mac 上没有 Python 3.6 及以上（未安装命令行工具）时，安装脚本自动从平台下载独立版 Python。准备方法：在平台服务器的程序目录运行 <span class="mono">python3 tools/fetch_agent_python.py</span>（需要能访问 github.com；不能访问时见该工具的离线导入说明）。</p>
+      </div></div>
     <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
       <div class="panel table-wrap"><table class="tbl stack">
         <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>设备类型</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>

@@ -607,7 +607,7 @@ def overview(conn, base_url):
                            and now - a["last_seen"] <= tuning.endpoint_offline_after())
         agents.append(a)
     return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url, alt_urls(conn)),
-            "alt_urls": alt_urls(conn), "base_url": (base_url or "").rstrip("/"),
+            "alt_urls": alt_urls(conn), "base_url": (base_url or "").rstrip("/"), "mac_python": runtime_status(),
             "interval": interval(), "stale_after": stale_after(), "version": AGENT_VERSION,
             "endpoint_offline_hours": int(tuning.endpoint_offline_after() // 3600),
             "downloads": {"script": (base_url or "") + "/agent/monitor_agent.py",
@@ -776,6 +776,38 @@ def agent_file(name):
         return None
     with open(path, "rb") as f:
         return f.read()
+
+
+RUNTIME_FILES = ("python-macos-arm64.tar.gz", "python-macos-x86_64.tar.gz",
+                 "python-macos-arm64.tar.gz.sha256", "python-macos-x86_64.tar.gz.sha256")
+
+
+def runtime_dir():
+    """2.52.7: Mac 独立版 Python 放在数据库同目录的 agent-runtime/（tools/fetch_agent_python.py 下载），不进代码包。"""
+    return os.path.join(os.path.dirname(os.path.abspath(mdb.DB_PATH)), "agent-runtime")
+
+
+def runtime_path(name):
+    """/agent/python/macos-<arch>.tar.gz[.sha256] → 文件路径；白名单，不存在返回 None。"""
+    fname = "python-" + name
+    if fname not in RUNTIME_FILES:
+        return None
+    path = os.path.join(runtime_dir(), fname)
+    return path if os.path.isfile(path) else None
+
+
+def runtime_status():
+    try:
+        with open(os.path.join(runtime_dir(), "python-macos.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        meta = {}
+    out = {}
+    for arch in ("arm64", "x86_64"):
+        m = meta.get(arch) if isinstance(meta.get(arch), dict) else {}
+        out[arch] = {"ready": runtime_path("macos-%s.tar.gz" % arch) is not None,
+                     "python": str(m.get("python") or "")[:20], "release": str(m.get("release") or "")[:20]}
+    return out
 
 
 def offline_package(base_url):
