@@ -3,6 +3,23 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.7 — 30/12/2026
+
+- Monitoring agent for macOS and more Unix systems. Tested on real machines in GitHub Actions on every agent change: macOS 15 (Apple silicon and Intel), FreeBSD, OpenBSD, NetBSD, Oracle Solaris 11.4 and OmniOS; AIX is supported but not tested on a real machine. Each system starts the agent with its own service manager (launchd, rc.d, rcctl, SMF, SRC).
+  监控 Agent 支持 macOS 和更多 Unix 系统。每次修改 Agent 都在 GitHub Actions 上实机测试：macOS 15（Apple 芯片、Intel）、FreeBSD、OpenBSD、NetBSD、Oracle Solaris 11.4、OmniOS；AIX 已支持，但未做实机测试。各系统用自带的服务管理开机启动（launchd、rc.d、rcctl、SMF、SRC）。
+- macOS: memory follows Activity Monitor, APFS disks follow About This Mac; network traffic, processes and listening ports fixed. New Mac tab: model, chip, battery (charge, health, cycles), thermal throttling, FileVault, firewall, SIP, Gatekeeper and pending software updates, with alerts (memory pressure, throttling and SIP off are warnings; FileVault off, battery health below 80% and pending updates are info).
+  macOS：内存与“活动监视器”一致，APFS 磁盘与“关于本机”一致；修正网络流量、进程和监听端口。新增“Mac”标签页：机型、芯片、电池（电量、健康度、循环次数）、过热降频、FileVault、防火墙、SIP、Gatekeeper、待装系统更新，并带告警（内存压力严重、降频、SIP 关闭为警告；FileVault 未开启、电池健康度低于 80%、有待装更新为提示）。
+- Laptops and desktops are endpoints: when asleep or shut down they show “Asleep” instead of raising a down alert, and alert only after a set time offline (default 72 hours, under Runtime & intelligence). The device type can be set by hand. When the licence states a number of endpoints, endpoints are counted separately and do not use monitored-object slots; otherwise they count as before.
+  笔记本和台式机按终端设备处理：休眠或关机时显示“休眠中”，不按宕机告警，离线超过设定时长才告警（默认 72 小时，在“运行与智能”里设置）；设备类型可以手工指定。许可证写明终端设备数量时，终端设备单独计数、不占监控对象数；没有写明时照旧计数。
+- Reporting from any network: up to 5 fallback reporting addresses (Monitoring Agent page); when the primary address cannot be reached the agent tries the next one and remembers the one that works. HTTP proxy support (`--proxy`, or the system proxy). The page includes an Nginx example that exposes only the two agent paths to the internet.
+  内网、公网都能上报：“监控 Agent”页可设最多 5 个备用上报地址，主地址连不上时 Agent 自动改用下一个并记住连得上的地址；支持 HTTP 代理（`--proxy`，或沿用系统代理）。页面附 Nginx 示例，公网只开放 Agent 用的两个路径。
+- A Mac without Python can still install the agent with one command: the installer downloads a standalone Python (PSF licence) from the platform and checks its SHA-256. The administrator prepares it once with `python3 tools/fetch_agent_python.py` (or `--from-dir` offline); the Monitoring Agent page shows whether it is ready.
+  没有 Python 的 Mac 也能一条命令安装 Agent：安装脚本从平台下载独立版 Python（PSF 许可）并校验 SHA-256。管理员在平台上运行一次 `python3 tools/fetch_agent_python.py` 准备（离线时用 `--from-dir`），“监控 Agent”页显示是否已准备好。
+- Fixes: the install command showed `--token [object Object]`, and the Windows PowerShell install failed; the macOS installer failed with “unbound variable” under sudo; disks in one ZFS pool are listed once; FreeBSD disk I/O and process list; untranslated texts in the English agent list.
+  修复：安装命令显示 `--token [object Object]`、Windows PowerShell 无法安装；macOS 安装脚本在 sudo 下报“变量未定义”；同一 ZFS 池的磁盘只列一项；FreeBSD 磁盘读写与进程列表；英文界面 Agent 列表未翻译的文字。
+- Database: new agent columns (device type) are added automatically on first start. Agents of earlier versions keep working; upgrade them to get the new collection.
+  数据库：首次启动时自动增加 Agent 设备类型字段。旧版 Agent 继续可用，升级后才有新增的采集项。
+
 ## 2.52.6 — 28/12/2026
 
 - Passkeys: deleting an account now also deletes its passkeys, third-party sign-in bindings, group memberships, devices and sessions. Before, an account re-created with the same name was treated as already having two-step verification (it was asked for a passkey it never registered, and the old passkeys still worked for it). Leftovers from accounts deleted by earlier versions are removed when you upgrade.
