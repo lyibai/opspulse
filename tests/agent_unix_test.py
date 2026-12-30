@@ -272,5 +272,16 @@ check("Solaris netstat -u 带进程名", A.parse_netstat_listen(NETSTAT_SUN_U) =
       A.parse_netstat_listen(NETSTAT_SUN_U))
 check("Solaris netstat 无 -u 时只取地址", A.parse_netstat_listen(NETSTAT_SUN) == [{"addr": "*.22", "proc": ""}])
 
+# ---------------- 2.52.8: 标准输出为 ASCII 时（Python 3.6 + C 语言环境）打印中文不退出
+import subprocess  # noqa: E402
+_env = dict(os.environ, PYTHONIOENCODING="ascii:strict", LC_ALL="C", LANG="C")
+_env.pop("PYTHONUTF8", None)
+for _args in (["--help"], ["--config", os.path.join(ROOT, "no-such-agent.json"), "status"]):
+    _p = subprocess.run([sys.executable, os.path.join(ROOT, "agent", "monitor_agent.py")] + _args, env=_env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    _err = _p.stderr.decode("utf-8", "replace")
+    check("ASCII 输出下 %s 不报编码错误" % " ".join(_args[-1:]), "UnicodeEncodeError" not in _err and "Traceback" not in _err,
+          _err[-300:])
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)
