@@ -287,8 +287,11 @@ Agent 每轮在本机做三件事：
 
 ## 9. 已知限制
 
-* Windows、FreeBSD / OpenBSD 的采集代码按各系统固定命令编写，但未在真实机器上逐项验证；检测不到的项会留空，不会导致整体失败。
-  上线前建议先在测试机执行 `monitor-agent discover` 和 `once` 核对。
+* 每次修改 Agent 都在 GitHub Actions 上实机运行检查：macOS 15（Apple 芯片、Intel，含独立版 Python）、FreeBSD 15、OpenBSD、
+  NetBSD 11、Oracle Solaris 11.4、OmniOS。各项指标都与系统自带工具对照：CPU 核数、内存、磁盘、网络流量、SSH 服务、
+  22 端口、已建立连接数、磁盘读写。
+* Windows 和 AIX 的采集代码按各系统的固定命令编写，但没有在真实机器上逐项验证。检测不到的项会留空，不会导致整体失败。
+  上线前建议先在测试机上执行 `monitor-agent discover` 和 `once` 核对。
 * BSD / macOS 没有统一的“运行中服务”清单，服务检查只覆盖在监控对象里勾选的服务；Windows 的进程 CPU 占比取自任务管理器口径的近似值。
 * 数据库内部指标依赖本机客户端或可免密读取的配置；没有客户端时只报告进程、端口、版本和是否需要认证。
 * 拉取模式需要平台能主动访问被监控机的 9100 端口；推送模式只需要被监控机能访问平台。
