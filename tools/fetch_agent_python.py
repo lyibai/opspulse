@@ -97,7 +97,27 @@ def install(target, arch, name, data, sha, tag):
             "size": len(data)}
 
 
+def utf8_stdio():
+    """2.52.8: Python 3.6 在没有设置语言环境（C / POSIX，常见于开机服务、精简系统、cron）时标准输出是 ASCII，
+    打印中文会 UnicodeEncodeError 直接退出；3.7 起会自动按 UTF-8 处理。这里统一改成 UTF-8，写不出的字符用替代符。
+    Windows 保留原编码，只改为不报错。"""
+    for name in ("stdout", "stderr"):
+        s = getattr(sys, name, None)
+        if s is None or not hasattr(s, "buffer"):
+            continue
+        enc = (getattr(s, "encoding", "") or "").lower().replace("-", "").replace("_", "")
+        if enc == "utf8":
+            continue
+        try:
+            new = io.TextIOWrapper(s.buffer, encoding=(s.encoding if os.name == "nt" and s.encoding else "utf-8"),
+                                   errors="replace", line_buffering=True)
+            setattr(sys, name, new)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
+    utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default="", help="保存目录，默认数据库同目录的 agent-runtime/")
     ap.add_argument("--python", default="3.12", help="Python 小版本，默认 3.12")
