@@ -371,7 +371,7 @@ def status(conn, today=None, now=None):
                 out["warn"] = "这是旧版许可证，没有绑定服务器。可免费换发为绑定本机的新版许可证"
             if ok:
                 out.update(edition=p["edition"], edition_label=EDITIONS[p["edition"]], max_nodes=int(p.get("max_nodes") or 0))
-                if "max_endpoints" in p:       # 2.52.7: 许可证单独给出终端设备数量时，终端设备不占监控对象数（0 = 不限）
+                if p.get("max_endpoints") is not None:       # 2.52.7: 许可证单独给出终端设备数量时，终端设备不占监控对象数（0 = 不限）
                     ends = len(endpoint_ids(conn))
                     out.update(max_endpoints=int(p.get("max_endpoints") or 0), endpoints_used=ends,
                                used=max(0, out["used"] - ends))

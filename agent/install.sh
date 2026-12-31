@@ -123,13 +123,25 @@ find_python() {
 # 下载到文件：dl URL 输出文件
 dl() {
   if command -v curl >/dev/null 2>&1; then
-    if [ "$INSECURE" = "1" ]; then curl -fsSkL --connect-timeout 15 "$1" -o "$2"; else curl -fsSL --connect-timeout 15 "$1" -o "$2"; fi
+    if [ "$INSECURE" = "1" ]; then
+      curl -fsSkL --connect-timeout 15 "$1" -o "$2"
+    elif [ -n "$CA_FILE" ]; then
+      curl -fsSL --connect-timeout 15 --cacert "$CA_FILE" "$1" -o "$2"
+    else
+      curl -fsSL --connect-timeout 15 "$1" -o "$2"
+    fi
   elif command -v wget >/dev/null 2>&1; then
-    if [ "$INSECURE" = "1" ]; then wget --no-check-certificate -T 15 -qO "$2" "$1"; else wget -T 15 -qO "$2" "$1"; fi
+    if [ "$INSECURE" = "1" ]; then
+      wget --no-check-certificate -T 15 -qO "$2" "$1"
+    elif [ -n "$CA_FILE" ]; then
+      wget --ca-certificate="$CA_FILE" -T 15 -qO "$2" "$1"
+    else
+      wget -T 15 -qO "$2" "$1"
+    fi
   elif [ -n "${PY:-}" ]; then
     # 没有 curl / wget（AIX 等常见）：用已找到的 Python 下载；代理沿用 http_proxy / https_proxy
-    "$PY" - "$1" "$2" "$INSECURE" <<'PYDL'
-import ssl, sys
+    "$PY" - "$1" "$2" "$INSECURE" "$CA_FILE" <<'PYDL'
+import os, ssl, sys
 try:
     from urllib.request import urlopen
 except ImportError:
@@ -138,12 +150,18 @@ ctx = ssl.create_default_context()
 if sys.argv[3] == "1":
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+elif len(sys.argv) > 4 and sys.argv[4] and os.path.isfile(sys.argv[4]):
+    ctx.load_verify_locations(cafile=sys.argv[4])
 data = urlopen(sys.argv[1], timeout=60, context=ctx).read() if sys.argv[1].startswith("https") else urlopen(sys.argv[1], timeout=60).read()
 open(sys.argv[2], "wb").write(data)
 PYDL
   else
     die "系统里没有 curl 或 wget，无法下载。请用离线包安装：--offline-dir 目录"
   fi
+}
+
+trim_url() {
+  printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s#/*$##'
 }
 
 # macOS 上没有 Python 3.6 及以上时，使用平台提供的独立版 Python（python-build-standalone，PSF 许可）
@@ -161,7 +179,7 @@ bundled_python() {
     OLD_IFS="$IFS"; IFS=","
     for base in $SERVER $SERVER_ALT; do
       IFS="$OLD_IFS"
-      base="${base%/}"
+      base=$(trim_url "$base")
       [ -n "$base" ] || continue
       say "本机没有 Python 3.6 及以上，下载独立版 Python：$base/agent/python/macos-$arch.tar.gz" >&2
       if dl "$base/agent/python/macos-$arch.tar.gz" "$work/$f" && dl "$base/agent/python/macos-$arch.tar.gz.sha256" "$work/$f.sha256"; then
@@ -212,6 +230,25 @@ uninstall_agent() {
     service monitor_agent stop >/dev/null 2>&1 || true
     sysrc monitor_agent_enable=NO >/dev/null 2>&1 || true
     rm -f /usr/local/etc/rc.d/monitor_agent
+  fi
+  if [ -f /etc/rc.d/monitor_agent ]; then
+    if command -v rcctl >/dev/null 2>&1; then
+      rcctl stop monitor_agent >/dev/null 2>&1 || true
+      rcctl disable monitor_agent >/dev/null 2>&1 || true
+    else
+      /etc/rc.d/monitor_agent stop >/dev/null 2>&1 || true
+    fi
+    rm -f /etc/rc.d/monitor_agent
+  fi
+  if [ -f /var/svc/manifest/site/monitor-agent.xml ]; then
+    /usr/sbin/svcadm disable -s svc:/site/monitor-agent:default >/dev/null 2>&1 || true
+    /usr/sbin/svccfg delete site/monitor-agent >/dev/null 2>&1 || true
+    rm -f /var/svc/manifest/site/monitor-agent.xml
+  fi
+  if command -v lssrc >/dev/null 2>&1 && lssrc -s monitor_agent >/dev/null 2>&1; then
+    /usr/bin/stopsrc -s monitor_agent >/dev/null 2>&1 || true
+    /usr/bin/rmssys -s monitor_agent >/dev/null 2>&1 || true
+    /usr/sbin/rmitab monitor_agent >/dev/null 2>&1 || true
   fi
   if [ -f /Library/LaunchDaemons/com.monitor.agent.plist ]; then
     launchctl unload /Library/LaunchDaemons/com.monitor.agent.plist >/dev/null 2>&1 || true
@@ -275,7 +312,7 @@ else
     OLD_IFS="$IFS"; IFS=","
     for base in $SERVER $SERVER_ALT; do       # 主地址不通时依次尝试备用地址
       IFS="$OLD_IFS"
-      base="${base%/}"
+      base=$(trim_url "$base")
       [ -n "$base" ] || continue
       if fetch "$base/agent/monitor_agent.py"; then GOT="1"; break; fi
       say "  $base 不可用，尝试下一个地址"

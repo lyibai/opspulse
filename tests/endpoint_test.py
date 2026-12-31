@@ -123,7 +123,109 @@ if licensing:
     check("分别限制后全部采集", len(licensing.allowed(servers, conn)) == N)
     licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": 0, "licensee": "T", "id": "OP-T"}
     check("max_endpoints 为 0 表示终端设备不限", licensing.status(conn)["max_endpoints"] == 0 and len(licensing.allowed(servers, conn)) == N)
+    licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": N - 1, "max_endpoints": None, "licensee": "T", "id": "OP-T"}
+    check("max_endpoints 为 null 时按旧口径处理", "max_endpoints" not in licensing.status(conn), licensing.status(conn))
+    # R7: 推送模式 Agent 超出许可证上限时不写入快照
+    licensing.parse = lambda t: {"v": 2, "edition": "pro", "max_nodes": 10, "max_endpoints": 1, "licensee": "T", "id": "OP-T"}
+    tok_o = hostagent.issue_token(conn, "mbp-over", hours=1, uses=1, created_by="t")
+    enr_o = hostagent.enroll(conn, tok_o["token"], {"hostname": "mbp-over", "os": "macOS 15.2", "version": "2.52.7"}, "192.0.2.11")
+    ag_o = dict(conn.execute("SELECT * FROM agents WHERE id=?", (enr_o["agent_id"],)).fetchone())
+    sv_o = dict(conn.execute("SELECT * FROM servers WHERE id=?", (enr_o["server_id"],)).fetchone())
+    rep_o = hostagent.report(conn, ag_o, sv_o, {"ts": now, "data": {"cpu_pct": 10, "device_type": "laptop", "disks": []}}, "192.0.2.11")
+    cnt_o = conn.execute("SELECT COUNT(*) FROM snapshots WHERE server_id=?", (sv_o["id"],)).fetchone()[0]
+    check("超出 max_endpoints 的推送终端不写入快照", rep_o["stored"] is False and cnt_o == 0, (rep_o["stored"], cnt_o))
+    conn.execute("DELETE FROM agents WHERE id=?", (enr_o["agent_id"],))
+    conn.execute("DELETE FROM servers WHERE id=?", (sv_o["id"],))
+    mdb.set_meta(conn, "license", "")
+    conn.commit()
     licensing.parse, licensing._binding = orig_parse, orig_bind
+
+# R3: 终端设备休眠时保留既有非阈值告警，不误发 resolve
+tok_s = hostagent.issue_token(conn, "mbp-sleep", hours=1, uses=1, created_by="t")
+enr_s = hostagent.enroll(conn, tok_s["token"], {"hostname": "mbp-sleep", "os": "macOS 15.2", "version": "2.52.7"}, "192.0.2.12")
+ag_s = dict(conn.execute("SELECT * FROM agents WHERE id=?", (enr_s["agent_id"],)).fetchone())
+sv_s = dict(conn.execute("SELECT * FROM servers WHERE id=?", (enr_s["server_id"],)).fetchone())
+hostagent.report(conn, ag_s, sv_s, {"ts": now, "data": {
+    "cpu_pct": 5, "mem_pct": 20, "device_type": "laptop", "disks": [],
+    "mac": {"security": {"sip": "off"}, "thermal": {"speed_limit": 70}, "battery": {"condition": "failure"}}
+}}, "192.0.2.12")
+conn.commit()
+alerts.run_notifications(now=now + 10)
+st_before = sorted(r["key"] for r in conn.execute("SELECT key FROM alert_state WHERE server_id=?", (sv_s["id"],)))
+alerts.run_notifications(now=now + 1800)
+st_asleep = sorted(r["key"] for r in conn.execute("SELECT key FROM alert_state WHERE server_id=?", (sv_s["id"],)))
+res_cnt = conn.execute("SELECT COUNT(*) FROM alert_events WHERE server_id=? AND kind='resolve'", (sv_s["id"],)).fetchone()[0]
+check("终端设备休眠期间保留活跃 Mac 告警，不误判恢复",
+      st_before == ["battery", "mac_sip", "thermal"] and st_asleep == st_before and res_cnt == 0, (st_before, st_asleep, res_cnt))
+
+# R5: 拉取模式 poll_agent 同步 device_type 并写入 data["endpoint"]
+import urllib.request as _ur  # noqa: E402
+tok_p = hostagent.issue_token(conn, "mac-pull", hours=1, uses=1, created_by="t")
+enr_p = hostagent.enroll(conn, tok_p["token"], {"hostname": "mac-pull", "os": "macOS 15.2", "mode": "pull",
+                                                "pull_port": 19100, "version": "2.52.7"}, "127.0.0.1")
+sv_p = dict(conn.execute("SELECT * FROM servers WHERE id=?", (enr_p["server_id"],)).fetchone())
+class _FakePullResp:
+    headers = {}
+    def __init__(self, b): self._b = b
+    def read(self, n=-1): return self._b
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+_orig_uopen = _ur.urlopen
+_ur.urlopen = lambda req, timeout=25: _FakePullResp(json.dumps({
+    "agent_id": enr_p["agent_id"], "ts": now, "version": "2.52.7",
+    "data": {"kind": "agent", "device_type": "laptop", "cpu_pct": 5.0}
+}).encode())
+try:
+    _pok, _pdata, _perr = hostagent.poll_agent(sv_p)
+finally:
+    _ur.urlopen = _orig_uopen
+_ag_p = dict(conn.execute("SELECT device_type FROM agents WHERE id=?", (enr_p["agent_id"],)).fetchone())
+check("拉取模式同步 device_type 并标记 endpoint", _pok and _pdata.get("endpoint") is True and _ag_p["device_type"] == "laptop",
+      (_pok, _pdata.get("endpoint") if _pdata else None, _ag_p))
+
+# R12: agent_status 对休眠中的终端设备返回正常休眠提示
+conn.execute("UPDATE agents SET last_seen=? WHERE id=?", (now - 3600, lap["id"]))
+conn.commit()
+_as_ok, _as_msg = hostagent.agent_status(lap_srv)
+check("测试按钮识别休眠中的终端设备", _as_ok and "休眠中" in _as_msg, (_as_ok, _as_msg))
+
+# R1: 非管理员账号（viewer）调用 POST /api/admin/hostagent/* 全部返回 403
+import http.server as _hs, secrets as _sec, socketserver as _ss, threading as _th, urllib.error as _ue  # noqa: E402
+import webapp  # noqa: E402
+webapp.SECRET_FILE = os.path.join(WORK, "secret.key")
+webapp.SECRET = _sec.token_hex(32)
+conn.execute("INSERT OR REPLACE INTO users(username, pw_hash, role, enabled, created_at, totp_enabled) VALUES(?,?,?,1,?,1)",
+             ("v_user", mdb.hash_password("Pass1234!@#"), "viewer", now))
+_vu = dict(conn.execute("SELECT * FROM users WHERE username='v_user'").fetchone())
+_sid = _sec.token_hex(16)
+conn.execute("INSERT INTO sessions(id, username, created_at, last_seen, expires, ip, ua) VALUES(?,?,?,?,?,?,?)",
+             (_sid, "v_user", now, now, now + 3600, "127.0.0.1", "test"))
+conn.commit()
+_vtok = webapp.make_token("v_user", _vu["session_ver"], _sid)
+class _TSrv(_ss.ThreadingMixIn, _hs.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+_srv = _TSrv(("127.0.0.1", 0), webapp.Handler)
+_th.Thread(target=_srv.serve_forever, daemon=True).start()
+_v_codes = []
+try:
+    for _p, _b in (
+        ("/api/admin/hostagent/urls", {"urls": ["https://evil.example.com"]}),
+        ("/api/admin/hostagent/tokens", {"name": "rogue"}),
+        ("/api/admin/hostagent/agents/%s/device" % lap["id"], {"device": "server"}),
+        ("/api/admin/hostagent/agents/%s/revoke" % lap["id"], {}),
+    ):
+        _req = _ur.Request("http://127.0.0.1:%d%s" % (_srv.server_address[1], _p), data=json.dumps(_b).encode(),
+                           headers={"Content-Type": "application/json", "X-Requested-With": "monitor",
+                                    "Cookie": "%s=%s" % (webapp.SESSION_COOKIE, _vtok)}, method="POST")
+        try:
+            with _ur.urlopen(_req, timeout=5) as _resp:
+                _v_codes.append(_resp.status)
+        except _ue.HTTPError as _e:
+            _v_codes.append(_e.code)
+finally:
+    _srv.shutdown()
+check("普通只读用户调用 POST /api/admin/hostagent/* 全部返回 403", _v_codes == [403, 403, 403, 403], _v_codes)
 
 ma = alerts.mac_alerts({"mem_pressure": "critical", "mac": {"thermal": {"speed_limit": 70}, "security": {"sip": "off", "filevault": "off"},
                                                                 "battery": {"health_pct": 72, "cycles": 900}, "updates": {"count": 2}}})

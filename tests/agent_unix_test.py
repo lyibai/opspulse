@@ -283,5 +283,77 @@ for _args in (["--help"], ["--config", os.path.join(ROOT, "no-such-agent.json"),
     check("ASCII 输出下 %s 不报编码错误" % " ".join(_args[-1:]), "UnicodeEncodeError" not in _err and "Traceback" not in _err,
           _err[-300:])
 
+# ---------------- R2 / R6 / R11 回归
+check("代理地址脱敏隐藏口令", A.mask_url("http://alice:secret@proxy.corp:3128") == "http://***@proxy.corp:3128"
+      and A.mask_url("http://proxy.corp:3128") == "http://proxy.corp:3128")
+
+import gc, io as _io, json as _json, shutil as _shutil, tempfile as _tempfile  # noqa: E402
+_td = _tempfile.mkdtemp(prefix="agent_unix_")
+try:
+    _cfg_p = os.path.join(_td, "agent.json")
+    A.save_config(_cfg_p, {"server_url": "https://m.example.com", "agent_id": "0123456789abcdef", "secret": "s" * 32,
+                           "mode": "push", "interval": 120, "state_dir": _td, "_path": _cfg_p,
+                           "proxy": "http://u:my_secret_pw@proxy.example:3128"})
+    _saved = _json.loads(open(_cfg_p, encoding="utf-8").read())
+    check("save_config 不写入运行期 _path", "_path" not in _saved, list(_saved))
+    _buf = _io.StringIO()
+    _old_out = sys.stdout
+    sys.stdout = _buf
+    try:
+        class _Args:
+            config = _cfg_p
+        A.cmd_status(_Args())
+    finally:
+        sys.stdout = _old_out
+    _sout = _buf.getvalue()
+    check("status 输出脱敏代理密码", "my_secret_pw" not in _sout and "http://***@proxy.example:3128" in _sout, _sout)
+
+    _raw = _io.BytesIO()
+    _s1 = _io.TextIOWrapper(_raw, encoding="ascii")
+    _old_out = sys.stdout
+    sys.stdout = _s1
+    try:
+        A.utf8_stdio()
+        del _s1
+        gc.collect()
+        sys.stdout.write("中文\n")
+        sys.stdout.flush()
+        _utf8_ok = True
+    except Exception as _e:
+        _utf8_ok = str(_e)
+    finally:
+        sys.stdout = _old_out
+    check("utf8_stdio 包装后旧流回收不关闭底层 buffer", _utf8_ok is True, _utf8_ok)
+
+    _orig_run = A.run
+    _up_path = os.path.join(_td, "mac_updates.json")
+    A.run = lambda argv, timeout=8, **kw: (1, "", "Can't connect")
+    try:
+        A._mac_updates_refresh(_up_path)
+    finally:
+        A.run = _orig_run
+    _up_res = _json.loads(open(_up_path, encoding="utf-8").read())
+    check("Mac 系统更新非零退出时不误缓存为空列表", "pending" not in _up_res and _up_res.get("error") == "rc=1", _up_res)
+finally:
+    _shutil.rmtree(_td, ignore_errors=True)
+
+_zfs_quota = [
+    ("zroot/var", 10485760, 2097152, 8388608, "/var"),
+    ("zroot/ROOT/default", 524288000, 104857600, 419430400, "/"),
+]
+_zrows = A.unix_disks(_zfs_quota)
+check("ZFS 池子数据集带配额排在 / 前时采用 / 的容量", len(_zrows) == 1 and _zrows[0]["mount"] == "/"
+      and _zrows[0]["size"] == A.human_kb(524288000), _zrows)
+
+_win_netstat = "\n  TCP    0.0.0.0:135    0.0.0.0:0    LISTENING    892\n  TCP    127.0.0.1:3306    0.0.0.0:0    LISTENING    4120\n"
+_ow, _ol, _or = A.IS_WIN, A.IS_LINUX, A.run
+A.IS_WIN, A.IS_LINUX = True, False
+A.run = lambda argv, timeout=8, **kw: (0, _win_netstat, "")
+try:
+    _wp = A.listening_ports([{"pid": "4120", "name": "mysqld"}])
+finally:
+    A.IS_WIN, A.IS_LINUX, A.run = _ow, _ol, _or
+check("Windows netstat -ano 解析监听端口与进程", _wp == [{"addr": "0.0.0.0:135", "proc": ""}, {"addr": "127.0.0.1:3306", "proc": "mysqld"}], _wp)
+
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)

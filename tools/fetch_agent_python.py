@@ -73,25 +73,45 @@ def parse_sums(text):
 
 
 def check_tar(data):
-    """确认是独立 Python 的目录结构：python/bin/python3。"""
+    """确认是独立 Python 的目录结构：python/bin/python3，并拒绝路径穿越、逃逸链接与特殊文件。"""
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
-        names = t.getnames()
-    for n in names:
+        members = t.getmembers()
+    names = []
+    for m in members:
+        n = m.name
+        names.append(n)
         if n.startswith("/") or ".." in n.split("/"):
             raise SystemExit("压缩包里有不安全的路径：%s" % n)
+        if m.isdev() or m.isfifo():
+            raise SystemExit("压缩包里有不安全的文件类型：%s" % n)
+        if m.issym() or m.islnk():
+            target = m.linkname or ""
+            if target.startswith("/"):
+                raise SystemExit("压缩包里有不安全的链接：%s -> %s" % (n, target))
+            base = "" if m.islnk() else os.path.dirname(n)
+            resolved = os.path.normpath(os.path.join(base, target))
+            if resolved == ".." or resolved.startswith("../") or resolved.startswith("/"):
+                raise SystemExit("压缩包里有逃逸目录的链接：%s -> %s" % (n, target))
     if "python/bin/python3" not in names:
         raise SystemExit("压缩包里没有 python/bin/python3，不是预期的独立 Python")
+
+
+def _write_atomic(path, content, binary=False):
+    tmp = path + ".tmp"
+    if binary:
+        with open(tmp, "wb") as f:
+            f.write(content)
+    else:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+    os.replace(tmp, path)
 
 
 def install(target, arch, name, data, sha, tag):
     os.makedirs(target, exist_ok=True)
     base = "python-macos-%s.tar.gz" % arch
-    tmp = os.path.join(target, base + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, os.path.join(target, base))
-    with open(os.path.join(target, base + ".sha256"), "w") as f:
-        f.write(sha + "  " + base + "\n")
+    _write_atomic(os.path.join(target, base), data, binary=True)
+    _write_atomic(os.path.join(target, base + ".sha256"), sha + "  " + base + "\n", binary=False)
     m = re.match(r"cpython-([\d.]+)\+", name)
     return {"file": base, "source": name, "release": tag, "python": m.group(1) if m else "", "sha256": sha,
             "size": len(data)}
@@ -108,10 +128,14 @@ def utf8_stdio():
         enc = (getattr(s, "encoding", "") or "").lower().replace("-", "").replace("_", "")
         if enc == "utf8":
             continue
+        target_enc = s.encoding if (os.name == "nt" and s.encoding) else "utf-8"
         try:
-            new = io.TextIOWrapper(s.buffer, encoding=(s.encoding if os.name == "nt" and s.encoding else "utf-8"),
-                                   errors="replace", line_buffering=True)
-            setattr(sys, name, new)
+            if hasattr(s, "reconfigure"):
+                s.reconfigure(encoding=target_enc, errors="replace", line_buffering=True)
+                continue
+            s.flush()
+            raw = s.detach()
+            setattr(sys, name, io.TextIOWrapper(raw, encoding=target_enc, errors="replace", line_buffering=True))
         except Exception:  # noqa: BLE001
             pass
 
@@ -128,7 +152,7 @@ def main():
     if not re.match(r"^3\.\d{1,2}$", args.python):
         raise SystemExit("--python 写小版本，如 3.12")
     target = args.dir or default_dir()
-    meta = {}
+    staged = []
 
     if args.from_dir:
         files = os.listdir(args.from_dir)
@@ -145,7 +169,7 @@ def main():
                 raise SystemExit("校验失败：%s" % a["name"])
             check_tar(data)
             tag = a["name"].split("+")[1].split("-")[0]
-            meta[arch] = install(target, arch, a["name"], data, sha, tag)
+            staged.append((arch, a["name"], data, sha, tag))
     else:
         rel_url = "https://api.github.com/repos/%s/releases/%s" % (REPO, ("tags/" + args.tag) if args.tag else "latest")
         rel = json.loads(get(rel_url).decode("utf-8"))
@@ -163,13 +187,16 @@ def main():
             if sums.get(a["name"]) != sha:
                 raise SystemExit("校验失败：%s（下载内容与发布页 SHA256SUMS 不一致）" % a["name"])
             check_tar(data)
-            meta[arch] = install(target, arch, a["name"], data, sha, tag)
+            staged.append((arch, a["name"], data, sha, tag))
 
-    missing = [a for a in ARCHES if a not in meta]
+    have_arches = {x[0] for x in staged}
+    missing = [a for a in ARCHES if a not in have_arches]
     if missing:
         raise SystemExit("缺少架构：%s" % ", ".join(missing))
-    with open(os.path.join(target, "python-macos.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    meta = {}
+    for arch, name, data, sha, tag in staged:
+        meta[arch] = install(target, arch, name, data, sha, tag)
+    _write_atomic(os.path.join(target, "python-macos.json"), json.dumps(meta, ensure_ascii=False, indent=2), binary=False)
     for arch, m in sorted(meta.items()):
         print("已就绪 %-7s Python %s（%s，sha256 %s…）" % (arch, m["python"], m["release"], m["sha256"][:12]))
     print("保存在 %s" % target)
