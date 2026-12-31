@@ -3,6 +3,19 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.8 — 01/01/2027
+
+- Security: `POST /api/admin/hostagent/*` now enforces administrator privileges and rejects non-admin accounts with HTTP 403 (tokens, fallback reporting addresses, device overrides and agent revoke/delete).
+  安全修复：`POST /api/admin/hostagent/*` 补齐管理员权限校验，普通只读账号调用（令牌、备用上报地址、设备类型覆盖、吊销/删除 Agent）一律返回 403。
+- Security & licence enforcement: `monitor_agent.py status` and network error messages now mask proxy credentials (`user:pass@`); push-mode agent reports now respect enabled state and licence limits (including `max_endpoints`); `tools/fetch_agent_python.py` rejects unsafe symlinks/hardlinks/device nodes and updates both macOS architectures atomically; `/agent/python/*` streams files in 64 KB chunks instead of loading the archive into memory.
+  安全加固与许可证校验：`monitor_agent.py status` 与网络报错对代理口令脱敏；推送模式 Agent 上报纳入对象启用状态与许可证上限校验（含 `max_endpoints`）；`tools/fetch_agent_python.py` 拒绝不安全的软硬链接与设备文件并实现双架构原子落盘；`/agent/python/*` 改为 64 KB 流式发送。
+- Monitoring agent & alerts: sleeping endpoints now preserve existing active alerts instead of falsely resolving them and show a sleeping status on the test button; command-line `--server-alt` addresses are preserved separately from platform-pushed fallback addresses (and `enroll` now returns platform fallback addresses); pull-mode agents sync `device_type` and `endpoint` status; Windows `netstat -ano` listening port parsing fixed; Python 3.6 UTF-8 output under C / POSIX locales fixed without closing underlying buffers; ZFS quota datasets, macOS background update caching, FreeBSD memory sysctl guard, installer CA/whitespace/temp-file/direct-proxy handling and Unix service scripts hardened.
+  监控 Agent 与告警修复：终端设备休眠期间保留既有活跃告警不再误恢复，“测试”按钮提示休眠状态；命令行 `--server-alt` 与平台下发备用地址分开保存不再被清空（注册接口同步返回平台备用地址）；拉取模式同步 `device_type` 与 `endpoint` 标记；修复 Windows 监听端口解析；修复 Python 3.6 无语言环境打印中文报错；加固 ZFS 配额数据集、macOS 后台更新缓存、FreeBSD 内存校验、安装脚本（`--ca-file`、空格清洗、临时文件校验替换、`-Proxy direct`、TLS 协议保留）及 Unix 服务管理细节。
+- TLS certificates (Scale 1000 & Scale 5000): synchronised `ec-384` certificate issuance/re-issuance for `acme.sh` 3.1.8+ across the scale product lines.
+  证书兼容（千台版 / 五千台版）：同步新装与重签证书改用 `ec-384`（兼容 `acme.sh` 3.1.8+）。
+- No database structure or setting changes.
+  无数据库结构或设置项变更。
+
 ## 2.52.7 — 30/12/2026
 
 - Monitoring agent for macOS and more Unix systems. Tested on real machines in GitHub Actions on every agent change: macOS 15 (Apple silicon and Intel), FreeBSD, OpenBSD, NetBSD, Oracle Solaris 11.4 and OmniOS; AIX is supported but not tested on a real machine. Each system starts the agent with its own service manager (launchd, rc.d, rcctl, SMF, SRC).
