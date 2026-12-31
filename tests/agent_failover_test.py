@@ -109,13 +109,27 @@ check("Linux 安装命令带 --server-alt", cmds["linux"].endswith("--server-alt
 check("Windows 安装命令带 -ServerAlt", cmds["windows"].endswith("-ServerAlt 'https://agent.example.com,https://agent2.example.com:8443'"), cmds["windows"][-120:])
 one = hostagent.commands_for("https://monitor.example.com", "agt_" + "x" * 24, "pull", 9100)
 check("绑定对象的一次性命令也带备用地址", "--mode pull --pull-port 9100 --server-alt" in one["linux"] and "-ServerAlt" in one["windows"], one["linux"])
+hostagent.set_alt_urls(conn, ["https://alt-from-server.example.com"])
+tok_e = hostagent.issue_token(conn, "enroll-alt", hours=1, uses=1, created_by="t")
+enr_e = hostagent.enroll(conn, tok_e["token"], {"hostname": "alt-host", "os": "Linux", "version": "2.52.7"}, "192.0.2.9")
+check("enroll 返回平台备用上报地址", enr_e.get("server_urls") == ["https://alt-from-server.example.com"], enr_e.get("server_urls"))
 hostagent.set_alt_urls(conn, [])
 check("清空后安装命令不带备用地址", "--server-alt" not in hostagent.install_commands("https://monitor.example.com")["linux"])
 conn.close()
 
+c_local = {"server_url": "https://internal.example.com", "local_server_urls": ["https://backup.example.com"],
+           "agent_id": "a" * 16, "secret": "s", "_path": os.path.join(tempfile.mkdtemp(), "agent.json")}
+A.apply_server_config(c_local, {"server_urls": []})
+check("平台返回空 server_urls 不清空本地 --server-alt",
+      "https://backup.example.com" in A.server_candidates(c_local) and c_local.get("local_server_urls") == ["https://backup.example.com"],
+      A.server_candidates(c_local))
+
 sh = open(os.path.join(ROOT, "agent", "install.sh"), encoding="utf-8").read()
 check("install.sh 支持 --server-alt / --proxy 并在下载时依次尝试", "--server-alt)" in sh and "--proxy)" in sh and "尝试下一个地址" in sh)
+check("install.sh 下载时传递 --ca-file 且去除备用地址首尾空格", "--cacert \"$CA_FILE\"" in sh and "--ca-certificate=\"$CA_FILE\"" in sh and "trim_url" in sh)
 ps1 = open(os.path.join(ROOT, "agent", "install.ps1"), encoding="utf-8-sig").read()
 check("install.ps1 支持 -ServerAlt / -Proxy", "[string]$ServerAlt" in ps1 and "[string]$Proxy" in ps1 and "--server-alt" in ps1)
+check("install.ps1 下载走临时文件校验再替换且 -Proxy direct 清空系统代理",
+      "$TmpAgentPath" in ps1 and "Move-Item -Force $TmpAgentPath $AgentPath" in ps1 and "DefaultWebProxy" in ps1 and "-bor [Net.SecurityProtocolType]::Tls12" in ps1)
 print("\n%d 项通过，%d 项失败" % (sum(R), len(R) - sum(R)))
 sys.exit(0 if all(R) else 1)

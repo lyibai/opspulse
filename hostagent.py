@@ -346,7 +346,8 @@ def enroll(conn, token, payload, ip):
     conn.commit()
     return {"agent_id": agent_id, "secret": secret, "server_id": sid, "name": name, "mode": mode,
             "interval": interval(), "pull_port": pull_port, "version": AGENT_VERSION,
-            "watch": {"services": [], "containers": []}, "log_targets": logstore.targets_for_server(conn, sid)}
+            "watch": {"services": [], "containers": []}, "log_targets": logstore.targets_for_server(conn, sid),
+            "server_urls": alt_urls(conn)}
 
 
 def authenticate(conn, header):
@@ -415,6 +416,16 @@ def _ingest_agent_logs(conn, agent, server, logs, now):
     return out
 
 
+def _license_allows(conn, server_id):
+    """商业版检查对象是否在许可证允许采集的范围内（无 licensing 模块的自用版始终放行）。"""
+    try:
+        import licensing
+    except ImportError:
+        return True
+    allowed = licensing.allowed(mdb.list_servers(conn, enabled_only=True), conn)
+    return any(s["id"] == server_id for s in allowed)
+
+
 def report(conn, agent, server, payload, ip):
     now = int(time.time())
     data = sanitize_data(payload.get("data") or {})
@@ -423,7 +434,6 @@ def report(conn, agent, server, payload, ip):
     except (TypeError, ValueError):
         ts = now
     ts = max(now - 86400, min(now + 300, ts))           # 允许补发，但不接受明显错误的时间
-    log_result = _ingest_agent_logs(conn, agent, server, payload.get("logs"), now)
     hostname = _text(payload.get("hostname"), 64)
     os_name = _text(payload.get("os"), 80)
     arch = _text(payload.get("arch"), 20)
@@ -431,18 +441,6 @@ def report(conn, agent, server, payload, ip):
     version = _text(payload.get("version"), 20)
     dtype = data.get("device_type") if data.get("device_type") in ("laptop", "desktop", "server") else ""
     data["endpoint"] = is_endpoint(dtype or agent.get("device_type") or "", agent.get("device_override") or "")
-    last = conn.execute("SELECT ts FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
-                        (server["id"],)).fetchone()
-    stored = not last or ts - last["ts"] >= MIN_STORE_GAP or ts < last["ts"]
-    if stored:
-        try:                                              # 网络速率要靠上一条快照，与采集器同一套算法
-            import collector
-            collector.add_rates(conn, server["id"], ts, data)
-        except Exception:
-            pass
-        conn.execute("INSERT INTO snapshots(ts,server_id,ok,data,error,m) VALUES(?,?,1,?,NULL,?)",
-                     (ts, server["id"], json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-                      mdb.trend_metrics(data)))
     sets = ["last_seen=?", "last_report_ts=MAX(IFNULL(last_report_ts,0), ?)", "reports=reports+1", "ip=?"]
     args = [now, ts, ip]
     for col, val in (("name", hostname), ("os", os_name), ("arch", arch), ("kernel", kernel),
@@ -455,6 +453,20 @@ def report(conn, agent, server, payload, ip):
     if ip and (not server.get("host") or server["host"] == agent.get("ip") or server.get("conn_type") == "agent"):
         if server["host"] != ip:
             conn.execute("UPDATE servers SET host=?, updated_at=? WHERE id=?", (ip, now, server["id"]))
+    permitted = bool(server.get("enabled", 1)) and _license_allows(conn, server["id"])
+    log_result = _ingest_agent_logs(conn, agent, server, payload.get("logs"), now) if permitted else {"accepted": 0, "skipped": 0}
+    last = conn.execute("SELECT ts FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
+                        (server["id"],)).fetchone()
+    stored = permitted and (not last or ts - last["ts"] >= MIN_STORE_GAP or ts < last["ts"])
+    if stored:
+        try:                                              # 网络速率要靠上一条快照，与采集器同一套算法
+            import collector
+            collector.add_rates(conn, server["id"], ts, data)
+        except Exception:
+            pass
+        conn.execute("INSERT INTO snapshots(ts,server_id,ok,data,error,m) VALUES(?,?,1,?,NULL,?)",
+                     (ts, server["id"], json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                      mdb.trend_metrics(data)))
     conn.commit()
     return {"ok": True, "stored": stored, "server_id": server["id"], "name": server["name"],
             "interval": interval(), "watch": mdb.watch_of(server), "version": AGENT_VERSION,
@@ -525,11 +537,21 @@ def poll_agent(server):
         data = sanitize_data(data)
     except AgentError as e:
         return False, None, e.message
+    dtype = data.get("device_type") if data.get("device_type") in ("laptop", "desktop", "server") else ""
+    data["endpoint"] = is_endpoint(dtype or agent.get("device_type") or "", agent.get("device_override") or "")
     conn = mdb.connect()
     try:
         now = int(time.time())
-        conn.execute("UPDATE agents SET last_seen=?, last_report_ts=?, reports=reports+1 WHERE id=?",
-                     (now, now, agent["id"]))
+        sets = ["last_seen=?", "last_report_ts=?", "reports=reports+1"]
+        args = [now, now]
+        for col, val in (("name", _text(data.get("hostname"), 64)), ("os", _text(data.get("os"), 80)),
+                         ("arch", _text(data.get("arch"), 20)), ("kernel", _text(data.get("kernel"), 80)),
+                         ("agent_version", _text(body.get("version"), 20)), ("device_type", dtype)):
+            if val:
+                sets.append(col + "=?")
+                args.append(val)
+        args.append(agent["id"])
+        conn.execute("UPDATE agents SET " + ", ".join(sets) + " WHERE id=?", args)
         conn.commit()
     finally:
         conn.close()
@@ -584,6 +606,10 @@ def agent_status(server):
     if not a.get("last_seen"):
         return False, "Agent 已注册，还没有上报过数据"
     if ago > stale_after():
+        if is_endpoint(a.get("device_type") or "", a.get("device_override") or "") and ago <= tuning.endpoint_offline_after():
+            return True, "终端设备休眠中，%d 分钟前最后上报（上次 %s；超过 %d 小时未上报才告警）" % (
+                ago // 60, time.strftime("%m-%d %H:%M", time.localtime(a["last_seen"])),
+                int(tuning.endpoint_offline_after() // 3600))
         return False, "Agent 已 %d 分钟没有上报（上次 %s）" % (ago // 60, time.strftime(
             "%m-%d %H:%M", time.localtime(a["last_seen"])))
     ver = a.get("agent_version") or "?"

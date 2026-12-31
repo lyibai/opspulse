@@ -91,6 +91,31 @@ r = subprocess.run([REAL_PY, os.path.join(ROOT, "tools", "fetch_agent_python.py"
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 check("拒绝含不安全路径的压缩包", r.returncode != 0 and "不安全" in r.stdout.decode(), r.stdout.decode()[-200:])
 
+def _tar_with_link(link_name, target, sym=True):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        ti = tarfile.TarInfo("python/bin/python3")
+        ti.size = 0
+        t.addfile(ti, io.BytesIO(b""))
+        lk = tarfile.TarInfo(link_name)
+        lk.type = tarfile.SYMTYPE if sym else tarfile.LNKTYPE
+        lk.linkname = target
+        t.addfile(lk)
+    return buf.getvalue()
+
+for _desc, _blob, _expect_ok in (
+    ("拒绝绝对路径符号链接", _tar_with_link("python/escape", "/etc/passwd", True), False),
+    ("拒绝逃逸目录的相对符号链接", _tar_with_link("python/escape", "../../etc/passwd", True), False),
+    ("拒绝逃逸目录的硬链接", _tar_with_link("python/hard", "../etc/passwd", False), False),
+    ("允许包内相对符号链接", _tar_with_link("python/bin/python", "python3", True), True),
+):
+    try:
+        F.check_tar(_blob)
+        _ok = _expect_ok
+    except SystemExit:
+        _ok = not _expect_ok
+    check(_desc, _ok)
+
 # --- 2. 平台：白名单路径与状态
 os.environ.update({"MONITOR_DB": os.path.join(datadir, "m.db"), "MONITOR_VAULT_KEY": "44" * 32})
 import monitor_db as mdb  # noqa: E402
@@ -100,6 +125,8 @@ st = hostagent.runtime_status()
 check("平台识别两个架构已就绪", st["arm64"]["ready"] and st["x86_64"]["ready"] and st["arm64"]["python"] == "3.12.10", st)
 check("下载路径白名单", hostagent.runtime_path("macos-arm64.tar.gz") and hostagent.runtime_path("macos-arm64.tar.gz.sha256")
       and hostagent.runtime_path("../m.db") is None and hostagent.runtime_path("macos.json") is None)
+web_src = open(os.path.join(ROOT, "webapp.py"), encoding="utf-8").read()
+check("/agent/python/ 使用流式 send_file 发送", "return self.send_file(path, ctype" in web_src and "def send_file(" in web_src)
 
 # --- 3. 安装脚本：模拟没有命令行工具的 Mac
 if os.geteuid() != 0:
