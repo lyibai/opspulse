@@ -227,9 +227,10 @@ def save_config(path, cfg):
     if d and not os.path.isdir(d):
         os.makedirs(d)
     tmp = path + ".tmp"
+    out = dict((k, v) for k, v in cfg.items() if k not in ("_path", "_no_bg"))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        json.dump(out, f, ensure_ascii=False, indent=2)
     if os.path.exists(path):
         try:
             os.chmod(path, 0o600)
@@ -585,25 +586,25 @@ def memory():
         if m:
             swap_used = int(float(m.group(1)) * (1024 if m.group(2) == "G" else 1))
         return total, min(total, used_mb), free_mb, swap, swap_used
-    # FreeBSD / OpenBSD
-    rc, out, _ = run(["/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
-                      "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
-    if rc != 0:
-        rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
+    if IS_FREEBSD:
+        rc, out, _ = run(["/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
                           "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
-    vals = [num(x) for x in (out or "").split()]
-    if len(vals) >= 3:
-        total = int(vals[0] // (1024 * 1024))
-        psize = vals[1] or 4096
-        free = int((vals[2] + (vals[3] if len(vals) > 3 else 0)) * psize // (1024 * 1024))
-        swap = swap_used = 0
-        rc, sw, _ = run(["/sbin/swapinfo", "-k"], timeout=6)
-        for line in (sw or "").splitlines()[1:]:
-            p = line.split()
-            if len(p) >= 3 and p[0] != "Total":
-                swap += int(num(p[1]))
-                swap_used += int(num(p[2]))
-        return total, max(0, total - free), free, swap // 1024, swap_used // 1024
+        if rc != 0:
+            rc, out, _ = run(["/usr/sbin/sysctl", "-n", "hw.physmem", "hw.pagesize", "vm.stats.vm.v_free_count",
+                              "vm.stats.vm.v_inactive_count", "vm.stats.vm.v_cache_count"], timeout=6)
+        vals = [num(x) for x in (out or "").split()] if rc == 0 else []
+        if len(vals) >= 3:
+            total = int(vals[0] // (1024 * 1024))
+            psize = vals[1] or 4096
+            free = int((vals[2] + (vals[3] if len(vals) > 3 else 0)) * psize // (1024 * 1024))
+            swap = swap_used = 0
+            rc, sw, _ = run(["/sbin/swapinfo", "-k"], timeout=6)
+            for line in (sw or "").splitlines()[1:]:
+                p = line.split()
+                if len(p) >= 3 and p[0] != "Total":
+                    swap += int(num(p[1]))
+                    swap_used += int(num(p[2]))
+            return total, max(0, total - free), free, swap // 1024, swap_used // 1024
     if IS_OPENBSD or IS_NETBSD:
         return bsd_memory()
     if IS_SUN:
@@ -789,14 +790,14 @@ def unix_disks(rows):
             continue
         pool = _zfs_pool(dev, mount)
         if pool:
-            if pool in pools:
-                if mount == "/":                         # / 排在后面时用它替换先出现的数据集
-                    out[pools[pool]]["mount"] = "/"
-                continue
             used_k = max(0, total_k - avail_k)
         item = {"mount": mount, "size": human_kb(total_k), "used": human_kb(used_k),
                 "avail": human_kb(max(0, avail_k)), "pct": "%d%%" % round(pct(used_k, total_k))}
         if pool:
+            if pool in pools:
+                if mount == "/":                         # / 排在后面时整体替换为根数据集容量，避免沿用带配额子数据集的数值
+                    out[pools[pool]] = item
+                continue
             pools[pool] = len(out)
         out.append(item)
     out.sort(key=lambda x: x["mount"] != "/")              # / 放第一
@@ -1137,12 +1138,12 @@ def listening_ports(procs):
         rows, seen = [], set()
         for line in (out or "").splitlines():
             p = line.split()
-            if len(p) >= 5 and p[1].upper().startswith("TCP") and p[3].upper() == "LISTENING":
+            if len(p) >= 5 and p[0].upper().startswith("TCP") and p[3].upper() == "LISTENING":
                 key = p[1]
                 if key in seen:
                     continue
                 seen.add(key)
-                rows.append({"addr": p[1].replace("0.0.0.0", "0.0.0.0"), "proc": names.get(p[4], "")})
+                rows.append({"addr": p[1], "proc": names.get(p[4], "")})
         return rows[:300]
     if IS_MAC:
         rows = mac_listen_ports()
@@ -2137,18 +2138,26 @@ def parse_softwareupdate(text):
     return [t.strip()[:120] for t in titles][:30]
 
 
+import threading
+
 _UPD_THREAD = []
+_UPD_LOCK = threading.Lock()
 
 
 def _mac_updates_refresh(path):
     rc, out, err = run(["/usr/sbin/softwareupdate", "-l"], timeout=300)
-    res = {"ts": now(), "pending": parse_softwareupdate((out or "") + "\n" + (err or ""))} if rc != 124 else \
-        {"ts": now(), "error": "timeout"}
+    if rc == 0:
+        res = {"ts": now(), "pending": parse_softwareupdate((out or "") + "\n" + (err or ""))}
+    else:
+        # 断网或超时等错误不覆盖为“无更新”，缩短到 1 小时后重试
+        res = {"ts": now() - 86400 + 3600, "error": "timeout" if rc == 124 else ("rc=%d" % rc)}
+    tmp = path + ".tmp"
     try:
-        with io.open(path, "w", encoding="utf-8") as f:
+        with io.open(tmp, "w", encoding="utf-8") as f:
             json.dump(res, f, ensure_ascii=False)
+        os.replace(tmp, path) if sys.version_info >= (3, 3) else os.rename(tmp, path)
     except OSError:
-        pass
+        _rm(tmp)
 
 
 def mac_updates(cfg):
@@ -2160,12 +2169,13 @@ def mac_updates(cfg):
             cached = json.load(f)
     except (OSError, ValueError):
         cached = {}
-    if now() - int(cached.get("ts", 0) or 0) >= 86400 and not (_UPD_THREAD and _UPD_THREAD[0].is_alive()):
-        import threading
-        t = threading.Thread(target=_mac_updates_refresh, args=(path,), name="mac-updates")
-        t.daemon = True
-        t.start()
-        _UPD_THREAD[:] = [t]
+    if not cfg.get("_no_bg") and now() - int(cached.get("ts", 0) or 0) >= 86400:
+        with _UPD_LOCK:
+            if not (_UPD_THREAD and _UPD_THREAD[0].is_alive()):
+                t = threading.Thread(target=_mac_updates_refresh, args=(path,), name="mac-updates")
+                t.daemon = True
+                t.start()
+                _UPD_THREAD[:] = [t]
     return cached
 
 
@@ -2551,6 +2561,11 @@ def clean_urls(values, limit=5):
     return out[:limit]
 
 
+def mask_url(u):
+    """隐藏 URL 中的用户名与口令（scheme://user:pass@host → scheme://***@host）。"""
+    return re.sub(r"(https?://)[^/\s@]+@", r"\1***@", str(u or ""), flags=re.I)
+
+
 def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, ca_file="", proxy=""):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     h = {"Content-Type": "application/json", "User-Agent": "monitor-agent/" + VERSION,
@@ -2585,9 +2600,9 @@ def _http_json_request(url, payload, headers=None, timeout=25, insecure=False, c
             pass
         return e.code, raw
     except urlerror.URLError as e:
-        return 0, str(getattr(e, "reason", e)).encode("utf-8", "replace")
+        return 0, mask_url(getattr(e, "reason", e)).encode("utf-8", "replace")
     except Exception as e:
-        return 0, ("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")
+        return 0, mask_url("%s: %s" % (type(e).__name__, e)).encode("utf-8", "replace")
 
 
 def _json_or_text(raw):
@@ -2602,8 +2617,10 @@ def auth_header(cfg):
 
 
 def server_candidates(cfg):
-    """上报地址的尝试顺序：上次连通的地址、主地址、平台下发或安装时指定的备用地址（2.52.7）。"""
-    return clean_urls([cfg.get("_active_url"), cfg.get("server_url")] + list(cfg.get("server_urls") or []), limit=7)
+    """上报地址的尝试顺序：上次连通的地址、主地址、安装时本地指定的备用地址、平台下发的备用地址（2.52.7）。"""
+    return clean_urls([cfg.get("_active_url"), cfg.get("server_url")]
+                      + list(cfg.get("local_server_urls") or [])
+                      + list(cfg.get("server_urls") or []), limit=7)
 
 
 def _reached(code):
@@ -2948,15 +2965,16 @@ depend() { need net; after firewall; }
         rc, out, err = run(["rc-service", SERVICE_NAME, "restart"], timeout=60)
         return rc == 0, (out or err).strip()[:300] or "已安装 OpenRC 服务"
     if IS_OPENBSD:
-        return _install_openbsd(py, script, cfg_path)
+        return _install_openbsd(py, script, cfg_path, user)
     if IS_NETBSD:
-        return _install_netbsd(py, script, cfg_path)
+        return _install_netbsd(py, script, cfg_path, user)
     if IS_SUN:
-        return _install_smf(py, script, cfg_path)
+        return _install_smf(py, script, cfg_path, user)
     if IS_AIX:
-        return _install_aix(py, script, cfg_path)
+        return _install_aix(py, script, cfg_path, user)
     if IS_BSD and not IS_MAC:
         init = "/usr/local/etc/rc.d/monitor_agent"
+        uflag = ('-u "%s" ' % user) if (user and user != "root") else ""
         body = """#!/bin/sh
 # PROVIDE: monitor_agent
 # REQUIRE: NETWORKING
@@ -2964,13 +2982,14 @@ depend() { need net; after firewall; }
 . /etc/rc.subr
 name="monitor_agent"
 rcvar="monitor_agent_enable"
-command="%s"
-command_args="%s --config %s run >/var/log/monitor-agent.log 2>&1 &"
 pidfile="/var/run/monitor_agent.pid"
+command="/usr/sbin/daemon"
+command_args="-f -p ${pidfile} %s-o /var/log/monitor-agent.log %s %s --config %s run"
+procname="%s"
 load_rc_config $name
 : ${monitor_agent_enable:="YES"}
 run_rc_command "$1"
-""" % (py, script, cfg_path)
+""" % (uflag, py, script, cfg_path, py)
         with io.open(init, "w", encoding="utf-8") as f:
             f.write(body)
         os.chmod(init, 0o755)
@@ -2979,15 +2998,16 @@ run_rc_command "$1"
         return rc == 0, (out or err).strip()[:300] or "已安装 rc.d 服务"
     if IS_MAC:
         plist = "/Library/LaunchDaemons/com.monitor.agent.plist"
+        user_xml = ("  <key>UserName</key><string>%s</string>\n" % _xml(user)) if (user and user != "root") else ""
         body = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.monitor.agent</string>
-  <key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>--config</string><string>%s</string><string>run</string></array>
+%s  <key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>--config</string><string>%s</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
 </dict></plist>
-""" % (py, script, cfg_path)
+""" % (user_xml, _xml(py), _xml(script), _xml(cfg_path))
         with io.open(plist, "w", encoding="utf-8") as f:
             f.write(body)
         run(["launchctl", "unload", plist], timeout=20)
@@ -3002,33 +3022,35 @@ def _write_exec(path, body):
     os.chmod(path, 0o755)
 
 
-def _install_openbsd(py, script, cfg_path):
+def _install_openbsd(py, script, cfg_path, user=""):
+    uline = ('daemon_user="%s"\n' % user) if (user and user != "root") else ""
     _write_exec("/etc/rc.d/monitor_agent", """#!/bin/ksh
 daemon="%s"
 daemon_flags="%s --config %s run"
-. /etc/rc.d/rc.subr
+%s. /etc/rc.d/rc.subr
 rc_bg=YES
 rc_reload=NO
 rc_cmd $1
-""" % (py, script, cfg_path))
+""" % (py, script, cfg_path, uline))
     run(["rcctl", "enable", "monitor_agent"], timeout=20)
     rc, out, err = run(["rcctl", "restart", "monitor_agent"], timeout=60)
     return rc == 0, (out or err).strip()[:300] or "已安装 rcctl 服务 monitor_agent"
 
 
-def _install_netbsd(py, script, cfg_path):
+def _install_netbsd(py, script, cfg_path, user=""):
+    uline = ('monitor_agent_user="%s"\n' % user) if (user and user != "root") else ""
     _write_exec("/etc/rc.d/monitor_agent", """#!/bin/sh
 # PROVIDE: monitor_agent
 # REQUIRE: NETWORKING
 $_rc_subr_loaded . /etc/rc.subr
 name="monitor_agent"
 rcvar=$name
+command_interpreter="%s"
 command="%s"
-command_args="%s --config %s run >>/var/log/monitor-agent.log 2>&1 &"
-procname="%s"
-load_rc_config $name
+command_args="--config %s run >>/var/log/monitor-agent.log 2>&1 &"
+%sload_rc_config $name
 run_rc_command "$1"
-""" % (py, script, cfg_path, py))
+""" % (py, script, cfg_path, uline))
     conf = read_file("/etc/rc.conf", 200000)
     if not re.search(r"^monitor_agent=", conf, re.M):
         with io.open("/etc/rc.conf", "a", encoding="utf-8") as f:
@@ -3045,10 +3067,11 @@ def _xml(v):
     return v.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _install_smf(py, script, cfg_path):
+def _install_smf(py, script, cfg_path, user=""):
     """Solaris / illumos：SMF 清单，duration=child（进程退出后由 SMF 自动拉起），日志在 /var/svc/log/。"""
     if not os.path.isdir(os.path.dirname(SMF_MANIFEST)):
         os.makedirs(os.path.dirname(SMF_MANIFEST))
+    ctx_xml = ('    <method_context><method_credential user="%s"/></method_context>\n' % _xml(user)) if (user and user != "root") else ""
     body = """<?xml version="1.0"?>
 <!DOCTYPE service_bundle SYSTEM "/usr/share/lib/xml/dtd/service_bundle.dtd.1">
 <service_bundle type="manifest" name="monitor-agent">
@@ -3058,7 +3081,7 @@ def _install_smf(py, script, cfg_path):
     <dependency name="network" grouping="require_all" restart_on="none" type="service">
       <service_fmri value="svc:/milestone/network:default"/>
     </dependency>
-    <exec_method type="method" name="start" exec="&quot;%s&quot; &quot;%s&quot; --config &quot;%s&quot; run" timeout_seconds="60"/>
+%s    <exec_method type="method" name="start" exec="&quot;%s&quot; &quot;%s&quot; --config &quot;%s&quot; run" timeout_seconds="60"/>
     <exec_method type="method" name="stop" exec=":kill" timeout_seconds="60"/>
     <property_group name="startd" type="framework">
       <propval name="duration" type="astring" value="child"/>
@@ -3066,7 +3089,7 @@ def _install_smf(py, script, cfg_path):
     <stability value="Unstable"/>
   </service>
 </service_bundle>
-""" % (_xml(py), _xml(script), _xml(cfg_path))
+""" % (ctx_xml, _xml(py), _xml(script), _xml(cfg_path))
     with io.open(SMF_MANIFEST, "w", encoding="utf-8") as f:
         f.write(body)
     rc, out, err = run(["/usr/sbin/svccfg", "import", SMF_MANIFEST], timeout=60)
@@ -3077,12 +3100,19 @@ def _install_smf(py, script, cfg_path):
     return rc == 0, (out or err).strip()[:300] or "已安装 SMF 服务 site/monitor-agent"
 
 
-def _install_aix(py, script, cfg_path):
+def _install_aix(py, script, cfg_path, user=""):
     """AIX（未实机验证）：注册为 SRC 子系统，异常退出自动重启；inittab 开机启动。"""
+    uid = "0"
+    if user and user != "root":
+        try:
+            import pwd
+            uid = str(pwd.getpwnam(user).pw_uid)
+        except Exception:
+            uid = "0"
     run(["/usr/bin/stopsrc", "-s", "monitor_agent"], timeout=30)
     run(["/usr/bin/rmssys", "-s", "monitor_agent"], timeout=30)
     rc, out, err = run(["/usr/bin/mkssys", "-s", "monitor_agent", "-p", py, "-a", "%s --config %s run" % (script, cfg_path),
-                        "-u", "0", "-S", "-n", "15", "-f", "9", "-R", "-o", "/var/log/monitor-agent.log",
+                        "-u", uid, "-S", "-n", "15", "-f", "9", "-R", "-o", "/var/log/monitor-agent.log",
                         "-e", "/var/log/monitor-agent.log"], timeout=30)
     if rc != 0:
         return False, (err or out).strip()[:300]
@@ -3168,7 +3198,7 @@ def _rm(path):
 # ------------------------------------------------------------------ 命令行
 def cmd_enroll(args):
     server = (args.server or "").strip().rstrip("/")
-    if not re.match(r"^https?://[A-Za-z0-9._:\[\]-]{3,200}$", server):
+    if not RE_URL.match(server):
         raise SystemExit("--server 需要完整地址，如 https://monitor.example.com")
     if not re.match(r"^agt_[A-Za-z0-9_-]{20,80}$", args.token or ""):
         raise SystemExit("--token 格式不正确，请从控制台“监控 Agent”页复制完整命令")
@@ -3179,11 +3209,12 @@ def cmd_enroll(args):
     proxy = (args.proxy or "").strip()
     if proxy and proxy != "direct" and not re.match(r"^https?://[^\s]{3,200}$", proxy):
         raise SystemExit("--proxy 需要完整地址，如 http://proxy.example.com:3128，或 direct 表示不走代理")
-    code, raw = 0, b""
+    code, raw, reached_base = 0, b"", ""
     for base in [server] + alts:                         # 注册时也按顺序尝试，哪个通用哪个
         code, raw = _http_json_request(base + "/api/agent/enroll", payload, timeout=30, insecure=args.insecure,
                                        ca_file=args.ca_file or "", proxy=proxy)
         if _reached(code):
+            reached_base = base
             break
     body = _json_or_text(raw)
     if code != 200:
@@ -3197,8 +3228,14 @@ def cmd_enroll(args):
            "state_dir": args.state_dir or default_state_dir(), "databases": []}
     if args.ca_file:
         cfg["ca_file"] = args.ca_file
-    if alts or body.get("server_urls"):
-        cfg["server_urls"] = [u for u in clean_urls(alts + list(body.get("server_urls") or [])) if u != server]
+    srv_alts = [u for u in clean_urls(body.get("server_urls") or []) if u != server]
+    local_alts = [u for u in alts if u not in srv_alts]
+    if local_alts:
+        cfg["local_server_urls"] = local_alts
+    if srv_alts:
+        cfg["server_urls"] = srv_alts
+    if reached_base and reached_base != server:
+        cfg["_active_url"] = reached_base
     if proxy:
         cfg["proxy"] = proxy
     save_config(cfg_path, cfg)
@@ -3221,6 +3258,7 @@ def cmd_enroll(args):
 def cmd_once(args):
     cfg = load_config(args.config)
     cfg["_path"] = args.config or default_config_path()
+    cfg["_no_bg"] = True
     data = collect(cfg)
     if not args.push:
         print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -3279,12 +3317,14 @@ def cmd_status(args):
     last = read_last(cfg)
     print("监控 Agent %s" % VERSION)
     print("  平台       %s" % cfg["server_url"])
-    if cfg.get("server_urls"):
-        print("  备用地址   %s" % "、".join(cfg["server_urls"]))
+    alts = [u for u in clean_urls(list(cfg.get("local_server_urls") or []) + list(cfg.get("server_urls") or []))
+            if u != (cfg.get("server_url") or "").rstrip("/")]
+    if alts:
+        print("  备用地址   %s" % "、".join(alts))
     if cfg.get("_active_url") and cfg["_active_url"] != cfg["server_url"]:
         print("  上次连通   %s" % cfg["_active_url"])
     if cfg.get("proxy"):
-        print("  代理       %s" % cfg["proxy"])
+        print("  代理       %s" % mask_url(cfg["proxy"]))
     print("  监控对象   %s" % cfg["agent_id"])
     print("  方式       %s，每 %d 秒" % ("平台拉取 :%d" % cfg.get("pull_port", 9100)
                                         if (cfg.get("mode") or "push") == "pull" else "主动推送", cfg.get("interval", 300)))
@@ -3324,10 +3364,14 @@ def utf8_stdio():
         enc = (getattr(s, "encoding", "") or "").lower().replace("-", "").replace("_", "")
         if enc == "utf8":
             continue
+        target_enc = s.encoding if (os.name == "nt" and s.encoding) else "utf-8"
         try:
-            new = io.TextIOWrapper(s.buffer, encoding=(s.encoding if os.name == "nt" and s.encoding else "utf-8"),
-                                   errors="replace", line_buffering=True)
-            setattr(sys, name, new)
+            if hasattr(s, "reconfigure"):
+                s.reconfigure(encoding=target_enc, errors="replace", line_buffering=True)
+                continue
+            s.flush()
+            raw = s.detach()
+            setattr(sys, name, io.TextIOWrapper(raw, encoding=target_enc, errors="replace", line_buffering=True))
         except Exception:  # noqa: BLE001
             pass
 

@@ -108,9 +108,14 @@ New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 $bases = @($Server) + @($ServerAlt -split "," | ForEach-Object { $_.Trim().TrimEnd("/") } | Where-Object { $_ -match "^https?://" })
 $iwrProxy = @{}
 if ($Proxy -and $Proxy -ne "direct") { $iwrProxy = @{ Proxy = $Proxy } }
+$TmpAgentPath = "$AgentPath.tmp"
 $old = [Net.ServicePointManager]::SecurityProtocol
+$oldProxy = [Net.WebRequest]::DefaultWebProxy
 try {
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  if ($Proxy -eq "direct") {
+    [Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+  }
   if ($Insecure) {
     if (-not ("TrustAllCerts" -as [type])) {
       Add-Type @"
@@ -128,7 +133,7 @@ public class TrustAllCerts : ICertificatePolicy {
     $url = "$b/agent/monitor_agent.py"
     Say "下载 Agent：$url"
     try {
-      Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $AgentPath -TimeoutSec 60 @iwrProxy
+      Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile $TmpAgentPath -TimeoutSec 60 @iwrProxy
       $got = $true; break
     } catch {
       $lastErr = $_.Exception.Message
@@ -137,14 +142,17 @@ public class TrustAllCerts : ICertificatePolicy {
   }
   if (-not $got) { throw $lastErr }
 } catch {
+  Remove-Item -Force $TmpAgentPath -ErrorAction SilentlyContinue
   Fail ("下载失败：" + $_.Exception.Message + "。请检查平台地址、代理、防火墙或证书；离线安装请把 monitor_agent.py 拷到 " + $AgentPath)
 } finally {
   [Net.ServicePointManager]::SecurityProtocol = $old
+  [Net.WebRequest]::DefaultWebProxy = $oldProxy
 }
 
-if ((Get-Item $AgentPath).Length -lt 5000) { Fail "下载的文件不完整，请重试" }
-& $py -m py_compile $AgentPath
-if ($LASTEXITCODE -ne 0) { Fail "Agent 程序无法运行，请确认 Python 版本为 3.6 及以上" }
+if ((Get-Item $TmpAgentPath).Length -lt 5000) { Remove-Item -Force $TmpAgentPath -ErrorAction SilentlyContinue; Fail "下载的文件不完整，请重试" }
+& $py -m py_compile $TmpAgentPath
+if ($LASTEXITCODE -ne 0) { Remove-Item -Force $TmpAgentPath -ErrorAction SilentlyContinue; Fail "Agent 程序无法运行，请确认 Python 版本为 3.6 及以上" }
+Move-Item -Force $TmpAgentPath $AgentPath
 
 $agentArgs = @($AgentPath, "--config", $ConfigPath, "enroll", "--server", $Server, "--token", $Token,
           "--mode", $Mode, "--pull-port", "$PullPort")

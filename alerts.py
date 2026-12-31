@@ -686,12 +686,16 @@ def run_notifications(now=None):
             current[("node:" + nid, "offline")] = {"key": "offline", "lv": "crit",
                                                    "t": "采集节点 %s 超过 %d 分钟未上报" % (nname, nodesmod.ONLINE_SECS // 60)}
         active_by_sid = {}
+        asleep = set()
         for (sid0, key0), st0 in state.items():
             active_by_sid.setdefault(sid0, {})[key0] = (st0["level"], st0["message"] or "")
         for sid, s in servers.items():
             thr = thresholds_for(alerts_cfg, sid)
             snap = latest.get(sid)
             raw = evaluate(s, snap, thr, now)
+            if any(a.get("key") == "asleep" for a in raw):
+                asleep.add(sid)
+                continue
             update_streaks(conn, sid, snap, raw)
             if not s.get("notify", 1):
                 continue
@@ -790,14 +794,14 @@ def run_notifications(now=None):
                              (a["lv"], a["t"], now if regular else st["last_notified"], ack_at,
                               "" if changed else st["ack_by"], "" if changed else st["ack_note"], escalated_at,
                               key[0], key[1]))
-        # 采集失败时拿不到指标：保留该服务器原有的指标告警，不能当作“已恢复”
+        # 采集失败或终端设备休眠时拿不到新指标：保留原有的指标告警，不能当作“已恢复”
         failing = {sid for sid, snap in latest.items() if snap and not snap.get("ok")}
         for key, st in state.items():
             if key in current:
                 continue
             if key[0].startswith("trace:"):
                 continue                              # Trace 告警由 traces.run_rules 自己评估与恢复
-            if key[0] in failing and key[1] != "offline" and key[0] in servers:
+            if (key[0] in failing or key[0] in asleep) and key[1] != "offline" and key[0] in servers:
                 continue
             if cloud_failed and str(key[0]).startswith("cloud:"):
                 continue

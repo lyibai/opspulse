@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -977,14 +978,12 @@ class Handler(BaseHTTPRequestHandler):
             data = hostagent.offline_package(self.agent_base_url())
             return self.send(200, data, "application/gzip", cache="no-cache", headers={
                 "Content-Disposition": 'attachment; filename="monitor-agent-offline.tar.gz"'})
-        if name.startswith("python/"):                       # 2.52.7: Mac 独立版 Python（文件较大，只在需要时下载）
+        if name.startswith("python/"):                       # 2.52.7: Mac 独立版 Python（文件较大，流式发送避免占内存）
             path = hostagent.runtime_path(name[len("python/"):])
             if not path:
                 raise HttpError(404, "not found")
-            with open(path, "rb") as f:
-                data = f.read()
             ctype = "text/plain; charset=utf-8" if path.endswith(".sha256") else "application/gzip"
-            return self.send(200, data, ctype, cache="no-cache")
+            return self.send_file(path, ctype, cache="no-cache")
         data = hostagent.agent_file(name)
         if data is None:
             raise HttpError(404, "not found")
@@ -1047,6 +1046,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, out)
 
     def hostagent_admin_post(self, u, path, data):
+        if u["role"] != "admin":
+            raise HttpError(403, "需要管理员权限")
         conn = mdb.connect()
         try:
             if path == "/api/admin/hostagent/tokens":
@@ -1142,6 +1143,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_file(self, path, ctype, cache="no-cache", headers=None):
+        size = os.path.getsize(path)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", cache)
+        headers = headers or {}
+        for k, v in SECURITY_HEADERS.items():
+            if k not in headers:
+                self.send_header(k, v)
+        for k, v in headers.items():
+            if v is not None:
+                self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            with open(path, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, 65536)
 
     def send_latest(self, u, sc):
         """2.50: overview data with a short per-scope cache and ETag (switch: 运行与智能 → 概览接口缓存)."""
