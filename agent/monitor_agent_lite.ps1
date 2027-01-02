@@ -268,17 +268,17 @@ function Invoke-PlatformPost([hashtable]$cfg, [string]$path, [hashtable]$payload
 function Get-WinObj([string]$className, [string]$filter = "") {
   if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
     try {
-      if ($filter) { return @(Get-CimInstance -ClassName $className -Filter $filter -ErrorAction Stop) }
-      return @(Get-CimInstance -ClassName $className -ErrorAction Stop)
+      $rows = if ($filter) { Get-CimInstance -ClassName $className -Filter $filter -ErrorAction Stop } else { Get-CimInstance -ClassName $className -ErrorAction Stop }
+      return ,([object[]]@($rows | Where-Object { $null -ne $_ }))
     } catch { }
   }
   if (Get-Command Get-WmiObject -ErrorAction SilentlyContinue) {
     try {
-      if ($filter) { return @(Get-WmiObject -Class $className -Filter $filter -ErrorAction Stop) }
-      return @(Get-WmiObject -Class $className -ErrorAction Stop)
+      $rows = if ($filter) { Get-WmiObject -Class $className -Filter $filter -ErrorAction Stop } else { Get-WmiObject -Class $className -ErrorAction Stop }
+      return ,([object[]]@($rows | Where-Object { $null -ne $_ }))
     } catch { }
   }
-  return @()
+  return ,([object[]]@())
 }
 
 function Get-PrimaryIp {
