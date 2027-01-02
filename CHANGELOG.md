@@ -3,6 +3,19 @@
 Versions are released together for the three actively maintained product lines: Standard (branch `main`), Scale 1000 (`scale-1000`) and Scale 5000 (`scale-5000`). From 2.30.1 they share one release number; `release/1.6` remains a legacy branch. Dates are DD/MM/YYYY.
 三条在维护的产品线同时发布：标准版（`main`）、千台版（`scale-1000`）、五千台版（`scale-5000`）。从 2.30.1 起共用同一发布号；`release/1.6` 保留为历史分支。日期格式 DD/MM/YYYY。
 
+## 2.52.9 — 02/01/2027
+
+- Platform update notice: open console tabs poll `/api/version` every 5 minutes and on tab focus (`visibilitychange`), showing a dismissible banner (`#verBar`) with a reload button when the server version changes.
+  平台版本更新提示：已打开的页面每 5 分钟及切回标签页时检查 `/api/version`，检测到版本变化后显示可关闭提示条（`#verBar`）与“立即刷新”按钮。
+- Agent upgrade flow: console and `/api/admin/servers` now mark outdated and lite agents (`outdated`, `lite`, `outdated_count`) with upgrade badges and in-place upgrade commands (`--upgrade` / `-Upgrade` / `-Upgrade -Lite`); `.ps1` downloads return the actual filename in `Content-Disposition`.
+  旧版 Agent 标记与原地升级：页面与接口标出 `outdated`、`lite`、`outdated_count` 与“可升级”徽章，并提供原地升级命令（`--upgrade` / `-Upgrade` / `-Upgrade -Lite`）；`.ps1` 下载响应头按实际文件名返回。
+- Windows compatibility & lite agent: added pure PowerShell 3.0+ `agent/monitor_agent_lite.ps1` (`2.52.9-lite`, push only, no Python, no `Add-Type`, CIM with WMI fallback, TLS 1.2) covering Windows 7 SP1 (WMF 3.0 + KB3140245), Server 2008 R2 / 2012 R2 / 2016, Windows 10/11 and Server 2019–2025; updated standard Windows agent CPU time and device-type detection; added Windows CI (`windows-2022`, `windows-latest`) and concurrency cancellation to `agent-platforms`.
+  Windows 兼容与低配版 Agent：新增纯 PowerShell 3.0+ 低配版 `agent/monitor_agent_lite.ps1`（`2.52.9-lite`，仅主动推送、无 Python、无 `Add-Type`、CIM 优先 WMI 回退、TLS 1.2），覆盖 Windows 7 SP1（需 WMF 3.0 + KB3140245）、Server 2008 R2 / 2012 R2 / 2016、Win10/Win11 与 Server 2019–2025；补齐标准版 Windows CPU 时间与设备类型识别；`agent-platforms` 新增 Windows 实机矩阵与 `concurrency` 取消旧排队。
+- AI assistant diagnostics: added 5 read-only diagnostic tools (`agent_overview`, `platform_health`, `server_trend`, `cert_expiry`, and admin-only redacted `audit_recent`), expanded `PS_READ_VERBS` (`group-`, `resolve-dnsname`), updated `RULES`, added the Windows matrix and `troubleshoot` section to `guide.py`, and synced `static/ai.js` tool labels with 3 bilingual quick prompts.
+  AI 助手诊断升级：新增 5 个只读诊断工具（`agent_overview`、`platform_health`、`server_trend`、`cert_expiry` 与仅管理员且脱敏的 `audit_recent`），扩展 `PS_READ_VERBS`（`group-`、`resolve-dnsname`），升级 `RULES`，补充 `guide.py` Windows 兼容矩阵与 `troubleshoot` 章节，同步 `static/ai.js` 工具中文标签与 3 个中英快捷提问。
+- No database schema or setting changes.
+  无数据库结构或设置项变更。
+
 ## 2.52.8 — 01/01/2027
 
 - Security: `POST /api/admin/hostagent/*` now enforces administrator privileges and rejects non-admin accounts with HTTP 403 (tokens, fallback reporting addresses, device overrides and agent revoke/delete).
