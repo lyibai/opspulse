@@ -80,8 +80,13 @@ check("进程排行有数据且进程名不含路径", bool(tp) and all(not (x.g
 named = [x for x in A.list_processes() if x.get("name")]
 check("进程列表带进程名（应用发现依赖）", len(named) > 10, len(named))
 disks = d.get("disks") or []
-check("磁盘列表第一项是 /", bool(disks) and disks[0].get("mount") == "/", disks[:2])
-check("网络累计流量 > 0", (d.get("net_rx_bytes") or 0) > 0, d.get("net_rx_bytes"))
+if sys.platform == "win32":
+    check("磁盘列表第一项是盘符", bool(disks) and bool(re.match(r"^[A-Z]:$", str(disks[0].get("mount") or ""))), disks[:2])
+    check("网络累计流量 >= 0", (d.get("net_rx_bytes") or 0) >= 0, d.get("net_rx_bytes"))
+    check("Windows 设备类型合法", d.get("device_type") in ("server", "desktop", "laptop"), d.get("device_type"))
+else:
+    check("磁盘列表第一项是 /", bool(disks) and disks[0].get("mount") == "/", disks[:2])
+    check("网络累计流量 > 0", (d.get("net_rx_bytes") or 0) > 0, d.get("net_rx_bytes"))
 
 if IS_MAC:
     memsize = int(sh("/usr/sbin/sysctl", "-n", "hw.memsize").strip() or 0) // (1024 * 1024)

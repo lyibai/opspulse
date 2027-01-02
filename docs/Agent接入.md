@@ -73,9 +73,21 @@ curl -fsSL https://monitor.example.com/agent/install.sh | sh -s -- \
   --server https://monitor.example.com --token agt_xxxxxxxx --mode pull
 ```
 
-### 3.2 Windows Server
+### 3.2 Windows（标准版与纯 PowerShell 低配版）
 
-在管理员 PowerShell 中：
+Windows 兼容矩阵：
+
+| 系统 | 免装 OpenSSH | 标准版 Agent（Python 3.6+） | 低配版 Agent（`-Lite`，纯 PowerShell 3.0+） |
+|---|---|---|---|
+| Windows Server 2019 / 2022 / 2025 | 支持（系统自带） | 支持（完整指标、push / pull） | 支持（基础指标、仅 push） |
+| Windows Server 2016 | 需手动安装 OpenSSH | 支持（完整指标、push / pull） | 支持（基础指标、仅 push） |
+| Windows Server 2012 / 2012 R2 | 不自带 OpenSSH | 需先装 Python 3.6+ | 支持（免 Python、仅 push） |
+| Windows Server 2008 R2 / Windows 7 SP1 | 不支持 | 不建议（Python 兼容受限） | 需 SP1 + WMF 3.0+ + KB3140245（免 Python、仅 push） |
+| Windows 10 / 11（台式机 / 笔记本） | 需手动启用 | 支持（自动识别终端设备） | 支持（免 Python、自动识别终端设备） |
+
+在管理员 PowerShell 中运行：
+
+**标准版**（需要 Python 3.6+，安装时勾选 Add Python to PATH；采集服务、端口、应用与数据库等完整指标）：
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
@@ -84,19 +96,42 @@ iwr "$s/agent/install.ps1" -UseBasicParsing -OutFile "$env:TEMP\monitor-agent-in
 powershell -ExecutionPolicy Bypass -File "$env:TEMP\monitor-agent-install.ps1" -Server $s -Token $t
 ```
 
-需要 Python 3.6+（安装时勾选 Add Python to PATH）。脚本创建开机计划任务 `MonitorAgent`，以 SYSTEM 运行；
-程序与配置在 `C:\ProgramData\MonitorAgent`，只有 SYSTEM 和管理员可读。
+**低配版**（无需 Python，不调用 C# 编译器；优先 CIM 采集、失败回退 WMI；强制 TLS 1.2；仅主动推送；采集 CPU、内存/页面文件、磁盘、网络、TCP 连接数、开机时长、进程数、Top 10 进程和设备类型）：
 
-第一行为旧版 Windows（Windows Server 2016、未更新的 Windows 10）启用 TLS 1.2，否则下载会报“无法创建 SSL/TLS 安全通道”。
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+$s='https://monitor.example.com'; $t='agt_xxxxxxxx'
+iwr "$s/agent/install.ps1" -UseBasicParsing -OutFile "$env:TEMP\monitor-agent-install.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\monitor-agent-install.ps1" -Server $s -Token $t -Lite
+```
+
+脚本创建开机计划任务 `MonitorAgent`，以 SYSTEM 运行；程序与配置在 `C:\ProgramData\MonitorAgent`，只有 SYSTEM 和管理员可读。
+
+第一行为旧版 Windows（Windows Server 2012 R2 / 2016、未更新的 Windows 10）启用 TLS 1.2，否则下载会报“无法创建 SSL/TLS 安全通道”。
 控制台生成的命令已包含这一行，整段复制粘贴即可。
+
+**原地升级**（保留现有配置、密钥和本地暂存，无需重新生成接入令牌）：
+
+```bash
+# Linux / macOS / BSD / Solaris / AIX
+curl -fsSL https://monitor.example.com/agent/install.sh | sh -s -- --server https://monitor.example.com --upgrade
+```
+
+```powershell
+# Windows（标准版；低配版末尾再加 -Lite）
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+$s='https://monitor.example.com'
+iwr "$s/agent/install.ps1" -UseBasicParsing -OutFile "$env:TEMP\monitor-agent-install.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\monitor-agent-install.ps1" -Server $s -Upgrade
+```
 
 常见问题：
 
 | 现象 | 处理 |
 |---|---|
 | 提示“请以管理员身份打开 PowerShell” | 右键“Windows PowerShell”选择“以管理员身份运行”后重新粘贴 |
-| 提示“没有找到 Python 3.6 及以上” | 从 python.org 安装 Python，安装时勾选 Add Python to PATH，关闭并重新打开 PowerShell；或加 `-Python C:\路径\python.exe` |
-| 下载失败：无法创建 SSL/TLS 安全通道 | 确认整段命令都已粘贴（包括第一行） |
+| 提示“没有找到 Python 3.6 及以上” | 从 python.org 安装 Python（勾选 Add Python to PATH）或加 `-Python` 指定路径；老旧设备或不想装 Python 时改加 `-Lite` |
+| 下载失败：无法创建 SSL/TLS 安全通道 | 确认整段命令都已粘贴（包括第一行）；Win7 / 2008 R2 确认已装 KB3140245 |
 | 平台使用自签证书 | 末尾加 `-Insecure`（仅临时使用） |
 
 ### 3.3 离线安装

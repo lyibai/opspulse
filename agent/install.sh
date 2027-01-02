@@ -19,6 +19,7 @@
 #   --server-alt 地址    备用上报地址（可多次指定或逗号分隔），主地址不通时自动改用，如内网平台 + 公网入口
 #   --proxy 地址         通过 HTTP 代理访问平台，如 http://proxy:3128；direct = 不走代理
 #   --no-service         只安装和注册，不装开机服务
+#   --upgrade            原地升级已安装的 Agent 程序（保留配置与本地暂存，无需 --token）
 #   --uninstall          停止并删除 Agent（保留配置；加 --purge 一并删除）
 #
 # 脚本只用 POSIX sh 和系统自带命令，不经过 shell 执行远端内容，不会记录令牌。
@@ -36,6 +37,7 @@ PYTHON=""
 INSECURE="0"
 CA_FILE=""
 NO_SERVICE="0"
+UPGRADE="0"
 UNINSTALL="0"
 PURGE="0"
 OFFLINE_DIR=""
@@ -78,6 +80,7 @@ while [ $# -gt 0 ]; do
     --source) need_value "$@"; SOURCE="$2"; shift 2 ;;
     --insecure) INSECURE="1"; shift ;;
     --no-service) NO_SERVICE="1"; shift ;;
+    --upgrade) UPGRADE="1"; shift ;;
     --uninstall) UNINSTALL="1"; shift ;;
     --purge) PURGE="1"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -274,11 +277,83 @@ if [ "$UNINSTALL" = "1" ]; then
   exit 0
 fi
 
+restart_service() {
+  if [ -f /etc/systemd/system/monitor-agent.service ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl restart monitor-agent >/dev/null 2>&1 || return 1
+    say "  已重启 systemd 服务 monitor-agent"
+  elif [ -f /etc/init.d/monitor-agent ] && command -v rc-service >/dev/null 2>&1; then
+    rc-service monitor-agent restart >/dev/null 2>&1 || return 1
+    say "  已重启 OpenRC 服务 monitor-agent"
+  elif [ -f /Library/LaunchDaemons/com.monitor.agent.plist ]; then
+    launchctl unload /Library/LaunchDaemons/com.monitor.agent.plist >/dev/null 2>&1 || true
+    launchctl load /Library/LaunchDaemons/com.monitor.agent.plist >/dev/null 2>&1 || return 1
+    say "  已重启 launchd 服务 com.monitor.agent"
+  elif [ -f /usr/local/etc/rc.d/monitor_agent ] && command -v service >/dev/null 2>&1; then
+    service monitor_agent restart >/dev/null 2>&1 || return 1
+    say "  已重启 FreeBSD 服务 monitor_agent"
+  elif [ -f /etc/rc.d/monitor_agent ]; then
+    if command -v rcctl >/dev/null 2>&1; then
+      rcctl restart monitor_agent >/dev/null 2>&1 || return 1
+      say "  已重启 OpenBSD 服务 monitor_agent"
+    else
+      /etc/rc.d/monitor_agent restart >/dev/null 2>&1 || return 1
+      say "  已重启 NetBSD 服务 monitor_agent"
+    fi
+  elif [ -f /var/svc/manifest/site/monitor-agent.xml ]; then
+    /usr/sbin/svcadm restart svc:/site/monitor-agent:default >/dev/null 2>&1 || return 1
+    say "  已重启 SMF 服务 svc:/site/monitor-agent:default"
+  elif command -v lssrc >/dev/null 2>&1 && lssrc -s monitor_agent >/dev/null 2>&1; then
+    /usr/bin/stopsrc -s monitor_agent >/dev/null 2>&1 || true
+    /usr/bin/startsrc -s monitor_agent >/dev/null 2>&1 || return 1
+    say "  已重启 AIX SRC 子系统 monitor_agent"
+  else
+    say "  未检测到已安装的开机服务，请按原启动方式重启 Agent"
+  fi
+}
+
 [ -n "$SERVER" ] || die "请用 --server 指定监控平台地址，如 https://monitor.example.com"
 case "$SERVER" in
   http://*|https://*) ;;
   *) die "--server 需要以 http:// 或 https:// 开头" ;;
 esac
+
+if [ "$UPGRADE" = "1" ]; then
+  [ -f "$CONFIG" ] || die "未找到已有配置文件 ${CONFIG}，请先执行正常安装"
+  PY=$(find_python) || PY=$(bundled_python) || die "没有找到 Python 3.6 及以上，请用 --python 指定路径"
+  say "使用 Python：${PY}（$("$PY" -c 'import platform; print(platform.python_version())')）"
+  TMP=$(mktemp -d 2>/dev/null || mktemp -d -t monitor-agent 2>/dev/null || { d="/tmp/monitor-agent.$$"; mkdir -m 700 "$d" && echo "$d"; })
+  trap 'rm -rf "$TMP"' EXIT INT TERM
+  SRC="$TMP/monitor_agent.py"
+  if [ -n "$OFFLINE_DIR" ]; then
+    [ -f "$OFFLINE_DIR/monitor_agent.py" ] || die "离线目录里没有 monitor_agent.py：$OFFLINE_DIR"
+    cp "$OFFLINE_DIR/monitor_agent.py" "$SRC"
+  elif [ -n "$SOURCE" ] && [ -f "$SOURCE" ]; then
+    cp "$SOURCE" "$SRC"
+  else
+    GOT=""
+    OLD_IFS="$IFS"; IFS=","
+    for base in $SERVER $SERVER_ALT; do
+      IFS="$OLD_IFS"
+      base=$(trim_url "$base")
+      [ -n "$base" ] || continue
+      say "下载新版 Agent：$base/agent/monitor_agent.py"
+      if dl "$base/agent/monitor_agent.py" "$SRC"; then GOT="1"; break; fi
+      say "  $base 不可用，尝试下一个地址"
+    done
+    IFS="$OLD_IFS"
+    [ -n "$GOT" ] || die "所有平台地址都无法下载 Agent，请检查网络、代理或防火墙"
+  fi
+  grep -q "MONITOR_AGENT" "$SRC" 2>/dev/null || grep -q "服务器监控 Agent" "$SRC" 2>/dev/null || die "获取的文件不像是 Agent 程序，请检查平台地址或安装来源"
+  "$PY" -m py_compile "$SRC" || die "Agent 程序无法运行（Python 版本过低或文件损坏）"
+  mkdir -p "$PROGRAM_DIR"
+  cp "$SRC" "$PROGRAM_DIR/monitor_agent.py"
+  chmod 755 "$PROGRAM_DIR/monitor_agent.py"
+  NEW_VER=$("$PY" -c 'import re,sys; m=re.search(r"^VERSION\s*=\s*\"([^\"]+)\"", open(sys.argv[1], encoding="utf-8").read(), re.M); print(m.group(1) if m else "?")' "$PROGRAM_DIR/monitor_agent.py" 2>/dev/null || echo "?")
+  restart_service || say "  服务重启返回异常，请手动检查状态"
+  say "升级完成（版本 ${NEW_VER}），配置 $CONFIG 与本地暂存已保留。"
+  exit 0
+fi
+
 [ -n "$TOKEN" ] || die "请用 --token 指定接入令牌（在控制台“监控 Agent”页生成）"
 case "$MODE" in push|pull) ;; *) die "--mode 只能是 push 或 pull" ;; esac
 

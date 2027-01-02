@@ -320,6 +320,8 @@ Use a normal account; grant sudo rights only for service control and security fi
 
 ### 7.2 Windows Server (elevated PowerShell; OpenSSH is built into 2019 and later)
 
+> For older Windows Server releases (2016 / 2012 R2 / 2008 R2) and Windows 7 / 10 without built-in OpenSSH, use the Monitoring Agent instead: standard edition requires Python 3.6+, while the `-Lite` edition runs in pure PowerShell 3.0+ with no Python required (push mode only; Win7 SP1 / 2008 R2 require WMF 3.0+ and KB3140245). See `docs/Agent接入.md` (in Chinese).
+
 ```powershell
 Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
 Start-Service sshd

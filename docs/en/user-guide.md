@@ -200,6 +200,8 @@ For servers where SSH or a read-only account is not an option, install the Monit
 3. Choose the mode: **push** (the agent reports over HTTPS, buffers locally and resends after an outage) or **pull** (for servers that cannot connect out, the platform fetches once per collection cycle; use it only on trusted networks or VPNs and restrict the source address on the firewall).
 4. On registration the agent appears under "Monitored objects" and behaves like any other server; no report for more than 2 collection cycles shows it offline and raises an alert. Laptops and desktops are treated as endpoints: while they are not reporting they show as "Asleep", and an offline alert is raised only after the period set in "Runtime & intelligence" (72 hours by default); the "Device type" column lets you set the type by hand.
 5. If the platform is on the office network and devices leave it, add a public entry point under "Agent reporting addresses" as a fallback address; agents switch to it when the primary address cannot be reached.
+6. For older Windows releases or Windows 10 hosts without Python 3.6+, append `-Lite` to the Windows install command for the pure PowerShell 3.0+ lite edition (push only; collects CPU, memory, disk, network, uptime, top processes and device type; Win7 / 2008 R2 need SP1, WMF 3.0+ and KB3140245).
+7. Agents running an older version show "Update available"; upgrade in place without a new token while keeping config, keys and buffered data (`--upgrade` on Linux/macOS/BSD; `-Upgrade` on Windows, plus `-Lite` for lite).
 
 Revoke an active agent's key before deleting it; deleting the monitored object removes the agent record and token too. See [the agent documentation](../Agent接入.md) (in Chinese) for details.
 

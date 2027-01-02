@@ -384,12 +384,26 @@ def parse_vmstat_idle(text):
     return round(max(0.0, min(100.0, 100.0 - float(last[head.index("id") + off]))), 1)
 
 
+def _win_cpu_times():
+    class FT(ctypes.Structure):
+        _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+    idle, kern, user = FT(), FT(), FT()
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+        raise OSError("GetSystemTimes failed")
+    i = (idle.high << 32) | idle.low
+    k = (kern.high << 32) | kern.low
+    u = (user.high << 32) | user.low
+    return k + u, i
+
+
 def cpu_times():
     """累计 CPU 节拍 (总数, 空闲)；平台据此计算两次上报之间的平均使用率。不支持的系统抛异常。"""
     if IS_LINUX:
         return _linux_cpu_times()
     if IS_MAC:
         return _mac_cpu_times()
+    if IS_WIN:
+        return _win_cpu_times()
     if IS_BSD:
         rc, out, _ = run([which("sysctl") or "/sbin/sysctl", "-n", "kern.cp_time"], timeout=6)
         return parse_cp_time(out if rc == 0 else "")
@@ -2215,6 +2229,24 @@ def device_type():
     if IS_MAC:
         rc, out, _ = run(["/usr/bin/pmset", "-g", "batt"], timeout=6)
         return "laptop" if parse_pmset_batt(out) else "desktop"
+    if IS_WIN:
+        try:
+            reg = which("reg")
+            if reg:
+                rc, out, _ = run([reg, "query", r"HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions",
+                                  "/v", "ProductType"], timeout=6)
+                if rc == 0 and re.search(r"\bWINNT\b", out or "", re.I):
+                    class SPS(ctypes.Structure):
+                        _fields_ = [("ACLineStatus", ctypes.c_byte), ("BatteryFlag", ctypes.c_byte),
+                                    ("BatteryLifePercent", ctypes.c_byte), ("SystemStatusFlag", ctypes.c_byte),
+                                    ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+                    sps = SPS()
+                    if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
+                        flag = sps.BatteryFlag & 0xFF
+                        return "laptop" if flag not in (128, 255) else "desktop"
+                    return "desktop"
+        except Exception:
+            pass
     return "server"
 
 

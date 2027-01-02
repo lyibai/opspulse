@@ -154,6 +154,8 @@ body.side-collapsed .nav-chev{display:none}
 .menu-btn{display:none;background:none;border:1px solid var(--border2);border-radius:7px;width:34px;height:34px;cursor:pointer}
 .content{padding:20px 24px 48px;max-width:1600px;width:100%}
 .err-bar{background:rgba(248,81,73,.1);border:1px solid rgba(248,81,73,.35);color:#ffb3ad;border-radius:8px;padding:9px 12px;font-size:12.5px;margin-bottom:16px}
+.ver-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(88,166,255,.1);border:1px solid rgba(88,166,255,.35);color:var(--text);border-radius:8px;padding:9px 12px;font-size:12.5px;margin-bottom:16px}
+.ver-bar .ver-acts{margin-left:auto;display:flex;gap:8px;align-items:center}
 
 /* ---------- 区块 ---------- */
 .section{margin-bottom:22px}

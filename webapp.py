@@ -914,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "not found")
         headers = {}
         if name.endswith(".ps1"):
-            headers["Content-Disposition"] = 'inline; filename="install.ps1"'
+            headers["Content-Disposition"] = 'inline; filename="%s"' % name
         return self.send(200, data, "text/plain; charset=utf-8", headers=headers, cache="no-cache")
 
     def agent_enroll(self):
@@ -5140,6 +5140,8 @@ class Handler(BaseHTTPRequestHandler):
                 a["endpoint"] = hostagent.is_endpoint(a.pop("device_type") or "", a.pop("device_override") or "")
                 a["asleep"] = bool(a["endpoint"] and not a["online"] and a["last_seen"] and not a["revoked"]
                                    and now - a["last_seen"] <= tuning.endpoint_offline_after())
+                a["lite"] = hostagent.is_lite(a.get("agent_version"))
+                a["outdated"] = (not a["revoked"]) and hostagent.is_outdated(a.get("agent_version"))
                 a["ago"] = (now - a["last_seen"]) if a["last_seen"] else None
                 agents[a["server_id"]] = a
             tenant_opts = tenants.options(conn) if sc.platform_admin else []
