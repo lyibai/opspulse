@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$SCRIPT:AGENT_VERSION = "2.52.8-lite"
+$SCRIPT:AGENT_VERSION = "2.52.9-lite"
 $SCRIPT:MIN_INTERVAL = 60
 $SCRIPT:MAX_INTERVAL = 3600
 $SCRIPT:MAX_SPOOL = 50
