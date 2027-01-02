@@ -145,6 +145,7 @@ html[data-theme="light"] .tstat .s{color:var(--muted)}
 html[data-theme="light"] .trend-chart{background:rgba(255,255,255,.58);border:1px solid var(--border);border-radius:10px}
 html[data-theme="light"] .callout{background:rgba(47,116,224,.09);border:1px solid rgba(47,116,224,.26);border-radius:9px;color:var(--text2)}
 html[data-theme="light"] .callout.warn{background:rgba(207,125,9,.1);border-color:rgba(207,125,9,.3)}
+html[data-theme="light"] .ver-bar{background:rgba(47,116,224,.09);border-color:rgba(47,116,224,.3);color:var(--text)}
 html[data-theme="light"] .step{background:rgba(255,255,255,.58);border:1px solid var(--border);border-radius:9px}
 html[data-theme="light"] .step.ok .ic{color:var(--ok)}
 html[data-theme="light"] .step.fail .ic{color:var(--err)}

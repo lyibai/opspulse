@@ -177,7 +177,7 @@ function connCell(s){
     const st = !a.id ? '<span class="badge warn">未接入</span>' : a.revoked ? '<span class="badge err">已吊销</span>'
       : a.online ? '<span class="badge ok">在线</span>' : a.asleep ? '<span class="badge muted">休眠中</span>' : '<span class="badge err">未上报</span>';
     return `${st} <span class="badge">${a.endpoint ? '终端设备' : 'Agent'}</span> <span class="mono">${esc(a.ip || s.host || '')}</span>
-      <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · <span>平台拉取</span>' : ' · <span>主动推送</span>'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.ago != null ? ' · <span>上次上报：' + M.fmtAgo(a.ago) + '</span>' : ''}</span>`;
+      <span class="sub">${esc(a.os || '')}${a.mode === 'pull' ? ' · <span>平台拉取</span>' : ' · <span>主动推送</span>'}${a.agent_version ? ' · ' + esc(a.agent_version) : ''}${a.lite ? ' <span class="badge muted">低配版</span>' : ''}${a.outdated ? ' <span class="badge warn">可升级</span>' : ''}${a.ago != null ? ' · <span>上次上报：' + M.fmtAgo(a.ago) + '</span>' : ''}</span>`;
   }
   if(s.conn_type === 'device' && (s.snmp || {}).db && s.snmp.db.engine){
     const sn = s.snmp, db = sn.db, probe = sn.probe ? S.list.find(x=>x.id === sn.probe) : null;
@@ -1150,7 +1150,8 @@ function agentCommandHtml(r){
     <div class="btn-group"><button class="btn sm" type="button" data-copy="${id}">复制</button></div></div>`;
   return `<div class="callout warn">安装令牌只显示这一次。Agent 注册成功后，这台对象自动改为 Agent 接入，名称、分组、阈值、历史数据都保留。</div>
     ${block('Linux / macOS / BSD（用 root 执行）', c.linux, 'agCmdLinux')}
-    ${block('Windows（管理员 PowerShell）', c.windows, 'agCmdWin')}
+    ${block('Windows 标准版（需 Python 3.6+，管理员 PowerShell）', c.windows, 'agCmdWin')}
+    ${block('Windows 低配版（无需 Python，仅主动推送）', c.windows_lite, 'agCmdWinLite')}
     ${block('离线安装（目标服务器不能上外网）', c.offline, 'agCmdOff')}`;
 }
 function wireAgentCopy(box){
@@ -3214,10 +3215,11 @@ function haRender(){
     <td data-l="服务器"><b>${esc(a.server_name || a.name || a.server_id)}</b><span class="sub mono">${esc(a.server_id)}</span></td>
     <td data-l="系统">${esc(a.os || '-')}<span class="sub">${esc(a.arch || '')}${a.kernel ? ' · ' + esc(a.kernel) : ''}</span></td>
     <td data-l="设备类型">${haDevice(a)}</td>
-    <td data-l="版本">${esc(a.agent_version || '-')}</td>
+    <td data-l="版本">${esc(a.agent_version || '-')}${a.lite ? ' <span class="badge muted">低配版</span>' : ''}${a.outdated ? ` <span class="badge warn" title="平台最新 Agent 版本为 ${esc(r.version || '')}">可升级</span>` : ''}</td>
     <td data-l="地址">${esc(a.ip || '-')}</td>
     <td data-l="最近上报">${a.last_seen ? M.fmtFull(a.last_seen) : '从未'}<span class="sub">${a.ago != null ? M.fmtAgo(a.ago) : ''}${a.reports ? ' · <span>共 ' + a.reports + ' 次</span>' : ''}</span></td>
     <td class="actions"><div class="btn-group" style="justify-content:flex-end">
+      ${a.outdated && !a.revoked ? `<button class="btn sm" type="button" data-upgrade="${esc(a.id)}">升级</button>` : ''}
       <button class="btn sm" type="button" data-open="${esc(a.server_id)}">监控对象</button>
       ${a.server_enabled === 0 ? '<span class="badge muted">已停用</span>' : ''}
       ${a.revoked ? `<button class="btn sm ghost danger" type="button" data-agent-del="${esc(a.id)}">删除</button>` : `<button class="btn sm danger" type="button" data-agent="${esc(a.id)}">吊销密钥</button>`}
@@ -3237,7 +3239,8 @@ function haRender(){
           生成令牌时会直接给出填好令牌的完整命令。</p>
         ${haCmd('Linux / FreeBSD / macOS · 主动上报（推荐）', 'linux', '<令牌>')}
         ${haCmd('Linux / FreeBSD / macOS · 平台拉取（Agent 监听 9100）', 'linux_pull', '<令牌>')}
-        ${haCmd('Windows Server 2016 及以上 · 管理员 PowerShell', 'windows', '<令牌>')}
+        ${haCmd('Windows 标准版（需 Python 3.6+）· 管理员 PowerShell', 'windows', '<令牌>')}
+        ${haCmd('Windows 低配版 · 无需 Python（Win7 / 2008 R2 / 2012 R2 / 2016 / Win10）', 'windows_lite', '<令牌>')}
         <details class="dev-more"><summary>离线安装（服务器不能访问外网）</summary>
           <pre class="mono db-example">${esc((HAU.install.offline || '').replace(/__TOKEN__/g, '<令牌>'))}</pre></details>
         <div class="callout" style="margin-top:10px">Agent 只读采集，不需要给平台开 SSH 账号或数据库只读账号；采集结果用 HTTPS 上报（失败时本地暂存、恢复后补发）。
@@ -3271,7 +3274,7 @@ function haRender(){
         ${['arm64','x86_64'].map(k=>{ const m=(r.mac_python||{})[k]||{}; return `<div style="margin:4px 0"><span style="display:inline-block;min-width:90px">${k==='arm64'?'Apple 芯片':'Intel 芯片'}</span> ${m.ready?`<span class="badge ok">已就绪</span> <span class="mono">Python ${esc(m.python||'')}</span>`:'<span class="badge muted">未准备</span>'}</div>`; }).join('')}
         <p class="hint">Mac 上没有 Python 3.6 及以上（未安装命令行工具）时，安装脚本自动从平台下载独立版 Python。准备方法：在平台服务器的程序目录运行 <span class="mono">python3 tools/fetch_agent_python.py</span>（需要能访问 github.com；不能访问时见该工具的离线导入说明）。</p>
       </div></div>
-    <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span></div>
+    <div class="section"><div class="section-head"><h2>已接入的 Agent</h2><span class="badge muted">${(r.agents || []).length}</span>${r.outdated_count ? ` <span class="badge warn">${Number(r.outdated_count)} 台可升级</span>` : ''}</div>
       <div class="panel table-wrap"><table class="tbl stack">
         <thead><tr><th>状态</th><th>服务器</th><th>系统</th><th>设备类型</th><th>版本</th><th>地址</th><th>最近上报</th><th class="actions">操作</th></tr></thead>
         <tbody>${agentRows || '<tr><td colspan="8" class="empty">还没有 Agent 接入。生成接入令牌并安装后，这里会自动出现。</td></tr>'}</tbody></table></div>
@@ -3309,9 +3312,29 @@ function haRender(){
     if(!await M.confirmDlg('删除 Agent 记录', '删除后该 Agent 接入记录将被移除，不影响监控对象和历史数据；需要重新接入时请生成新令牌并重新安装。', '删除', true)) return;
     if(await guard(()=>M.api('/api/admin/hostagent/agents/' + b.dataset.agentDel + '/delete', {}))){ M.toast('已删除'); haLoad(); }
   }));
+  HAU.el.querySelectorAll('[data-upgrade]').forEach(b=>b.addEventListener('click', ()=>{
+    const a = (r.agents || []).find(x=>x.id === b.dataset.upgrade);
+    if(a) haShowUpgrade(a);
+  }));
   HAU.el.querySelectorAll('[data-open]').forEach(b=>b.addEventListener('click', ()=>{
     location.hash = '#/servers?edit=' + encodeURIComponent(b.dataset.open);
   }));
+}
+function haShowUpgrade(a){
+  const r = HAU.data || {}, inst = HAU.install || {};
+  const isWin = a.lite || /windows/i.test(a.os || '');
+  const key = isWin ? (a.lite ? 'upgrade_windows_lite' : 'upgrade_windows') : 'upgrade_linux';
+  const cmd = inst[key] || '';
+  const target = (r.version || '') + (a.lite ? '-lite' : '');
+  const d = M.dialog({title:'升级 Agent', wide:true, html:`
+    <p style="font-size:13px">对象：<b>${esc(a.server_name || a.name || a.server_id)}</b> · 当前版本 <span class="mono">${esc(a.agent_version || '-')}</span> → 最新版本 <span class="mono">${esc(target)}</span></p>
+    <p class="hint">原地升级会保留现有配置文件、密钥和本地暂存，不需要重新生成接入令牌。请在目标服务器上${isWin ? '以管理员 PowerShell ' : '以 root '}执行：</p>
+    <div class="field"><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(cmd)}</code>
+      <button class="btn" type="button" id="haUpgCopy">复制</button></div></div>`,
+    buttons:[{label:'关闭', cls:'primary'}]});
+  const cb = d.body.querySelector('#haUpgCopy');
+  if(cb) cb.addEventListener('click', ()=>copyText(cmd));
+  return d;
 }
 function haNewToken(){
   const d = M.dialog({title:'生成接入令牌', html:`
@@ -3340,8 +3363,10 @@ function haShowToken(tok, install){
     <div class="callout warn">关闭后令牌不再显示，请立即复制并妥善保管。令牌：<span class="mono" style="word-break:break-all">${esc(tok)}</span></div>
     <div class="field"><label>Linux / FreeBSD / macOS</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.linux))}</code>
       <button class="btn" type="button" data-ha="linux">复制</button></div></div>
-    <div class="field"><label>Windows（管理员 PowerShell）</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.windows))}</code>
+    <div class="field"><label>Windows 标准版（需 Python 3.6+，管理员 PowerShell）</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.windows))}</code>
       <button class="btn" type="button" data-ha="windows">复制</button></div></div>
+    <div class="field"><label>Windows 低配版（无需 Python，仅主动推送）</label><div class="keybox"><code class="mono" style="white-space:pre-wrap;word-break:break-all">${esc(fill(install.windows_lite))}</code>
+      <button class="btn" type="button" data-ha="windows_lite">复制</button></div></div>
     <p class="hint">安装完成后约 1 分钟，这台服务器会自动出现在“监控对象”和本页列表中；linux 命令已包含自动安装开机服务。</p>`,
     buttons:[{label:'完成', cls:'primary'}]});
   d.body.querySelectorAll('[data-ha]').forEach(b=>b.addEventListener('click', ()=>copyText(fill(install[b.dataset.ha]))));

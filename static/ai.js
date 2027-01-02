@@ -20,6 +20,9 @@ const QUICK = [
   {zh:'分析最近 7 天的告警规律', en:'Analyse alert patterns over the last 7 days'},
   {zh:'检查各服务器磁盘空间，找出占用最大的目录', en:'Check disk space on all servers and find the largest directories'},
   {zh:'检查监控配置：哪些服务器没开通知、哪些关键服务没设监控，给出调整建议', en:'Review the monitoring configuration: servers without notifications, key services not watched, and suggested changes'},
+  {zh:'检查所有监控 Agent 的在线状态与可升级列表', en:'Check the online status and upgrade list of all monitoring agents'},
+  {zh:'检查 30 天内到期的网站 HTTPS 证书与风险', en:'Check website HTTPS certificates expiring within 30 days and highlight risks'},
+  {zh:'分析负载最高服务器最近 24 小时的资源趋势与容量建议', en:'Analyse the 24-hour resource trend and capacity recommendations for the busiest server'},
 ];
 const CTX_PROMPT = {
   overview: {zh:'总结当前监控总览：整体状况、需要关注的告警、网站与证书，以及建议的处理动作', en:'Summarise the current overview: overall health, alerts needing attention, websites and certificates, and recommended actions'},
@@ -618,8 +621,11 @@ function renderMain(scroll){
   if(!busy && !TOUCH && document.activeElement !== ta) ta.focus();
 }
 
-const TOOL_LABEL = {get_settings:'读取系统设置', fill_form:'填写表单', get_clouds:'读取云资源', discover_device:'探测设备', snmp_walk:'SNMP 遍历', http_fetch:'HTTP 读取', modbus_read:'Modbus 读取', get_config:'读取平台配置', list_servers:'读取服务器列表', server_status:'读取服务器详情', alert_history:'读取告警历史', list_sites:'读取网站与证书',
-                    security_baseline:'读取安全检查结果', get_auth_config:'读取登录方式配置', test_auth:'测试登录方式', list_tickets:'查看工单列表', security_detail:'查看安全详情', security_rescan:'重新安全扫描'};
+const TOOL_LABEL = {get_settings:'读取系统设置', fill_form:'填写表单', get_clouds:'读取云资源', discover_device:'探测设备', snmp_walk:'SNMP 遍历', http_fetch:'HTTP 读取', modbus_read:'Modbus 读取', db_locks:'查看数据库锁', get_config:'读取平台配置', list_servers:'读取服务器列表', server_status:'读取服务器详情', alert_history:'读取告警历史', list_sites:'读取网站与证书',
+                    security_baseline:'读取安全检查结果', get_auth_config:'读取登录方式配置', test_auth:'测试登录方式', list_tickets:'查看工单列表', security_detail:'查看安全详情', security_rescan:'重新安全扫描',
+                    usage_guide:'查阅使用说明', aiops_findings:'查看巡检发现', aiops_digest:'读取值班摘要', aiops_update:'更新巡检发现', slo_status:'查看 SLO 状态', log_search:'检索结构化日志',
+                    get_screens:'读取大屏列表', get_screen:'读取大屏详情', get_twins:'读取数字孪生列表', get_twin:'读取数字孪生详情',
+                    agent_overview:'查看 Agent 状态', platform_health:'查看平台健康', server_trend:'分析资源趋势', cert_expiry:'检查证书到期', audit_recent:'查询近期审计日志'};
 const STATE = {
   auto:['ok','只读 · 已执行'], done:['ok','已执行'], pending:['warn','待确认'], running:['info','执行中…'], rejected:['muted','已拒绝'],
   denied:['err','不允许'], failed:['err','执行失败'], error:['err','出错'],

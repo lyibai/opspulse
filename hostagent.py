@@ -120,6 +120,29 @@ def is_endpoint(device_type, override=""):
     return device_type in ENDPOINT_TYPES
 
 
+def version_tuple(v):
+    """提取版本号数字元组（如 '2.52.8-lite' → (2, 52, 8)），无法解析返回 None。"""
+    m = re.match(r"^(\d+(?:\.\d+)*)", str(v or "").strip())
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def is_outdated(agent_ver, target=None):
+    """Agent 数字版本是否低于平台当前 AGENT_VERSION（'-lite' 后缀不视为旧版）。"""
+    av = version_tuple(agent_ver)
+    tv = version_tuple(target or AGENT_VERSION)
+    if not av or not tv:
+        return False
+    n = max(len(av), len(tv))
+    return av + (0,) * (n - len(av)) < tv + (0,) * (n - len(tv))
+
+
+def is_lite(agent_ver):
+    """是否为纯 PowerShell 低配版 Windows Agent（版本号以 -lite 结尾）。"""
+    return str(agent_ver or "").strip().lower().endswith("-lite")
+
+
 ENDPOINT_SQL = ("(a.device_override='endpoint' OR (a.device_override='' AND a.device_type IN ('laptop','desktop')))")
 
 
@@ -631,14 +654,18 @@ def overview(conn, base_url):
         a["endpoint"] = is_endpoint(a.get("device_type") or "", a.get("device_override") or "")
         a["asleep"] = bool(a["endpoint"] and not a["online"] and a.get("last_seen") and not a.get("revoked")
                            and now - a["last_seen"] <= tuning.endpoint_offline_after())
+        a["lite"] = is_lite(a.get("agent_version"))
+        a["outdated"] = (not a.get("revoked")) and is_outdated(a.get("agent_version"))
         agents.append(a)
     return {"agents": agents, "tokens": list_tokens(conn), "install": install_commands(base_url, alt_urls(conn)),
             "alt_urls": alt_urls(conn), "base_url": (base_url or "").rstrip("/"), "mac_python": runtime_status(),
             "interval": interval(), "stale_after": stale_after(), "version": AGENT_VERSION,
+            "outdated_count": sum(1 for a in agents if a["outdated"]),
             "endpoint_offline_hours": int(tuning.endpoint_offline_after() // 3600),
             "downloads": {"script": (base_url or "") + "/agent/monitor_agent.py",
                           "linux": (base_url or "") + "/agent/install.sh",
                           "windows": (base_url or "") + "/agent/install.ps1",
+                          "windows_lite": (base_url or "") + "/agent/monitor_agent_lite.ps1",
                           "offline": (base_url or "") + "/agent/offline.tar.gz"}}
 
 
@@ -724,6 +751,19 @@ def install_commands(base_url, alts=None):
                     "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
                     "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
                     % (base, aw)),
+        "windows_lite": ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='__TOKEN__'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+                         "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
+                         "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t -Lite%s"
+                         % (base, aw)),
+        "upgrade_linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --upgrade%s" % (base, base, a),
+        "upgrade_windows": ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+                            "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
+                            "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Upgrade%s"
+                            % (base, aw)),
+        "upgrade_windows_lite": ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+                                 "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
+                                 "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Upgrade -Lite%s"
+                                 % (base, aw)),
         "offline": ("# 在能上网的电脑下载 %s/agent/offline.tar.gz ，拷到服务器后执行：\n"
                     "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token __TOKEN__%s"
                     % (base, base, a)),
@@ -741,9 +781,14 @@ def commands_for(base_url, token, mode="push", pull_port=9100):
            "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t%s"
            % (base, token, (" -Mode pull -PullPort %d" % _int(pull_port, 1024, 65535, 9100) if mode == "pull" else "")
               + _alt_args(alts, win=True)))
+    win_lite = ("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; $s='%s'; $t='%s'; iwr \"$s/agent/install.ps1\" -UseBasicParsing "
+                "-OutFile \"$env:TEMP\\monitor-agent-install.ps1\"; "
+                "powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\monitor-agent-install.ps1\" -Server $s -Token $t -Lite%s"
+                % (base, token, _alt_args(alts, win=True)))
     return {
         "linux": "curl -fsSL %s/agent/install.sh | sh -s -- --server %s --token %s%s" % (base, base, token, mode_arg),
         "windows": win,
+        "windows_lite": win_lite,
         "offline": ("# 在能上网的电脑下载 %s/agent/offline.tar.gz ，拷到服务器后执行：\n"
                     "tar xzf offline.tar.gz && cd monitor-agent && sh install.sh --server %s --token %s%s"
                     % (base, base, token, mode_arg)),
@@ -795,7 +840,7 @@ def push_install(server, base_url, token, mode="push", pull_port=9100):
 # ------------------------------------------------------------------ downloads
 def agent_file(name):
     """agent/ 下允许下载的文件（白名单，避免任意文件读取）。"""
-    if name not in ("monitor_agent.py", "install.sh", "install.ps1", "README.txt"):
+    if name not in ("monitor_agent.py", "monitor_agent_lite.ps1", "install.sh", "install.ps1", "README.txt"):
         return None
     path = os.path.join(AGENT_DIR, name)
     if not os.path.isfile(path):
@@ -837,9 +882,9 @@ def runtime_status():
 
 
 def offline_package(base_url):
-    """内存里打包：三个文件 + 一页安装说明，不落盘。"""
-    files = [("monitor_agent.py", "monitor_agent.py"), ("install.sh", "agent-install.sh"),
-             ("install.ps1", "agent-install.ps1")]
+    """内存里打包：四个文件 + 一页安装说明，不落盘。"""
+    files = [("monitor_agent.py", "monitor_agent.py"), ("monitor_agent_lite.ps1", "monitor_agent_lite.ps1"),
+             ("install.sh", "agent-install.sh"), ("install.ps1", "agent-install.ps1")]
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.PAX_FORMAT, encoding="utf-8") as tar:
         for src, dst in files:
@@ -864,8 +909,8 @@ def _offline_readme(base_url):
     base = (base_url or "").rstrip("/")
     return """服务器监控 Agent · 离线安装包
 
-适用：Linux（systemd / OpenRC）、FreeBSD / OpenBSD、macOS、Windows Server 2016 及以上。
-依赖：python3.6 及以上（Windows 需要 Python 3.6+ 并勾选 Add to PATH）。
+适用：Linux（systemd / OpenRC）、FreeBSD / OpenBSD / NetBSD、Solaris / AIX、macOS、Windows（标准版与纯 PowerShell 低配版）。
+依赖：标准版需 Python 3.6 及以上（Windows 安装时勾选 Add to PATH）；低配版 Windows Agent（-Lite）仅需 PowerShell 3.0+，不依赖 Python，适用 Win7 / 2008 R2 / 2012 R2 / 2016 / Win10。
 
 一、Linux / BSD / macOS
   tar xzf offline.tar.gz && cd monitor-agent
@@ -874,21 +919,28 @@ def _offline_readme(base_url):
   sh agent-install.sh --server %s --token 你的接入令牌 --mode pull
 
 二、Windows（管理员 PowerShell）
+  标准版（需 Python 3.6+）：
   powershell -ExecutionPolicy Bypass -File .\\agent-install.ps1 -Server %s -Token 你的接入令牌
+  低配版（纯 PowerShell，无需 Python，仅主动推送）：
+  powershell -ExecutionPolicy Bypass -File .\\agent-install.ps1 -Server %s -Token 你的接入令牌 -Lite
 
-三、没有 systemd 的老系统
+三、原地升级（保留配置与本地暂存，无需新令牌）
+  sh agent-install.sh --server %s --upgrade --offline-dir .
+  Windows：powershell -ExecutionPolicy Bypass -File .\\agent-install.ps1 -Server %s -Upgrade （低配版再加 -Lite）
+
+四、没有 systemd 的老系统
   加 --no-service 只安装程序，然后按启动说明自行拉起：
   python3 /usr/local/lib/monitor-agent/monitor_agent.py --config /etc/monitor-agent/agent.json run
 
-四、卸载
+五、卸载
   sh agent-install.sh --uninstall
   Windows：powershell -ExecutionPolicy Bypass -File .\\agent-install.ps1 -Uninstall
 
-五、排错
+六、排错
   python3 /usr/local/lib/monitor-agent/monitor_agent.py --config /etc/monitor-agent/agent.json status
   python3 /usr/local/lib/monitor-agent/monitor_agent.py --config /etc/monitor-agent/agent.json once
   journalctl -u monitor-agent -n 100 --no-pager   （或 /var/log/monitor-agent.log）
-""" % (base, base, base)
+""" % (base, base, base, base, base, base)
 
 
 def modes(conn):

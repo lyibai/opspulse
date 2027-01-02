@@ -763,10 +763,11 @@ function resetState(){
   ['kpis','alerts','srvTiles','srvTable','sparks'].forEach(id=>resetHtml($(id), ''));
   tileState.clear(); sparkState.clear();
   ME.username = ''; ME.role = '';
+  verLatest = ''; verDismissed = ''; verCheckedAt = 0; renderVerBar();
 }
-function startRefresh(){ stopRefresh(); refresh(); refreshTimer = setInterval(()=>{ if(!document.hidden) refresh(); }, REFRESH_MS); }
-function stopRefresh(){ if(refreshTimer){ clearInterval(refreshTimer); refreshTimer = null; } }
-document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && refreshTimer) refresh(); });
+function startRefresh(){ stopRefresh(); refresh(); refreshTimer = setInterval(()=>{ if(!document.hidden) refresh(); }, REFRESH_MS); startVersionCheck(); }
+function stopRefresh(){ if(refreshTimer){ clearInterval(refreshTimer); refreshTimer = null; } stopVersionCheck(); }
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && refreshTimer) refresh(); if(!document.hidden && BRAND.version) checkVersion(false); });
 
 async function refresh(force){
   if(refreshing) return;
@@ -827,6 +828,36 @@ function renderStatus(){
   bar.hidden = !fetchError;
   if(fetchError) bar.textContent = `刷新失败：${fetchError} · 30 秒后自动重试`;
 }
+const VERSION_CHECK_MS = 5 * 60 * 1000;
+let verTimer = null, verLatest = '', verDismissed = '', verCheckedAt = 0;
+function renderVerBar(){
+  const bar = $('verBar'); if(!bar) return;
+  const show = !!(verLatest && BRAND.version && verLatest !== BRAND.version && verDismissed !== verLatest);
+  bar.hidden = !show;
+  if(!show){ bar.innerHTML = ''; return; }
+  bar.innerHTML = `<span>平台已更新至 v${esc(verLatest)}，请刷新页面以加载最新界面</span><span class="ver-acts"><button type="button" class="btn sm primary" id="verReload">立即刷新</button><button type="button" class="btn sm ghost" id="verDismiss">稍后</button></span>`;
+  bar.querySelector('#verReload').addEventListener('click', ()=>location.reload());
+  bar.querySelector('#verDismiss').addEventListener('click', ()=>{ verDismissed = verLatest; renderVerBar(); });
+}
+async function checkVersion(force){
+  if(!BRAND.version) return;
+  if(!force && Date.now() - verCheckedAt < 60000) return;
+  verCheckedAt = Date.now();
+  try{
+    const r = await fetch('/api/version', {cache: 'no-store'});
+    if(!r.ok) return;
+    const d = await r.json();
+    if(d && d.version && String(d.version) !== BRAND.version){
+      verLatest = String(d.version);
+      renderVerBar();
+    }
+  }catch(e){}
+}
+function startVersionCheck(){
+  stopVersionCheck();
+  verTimer = setInterval(()=>{ if(!document.hidden) checkVersion(false); }, VERSION_CHECK_MS);
+}
+function stopVersionCheck(){ if(verTimer){ clearInterval(verTimer); verTimer = null; } }
 $('refreshBtn').addEventListener('click', async ()=>{ await refresh(true); if(!fetchError) toast('已刷新'); });
 
 /* ============================ 6 告警规则 ============================ */
