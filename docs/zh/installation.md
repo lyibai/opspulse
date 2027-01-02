@@ -323,6 +323,8 @@ python3 tools/ha_join.py apply --node standby-b --install-dir /opt/opspulse \
 
 ### 7.2 Windows Server（管理员 PowerShell；2019 及以上自带 OpenSSH）
 
+> Windows Server 2016 / 2012 R2 / 2008 R2 或 Windows 7 / 10 等没有自带 OpenSSH 的设备，推荐改用监控 Agent：有 Python 3.6+ 时装标准版，不便安装 Python 时在安装命令末尾加 `-Lite` 安装纯 PowerShell 低配版（仅主动推送，覆盖 Win7 SP1+WMF3+KB3140245 至 Win11 / Server 2025）。详见 `docs/Agent接入.md`。
+
 ```powershell
 Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
 Start-Service sshd

@@ -39,3 +39,5 @@ jobs:
           python -W ignore tests/endpoint_test.py
           python -W ignore tests/agent_failover_test.py
           python -W ignore tests/agent_runtime_test.py
+          python -W ignore tests/agent_lite_ai_test.py
+          python -W ignore tests/agent_win_test.py

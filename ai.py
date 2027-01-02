@@ -587,6 +587,34 @@ TOOLS = [
             "level": {"type": "string", "description": "debug / info / warn / error / crit"},
             "hours": {"type": "integer", "minimum": 1, "maximum": 2160},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}}},
+    {"type": "function", "function": {
+        "name": "agent_overview",
+        "description": "监控 Agent 状态汇总：平台最新 Agent 版本、在线 / 离线 / 休眠 / 已吊销计数、版本过旧可升级清单、"
+                       "Windows 低配版（-lite）数量；管理员还可看到备用上报地址与 macOS 独立版 Python 就绪状态。"
+                       "回答“哪些 Agent 离线 / 哪些需要升级 / 老旧 Windows 怎么接”时优先调用。",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "platform_health",
+        "description": "监控平台自身健康状态：平台版本、数据库后端、采集周期、最近一次采集时间、"
+                       "各接入方式对象数与失败数、网站可用数、当前严重/警告告警数、生效中的维护窗口。"
+                       "回答“平台本身正不正常 / 采集停没停 / 哪些对象在维护”时调用。",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "server_trend",
+        "description": "单台监控对象近 N 小时（1–168）的指标趋势汇总：在线率、失败次数、CPU / 内存 / 磁盘峰值 / Load1 / "
+                       "网络收发速率的均值、峰值、最新值，以及前后半段对比方向（rising / falling / stable / insufficient）。"
+                       "回答“是不是一直在涨 / 最近一天负荷如何 / 要不要扩容”时调用。",
+        "parameters": {"type": "object", "properties": {
+            "server_id": {"type": "string", "description": "对象 ID 或显示名称"},
+            "hours": {"type": "integer", "minimum": 1, "maximum": 168}},
+            "required": ["server_id"]}}},
+    {"type": "function", "function": {
+        "name": "cert_expiry",
+        "description": "检查所有受监控网站的 HTTPS 证书到期状态，按剩余天数升序返回，区分 expired / expiring / "
+                       "tls_error / ok / no_https / unknown 并给出计数汇总。",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 365,
+                     "description": "到期预警窗口天数，默认 30"}}}}},
 ]
 
 # v2.15 security tools (administrators): full findings and read-only rescans
@@ -606,6 +634,15 @@ SEC_TOOLS = [
             "asset": {"type": "string"},
             "kind": {"type": "string", "enum": ["baseline", "exposure", "lynis", "vuln"]}},
             "required": ["asset", "kind"]}}},
+    {"type": "function", "function": {
+        "name": "audit_recent",
+        "description": "管理员专用：查询近期操作审计日志（audit_log），返回按动作统计的次数与脱敏后的最近记录。"
+                       "排查“刚才谁改了配置 / 有没有异常登录失败 / 近期执行过哪些变更”时调用。",
+        "parameters": {"type": "object", "properties": {
+            "hours": {"type": "integer", "minimum": 1, "maximum": 168},
+            "username": {"type": "string"},
+            "action": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}}},
 ]
 SEC_NAMES = {t["function"]["name"] for t in SEC_TOOLS}
 
@@ -1666,6 +1703,232 @@ def tool_data(name, args, scope=None):
             e["message"] = e["message"][:500]
         return {"total": out["total"], "events": events, "levels": st["levels"],
                 "top_sources": st["top_sources"], "window": {"from": out["from"], "to": out["to"]}}
+    if name == "agent_overview":
+        import groups as grp
+        import hostagent
+        conn = mdb.connect()
+        try:
+            ov = hostagent.overview(conn, "")
+            agents = ov.get("agents") or []
+            if scope is not None and not scope.everything:
+                sids = set(grp.visible_server_ids(conn, scope))
+                agents = [a for a in agents if a.get("server_id") in sids]
+            online = sum(1 for a in agents if a.get("online"))
+            asleep = sum(1 for a in agents if a.get("asleep"))
+            revoked = sum(1 for a in agents if a.get("revoked"))
+            offline = sum(1 for a in agents if not a.get("online") and not a.get("asleep") and not a.get("revoked"))
+            outdated = [a for a in agents if a.get("outdated")]
+
+            def _ag_brief(a):
+                return {k: a.get(k) for k in ("id", "server_id", "server_name", "os", "arch", "agent_version",
+                                              "mode", "lite", "outdated", "online", "asleep", "revoked", "ago", "endpoint")}
+            out = {
+                "latest_version": ov.get("version"),
+                "total": len(agents), "online": online, "offline": offline, "asleep": asleep, "revoked": revoked,
+                "outdated_count": len(outdated),
+                "windows_lite_count": sum(1 for a in agents if a.get("lite") and not a.get("revoked")),
+                "outdated": [_ag_brief(a) for a in outdated[:50]],
+                "agents": [_ag_brief(a) for a in agents[:100]],
+            }
+            if scope is None:
+                out["alt_urls"] = ov.get("alt_urls") or []
+                out["mac_python"] = ov.get("mac_python") or {}
+            return out
+        finally:
+            conn.close()
+    if name == "platform_health":
+        import groups as grp
+        import tuning
+        now = int(time.time())
+        conn = mdb.connect()
+        try:
+            last_cycle = int(mdb.get_meta(conn, "last_cycle") or 0)
+            srvs = [s for s in mdb.list_servers(conn) if scope is None or scope.sees(s)]
+            by_type = {}
+            latest_map = {}
+            for s in srvs:
+                r = conn.execute("SELECT ts, ok FROM snapshots WHERE server_id=? ORDER BY id DESC LIMIT 1",
+                                 (s["id"],)).fetchone()
+                if r:
+                    latest_map[s["id"]] = dict(r)
+            for s in srvs:
+                ct = s.get("conn_type") or "ssh"
+                b = by_type.setdefault(ct, {"total": 0, "enabled": 0, "online": 0, "failed": 0})
+                b["total"] += 1
+                if s.get("enabled"):
+                    b["enabled"] += 1
+                    st = latest_map.get(s["id"])
+                    if st:
+                        b["online" if st["ok"] else "failed"] += 1
+            vis_s = vis_t = None
+            if scope is not None and not scope.everything:
+                vis_s = set(grp.visible_server_ids(conn, scope))
+                vis_t = set(grp.visible_site_ids(conn, scope))
+            maint = [dict(r) for r in conn.execute(
+                "SELECT id, target, start, end, reason, created_by FROM maintenance "
+                "WHERE start<=? AND end>? AND (ended_by IS NULL OR ended_by='') ORDER BY end", (now, now))]
+            if vis_s is not None:
+                maint = [m for m in maint if m["target"] == "*" or grp.target_visible(m["target"], vis_s, vis_t)]
+            alert_counts = {"crit": 0, "warn": 0, "info": 0}
+            for r in conn.execute("SELECT server_id, level FROM alert_state"):
+                if vis_s is not None and not grp.target_visible(r["server_id"], vis_s, vis_t):
+                    continue
+                lv = r["level"] if r["level"] in alert_counts else "info"
+                alert_counts[lv] += 1
+        finally:
+            conn.close()
+        sites = PROVIDERS["sites"](scope).get("sites", []) if "sites" in PROVIDERS else []
+        sites_ok = sum(1 for x in sites if x.get("enabled") and (x.get("last") or {}).get("ok"))
+        sites_bad = sum(1 for x in sites if x.get("enabled") and (x.get("last") or {}).get("ok") is False)
+        return {
+            "version": mdb.VERSION, "db_backend": mdb.db_backend(),
+            "interval_sec": tuning.collect_interval(),
+            "last_cycle_ts": last_cycle, "last_cycle_age_sec": (now - last_cycle) if last_cycle else None,
+            "servers_total": len(srvs), "by_type": by_type,
+            "sites": {"total": len(sites), "ok": sites_ok, "failed": sites_bad},
+            "active_alerts": alert_counts,
+            "maintenance_active": maint[:30],
+        }
+    if name == "server_trend":
+        s = server_by_ref(scope, args.get("server_id"))
+        if not s:
+            return {"error": "unknown server_id or name: %s" % args.get("server_id")}
+        try:
+            hours = max(1, min(int(args.get("hours") or 24), 168))
+        except (TypeError, ValueError):
+            hours = 24
+        since = int(time.time()) - hours * 3600
+        conn = mdb.connect()
+        try:
+            rows = conn.execute("SELECT ts, ok, m, CASE WHEN m IS NULL THEN data END AS data "
+                                "FROM snapshots WHERE server_id=? AND ts>=? ORDER BY ts", (s["id"], since)).fetchall()
+        finally:
+            conn.close()
+        total = len(rows)
+        ok_cnt = sum(1 for r in rows if r["ok"])
+        fail_cnt = total - ok_cnt
+        series = {"cpu_pct": [], "mem_pct": [], "disk_max": [], "load1": [], "net_rx_rate": [], "net_tx_rate": []}
+        for r in rows:
+            if not r["ok"]:
+                continue
+            src = None
+            if r["m"]:
+                try:
+                    src = json.loads(r["m"])
+                except ValueError:
+                    src = None
+            if src is None and r["data"]:
+                try:
+                    src = json.loads(r["data"])
+                except ValueError:
+                    src = None
+            if not isinstance(src, dict):
+                continue
+            for k in ("cpu_pct", "mem_pct", "load1", "net_rx_rate", "net_tx_rate"):
+                v = src.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    series[k].append(float(v))
+            dk = src.get("disk_max")
+            if dk is None and src.get("disk_pct") is not None:
+                try:
+                    dk = float(str(src.get("disk_pct")).rstrip("%"))
+                except (TypeError, ValueError):
+                    dk = None
+            if isinstance(dk, (int, float)) and not isinstance(dk, bool):
+                series["disk_max"].append(float(dk))
+
+        def _stat(vals, with_trend=False):
+            if not vals:
+                return None
+            d = {"avg": round(sum(vals) / len(vals), 2), "max": round(max(vals), 2), "latest": round(vals[-1], 2)}
+            if with_trend:
+                if len(vals) < 4:
+                    d["trend"] = "insufficient"
+                else:
+                    mid = len(vals) // 2
+                    delta = (sum(vals[mid:]) / (len(vals) - mid)) - (sum(vals[:mid]) / mid)
+                    d["delta"] = round(delta, 2)
+                    d["trend"] = "rising" if delta > 5 else ("falling" if delta < -5 else "stable")
+            return d
+
+        return {
+            "server_id": s["id"], "name": s.get("name"), "hours": hours,
+            "samples": total, "ok_count": ok_cnt, "fail_count": fail_cnt,
+            "uptime_pct": round(ok_cnt * 100.0 / total, 2) if total else None,
+            "cpu_pct": _stat(series["cpu_pct"], True),
+            "mem_pct": _stat(series["mem_pct"], True),
+            "disk_max_pct": _stat(series["disk_max"], True),
+            "load1": _stat(series["load1"]),
+            "net_rx_rate": _stat(series["net_rx_rate"]),
+            "net_tx_rate": _stat(series["net_tx_rate"]),
+        }
+    if name == "cert_expiry":
+        try:
+            days = max(1, min(int(args.get("days") or 30), 365))
+        except (TypeError, ValueError):
+            days = 30
+        now_f = time.time()
+        items = []
+        counts = {"expired": 0, "expiring": 0, "tls_error": 0, "ok": 0, "no_https": 0, "unknown": 0}
+        for x in PROVIDERS["sites"](scope).get("sites", []):
+            url = str(x.get("url") or "")
+            last = x.get("last") or {}
+            exp = last.get("cert_expiry")
+            err = str(last.get("error") or "")
+            days_left = None
+            if not url.lower().startswith("https://"):
+                st = "no_https"
+            elif exp:
+                days_left = int((exp - now_f) // 86400)
+                st = "expired" if days_left < 0 else ("expiring" if days_left <= days else "ok")
+            elif re.search(r"ssl|tls|cert|handshake|证书", err, re.I):
+                st = "tls_error"
+            else:
+                st = "unknown"
+            counts[st] += 1
+            items.append({"id": x.get("id"), "name": x.get("name"), "url": url, "enabled": bool(x.get("enabled")),
+                          "status": st, "days_left": days_left, "error": err[:200]})
+        order = {"expired": 0, "tls_error": 1, "expiring": 2, "unknown": 3, "ok": 4, "no_https": 5}
+        items.sort(key=lambda i: (order.get(i["status"], 9), i["days_left"] if i["days_left"] is not None else 99999))
+        return {"window_days": days, "summary": counts, "sites": items[:100]}
+    if name == "audit_recent":
+        if scope is not None:
+            return {"error": "audit_recent is only available to platform administrators"}
+        try:
+            hours = max(1, min(int(args.get("hours") or 24), 168))
+        except (TypeError, ValueError):
+            hours = 24
+        try:
+            limit = max(1, min(int(args.get("limit") or 40), 100))
+        except (TypeError, ValueError):
+            limit = 40
+        since = int(time.time()) - hours * 3600
+        where = ["ts>=?"]
+        params = [since]
+        u_f = str(args.get("username") or "").strip()[:60]
+        a_f = str(args.get("action") or "").strip()[:60]
+        if u_f:
+            where.append("username=?")
+            params.append(u_f)
+        if a_f:
+            where.append("action=?")
+            params.append(a_f)
+        wsql = " WHERE " + " AND ".join(where)
+        conn = mdb.connect()
+        try:
+            by_act = {r["action"]: r["n"] for r in conn.execute(
+                "SELECT action, COUNT(*) AS n FROM audit_log" + wsql + " GROUP BY action ORDER BY n DESC LIMIT 30", params)}
+            rows = conn.execute("SELECT ts, username, ip, action, target, detail FROM audit_log" + wsql +
+                                " ORDER BY ts DESC, id DESC LIMIT ?", params + [limit]).fetchall()
+        finally:
+            conn.close()
+        records = []
+        for r in rows:
+            act = str(r["action"] or "")
+            det = "" if act == "ai_ask" else redact_secrets(str(r["detail"] or "")[:300], [])
+            records.append({"ts": r["ts"], "username": r["username"] or "", "ip": r["ip"] or "",
+                            "action": act, "target": r["target"] or "", "detail": det})
+        return {"hours": hours, "by_action": by_act, "total_shown": len(records), "records": records}
     return {"error": "unknown tool"}
 
 
@@ -1805,7 +2068,8 @@ def run_readonly_cmd(server, command):
     return rc, text
 
 
-PS_READ_VERBS = ("get-", "test-", "select-", "where-", "sort-", "format-", "measure-", "out-string", "convertto-json")
+PS_READ_VERBS = ("get-", "test-", "select-", "where-", "sort-", "format-", "measure-", "group-", "resolve-dnsname",
+                 "out-string", "convertto-json")
 
 
 def ps_readonly(command):
@@ -1983,19 +2247,31 @@ see the real value; put the placeholder itself into the matching field (it is re
 the user, once, that the keys were hidden automatically and that they can delete this chat afterwards."""
 RULES = """
 Current time on the monitoring server: {now}. The user is "{user}" with role "{role}".
-Tools: list_servers, server_status, alert_history, list_sites, security_baseline give monitoring data; log_search
-searches the structured logs that objects have shipped in; run_command runs
-a command on a server.{config_rule}
+Tools: list_servers, server_status, server_trend, alert_history, list_sites, cert_expiry, agent_overview,
+platform_health, security_baseline give monitoring data; audit_recent (administrators only) inspects recent audit
+events; log_search searches the structured logs that objects have shipped in; run_command runs a command on a server.{config_rule}
 This console is AI-native: the platform continuously runs its own inspection (AIOps) and stores structured findings
 (evidence, root-cause candidates, suggested actions, confidence). aiops_findings and aiops_digest read them; slo_status
 shows service-level objectives and error budgets.
 Rules:
 - For "why is it slow / why did it alert / what should I deal with first / is the system healthy", call aiops_findings or
-  aiops_digest FIRST, then drill down with server_status, alert_history, security_detail or read-only commands. Do not
-  re-diagnose from scratch when a finding already carries evidence.
+  aiops_digest FIRST, then drill down with server_status, server_trend, alert_history, security_detail or read-only commands.
+  Do not re-diagnose from scratch when a finding already carries evidence.
+- Playbooks by symptom:
+  * Resource trend, capacity or "keeps rising": call server_trend first (note when samples are insufficient).
+  * Agent offline, outdated version or older Windows / Win10 onboarding: call agent_overview first. For older Windows
+    without Python 3.6+ (Win7 / 2008 R2 / 2012 R2 / 2016 / Win10), recommend the pure PowerShell -Lite agent (push only).
+    For outdated agents, point to in-place upgrade (--upgrade on Linux/macOS/BSD; -Upgrade on Windows, plus -Lite for lite).
+  * HTTPS certificate expiry or TLS errors: call cert_expiry first (note acme.sh 3.1.8+ requires ec-384).
+  * Platform health, collector stall or active maintenance windows: call platform_health.
+  * Recent configuration changes or suspicious login failures (administrators): call audit_recent.
+  * Database slowness or blocking (administrators): call db_locks.
+  * Complex troubleshooting (Agent / alerts / certs / DB locks / network / performance): call usage_guide with
+    query="故障排查 <topic>" to consult the built-in playbook.
 - For an error message, a keyword or "when did this start", call log_search first (source / level / keyword / hours);
   only read log files with run_command when the object has not shipped its logs in.
-- Base every statement on tool results; never claim a command ran or a fix worked unless a tool result shows it.
+- Base every statement on tool results and distinguish correlation from verified root cause; never claim a command ran
+  or a fix worked unless a tool result shows it.
 - For any question about the monitored environment (servers, alerts, websites, disks, databases, configuration),
   call the matching tool before answering. If a tool returns no rows, say which tool you called and what it returned;
   never say there is no data without a tool result.

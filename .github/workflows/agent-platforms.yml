@@ -10,6 +10,7 @@ on:
       - "hostagent.py"
       - "tests/agent_unix_test.py"
       - "tests/agent_platform_check.py"
+      - "tests/agent_win_test.py"
       - "tests/ci_unix.sh"
       - "tools/fetch_agent_python.py"
       - ".github/workflows/agent-platforms.yml"
@@ -47,6 +48,30 @@ jobs:
           mkdir -p "$RUNNER_TEMP/py" && tar xzf "$RUNNER_TEMP/rt/python-macos-$arch.tar.gz" -C "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/python/bin/python3" --version
           sudo "$RUNNER_TEMP/py/python/bin/python3" tests/agent_platform_check.py
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System
+        shell: pwsh
+        run: |
+          $PSVersionTable.PSVersion
+          python --version
+      - name: Standard agent check (Python)
+        shell: pwsh
+        run: python -W ignore tests/agent_platform_check.py
+      - name: Lite agent end-to-end (Windows PowerShell 5.1)
+        shell: pwsh
+        run: python -W ignore tests/agent_win_test.py
 
   freebsd:
     runs-on: ubuntu-latest

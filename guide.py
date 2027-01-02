@@ -94,8 +94,10 @@ SECTIONS = [
 新增一台只有 Agent 的对象：添加监控对象时采集方式选“监控 Agent”，保存后会生成一次性安装命令。
 
 安装与卸载：
-• Linux / macOS / BSD：curl -fsSL 平台地址/agent/install.sh | sh -s -- --server 平台地址 --token 令牌
-• Windows：管理员 PowerShell 执行安装脚本（安装命令里已生成完整命令）。
+• Linux / macOS / BSD / Solaris / AIX：curl -fsSL 平台地址/agent/install.sh | sh -s -- --server 平台地址 --token 令牌
+• Windows 标准版（需 Python 3.6+）：管理员 PowerShell 执行安装命令，采集完整指标。
+• Windows 低配版（纯 PowerShell 3.0+，无需 Python，仅主动推送）：安装命令末尾加 -Lite，适用 Win7 / 2008 R2 / 2012 R2 / 2016 / Win10 等老旧或不便装 Python 的设备，采集 CPU、内存、磁盘、网络、开机时长、Top 进程与设备类型。
+• 原地升级（保留配置与密钥，无需新令牌）：Linux/macOS/BSD 加 --upgrade；Windows 加 -Upgrade（低配版同时加 -Lite）。
 • 离线：在“监控 Agent”页下载离线包，拷到目标机后执行 install.sh --offline-dir .
 • 卸载：sh install.sh --uninstall；Windows 安装脚本加 -Uninstall。加 --purge 可连同配置一起删除。
 • 排错：python3 /usr/local/lib/monitor-agent/monitor_agent.py --config /etc/monitor-agent/agent.json status，或 journalctl -u monitor-agent -n 100。
@@ -117,9 +119,14 @@ SECTIONS = [
     },
     {
         "id": "mode-windows", "title": "Windows 服务器接入", "group": "接入方式",
-        "tags": ["Windows", "OpenSSH", "PowerShell", "Administrator"],
-        "summary": "开启 OpenSSH Server 后按 SSH 方式接入，采集用 PowerShell 只读命令。",
-        "body": """Windows Server 2019 及以上自带 OpenSSH Server；2016 需要另外安装。
+        "tags": ["Windows", "OpenSSH", "PowerShell", "Administrator", "Win10", "2012", "2016", "2008", "低配", "Lite"],
+        "summary": "2019+ 支持 OpenSSH 免装接入；老旧 Windows 或 Win10 可选监控 Agent（标准版或纯 PowerShell 低配版）。",
+        "body": """Windows 兼容矩阵：
+• Windows Server 2019 / 2022 / 2025：自带 OpenSSH Server，可直接按 SSH 方式免装接入，也可装标准版或低配版 Agent。
+• Windows Server 2016：可手动安装 OpenSSH Server，或安装标准版 Agent（需 Python 3.6+）/ 低配版 Agent（-Lite，无需 Python）。
+• Windows Server 2008 R2 / 2012 / 2012 R2 / Windows 7 / Windows 10：无自带 OpenSSH，推荐安装监控 Agent；不便安装 Python 3.6+ 时加 -Lite 参数安装纯 PowerShell 低配版（仅主动推送，强制 TLS 1.2，优先 CIM 回退 WMI；Win7 / 2008 R2 需 SP1、WMF 3.0+ 与 KB3140245 补丁）。
+
+OpenSSH 接入步骤：
 1. 在 Windows 上启用 OpenSSH Server 并启动 sshd 服务，防火墙放行 22 端口。
 2. 在平台添加对象，采集方式选 Windows，账号填 Administrator 或专用监控账号。
 3. 首次添加可用密码部署公钥：管理员账号写入 C:\\ProgramData\\ssh\\administrators_authorized_keys，普通账号写入用户目录下的 .ssh\\authorized_keys。
@@ -349,6 +356,37 @@ SECTIONS = [
 问：时间显示不对？
 答：平台按服务器时区显示；请确认服务器时区与 NTP 正常，Agent 上报的时间以平台接收时间为准。""",
         "steps": [],
+    },
+    {
+        "id": "troubleshoot", "title": "常见故障排查手册", "group": "常见问题",
+        "tags": ["故障排查", "Agent", "告警", "证书", "数据库锁", "网络", "SSH", "指纹", "ec-384", "性能", "低配版"],
+        "summary": "Agent、性能趋势、告警、HTTPS 证书、数据库锁与网络问题的分层排查清单。",
+        "body": """一、Agent 离线或上报异常
+• Linux / macOS / BSD：执行 monitor-agent status 看最近上报与待补发条数；用 monitor-agent once --push 测单次上报；查日志 journalctl -u monitor-agent -n 100 或 /var/log/monitor-agent.log。
+• Windows 标准版：检查计划任务 MonitorAgent 状态，执行 monitor_agent.py status 与 once --push；确认 Python 3.6+ 可用。
+• Windows 低配版（-Lite）：执行 monitor_agent_lite.ps1 -Action status 与 -Action once -Push；若报 TLS/SSL 错误，确认系统已启用 TLS 1.2（Win7/2008 R2 需 KB3140245）；仅支持主动推送模式。
+• 常见原因：时钟偏差导致令牌/TLS 失效、代理或防火墙拦截、密钥已吊销或服务器被删除（401/410）。终端设备（笔记本/台式机）休眠在宽限期内显示“休眠中”，属正常现象。
+• 版本过旧：在“监控 Agent”页点“升级”获取原地升级命令（Linux 加 --upgrade，Windows 加 -Upgrade，低配版再加 -Lite），保留配置与密钥。
+
+二、性能与容量突刺
+• 先调用 server_trend 查看近 24 小时均值、峰值和前后半段趋势，判断是持续上涨还是瞬时毛刺。
+• 再看 server_status 的 Top 进程、磁盘分区与 Load1；必要时通过只读命令查 iostat、free -m、df -h、ss -s。
+
+三、告警未触发或告警风暴
+• 未触发：核对平台采集周期与 last_cycle 是否停滞（platform_health），再检查对象是否关闭通知、是否处于维护窗口、通知通道测试是否通过。
+• 告警风暴：先调 aiops_findings 合并查看根因与置信度，区分单台上游网络中断引发的级联告警与业务故障。
+
+四、HTTPS 证书与网站故障
+• 调用 cert_expiry 核对过期、临期和 TLS 握手异常站点。
+• 续签失败注意 acme.sh 3.1.8 起拒绝 ec-256（需改为 ec-384），并核对 80 端口可达、A/AAAA 记录与 Nginx 证书路径。
+
+五、数据库锁与慢查询
+• 管理员调用 db_locks 查看阻塞链、持有时长与 SQL 摘要；先定位源头会话再由人工确认是否终止。
+
+六、网络与 SSH 故障
+• 出现主机指纹变化时先核对目标机是否重装或更换密钥，确认后再在监控对象页点“信任指纹”。
+• 内网设备采集超时优先检查对应探针是否在线、ACL 与防火墙是否放行源 IP。""",
+        "steps": ["先查总览 / Agent / 平台健康", "用只读工具定位证据", "提出方案经人工确认后再执行变更"],
     },
 ]
 
