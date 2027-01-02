@@ -39,11 +39,15 @@ os.environ.update({"MONITOR_DB": os.path.join(WORK, "monitor.db"), "MONITOR_TMP"
 for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
     os.environ.pop(k, None)
 
+import http.server
 import monitor_db as mdb  # noqa: E402
 mdb.DB_PATH = os.environ["MONITOR_DB"]
 mdb.init_db()
 import hostagent  # noqa: E402
-import webapp  # noqa: E402
+if sys.platform != "win32":
+    import webapp  # noqa: E402
+else:
+    webapp = None
 
 R = []
 
@@ -59,6 +63,53 @@ def free_port():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+class _WinAgentHandler(http.server.BaseHTTPRequestHandler):
+    """Windows 端无 fcntl，直接以内置 HTTP 服务托管 hostagent 接口完成端到端实测。"""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, data, ctype="application/json; charset=utf-8", headers=None):
+        body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/agent/offline.tar.gz":
+            return self._send(200, hostagent.offline_package("http://%s" % self.headers.get("Host", "127.0.0.1")),
+                              "application/gzip")
+        if self.path.startswith("/agent/"):
+            name = self.path[len("/agent/"):]
+            data = hostagent.agent_file(name)
+            if data is None:
+                return self._send(404, {"error": "not found"})
+            hdrs = {"Content-Disposition": 'inline; filename="%s"' % name} if name.endswith(".ps1") else {}
+            return self._send(200, data, "text/plain; charset=utf-8", hdrs)
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(ln) if ln else b"{}"
+        body = json.loads(raw.decode("utf-8") or "{}")
+        conn = mdb.connect()
+        try:
+            if self.path == "/api/agent/enroll":
+                return self._send(200, hostagent.enroll(conn, body.get("token"), body, self.client_address[0]))
+            if self.path == "/api/agent/report":
+                ag, sv = hostagent.authenticate(conn, self.headers.get("Authorization"))
+                return self._send(200, hostagent.report(conn, ag, sv, body, self.client_address[0]))
+            return self._send(404, {"error": "not found"})
+        except hostagent.AgentError as e:
+            return self._send(e.code, {"error": e.message})
+        finally:
+            conn.close()
 
 
 def main():
@@ -78,7 +129,10 @@ def main():
 
     # HTTP 服务验证下载与离线包
     port = free_port()
-    srv = webapp.ThreadedHTTPServer(("127.0.0.1", port), webapp.Handler)
+    if webapp is not None:
+        srv = webapp.ThreadedHTTPServer(("127.0.0.1", port), webapp.Handler)
+    else:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), _WinAgentHandler)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
     th.start()
     base = "http://127.0.0.1:%d" % port
