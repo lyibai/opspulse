@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: agent-platforms-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
     strategy:

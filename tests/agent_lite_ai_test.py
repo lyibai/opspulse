@@ -134,7 +134,7 @@ def main():
         conn.execute("INSERT INTO agents(id,server_id,name,os,arch,kernel,agent_version,ip,mode,secret_hash,first_seen,last_seen,reports,revoked) "
                      "VALUES('1111111111111111','s1','Web1','Ubuntu 24.04','x86_64','6.8','2.52.7','10.0.0.1','push','h1',?,?,5,0)", (now, now))
         conn.execute("INSERT INTO agents(id,server_id,name,os,arch,kernel,agent_version,ip,mode,secret_hash,first_seen,last_seen,reports,revoked) "
-                     "VALUES('2222222222222222','s2','WinOld','Windows 10 Pro','AMD64','10.0','2.52.8-lite','10.0.0.2','push','h2',?,?,3,0)", (now, now))
+                     "VALUES('2222222222222222','s2','WinOld','Windows 10 Pro','AMD64','10.0',?,'10.0.0.2','push','h2',?,?,3,0)", (cur + "-lite", now, now))
         conn.execute("INSERT INTO agents(id,server_id,name,os,arch,kernel,agent_version,ip,mode,secret_hash,first_seen,last_seen,reports,revoked) "
                      "VALUES('3333333333333333','s2','Revoked','Windows 2012','AMD64','6.3','2.52.0','10.0.0.3','push','h3',?,?,1,1)", (now, now))
         # 快照趋势（CPU 从 20% 升到 60%）
